@@ -40,8 +40,9 @@
 
 - 从 `Authorization: Bearer` 取 Key。
 - 计算哈希，查缓存；未命中回源 Control Plane 或 DB，再回写缓存。
-- 仅 `active` 放行；把 `tenant_id`、`token_id` 写入请求上下文，供后续中间件使用。
-- 失败返回明确错误（缺 Key / 无效 / 已吊销），响应仍带 `X-Request-Id`。
+- 仅 `active` 放行；`expire_at` 非空且已过期则拒绝。把 `tenant_id`、`token_id` 写入请求上下文。
+- 失败返回明确错误码（见 6.4）。响应仍带 `X-Request-Id`。
+- 成功可异步更新 `last_used_at`（不要挡热路径）。
 
 ### 3.3 吊销立即生效
 
@@ -55,9 +56,11 @@
 | 页面 | 做什么 |
 |------|--------|
 | 租户 | 名称、状态（启用/停用）。停用租户后其下 Key 全部不可用 |
-| Token | 列表（前缀、状态、归属租户、创建时间）；签发弹窗（明文只出现一次）；吊销需二次确认 |
+| Token | 列表（名称、前缀、状态、归属租户、过期时间）；签发弹窗（明文只出现一次，必填名称）；吊销需二次确认 |
 
 试调用页改为必须填写 Key，与真实客户端路径一致。密钥列只显示前缀，不回显全文。
+
+对外只读：`GET /v1/models` 返回当前 Key 能看到的 `public_model` 列表（本阶段等于全部已启用映射；白名单以后再过滤）。
 
 ## 4. 架构设计（简化版）
 
@@ -82,7 +85,7 @@
 3. 网关仍然不查账户、不算钱、不限速。
 4. 配置快照（渠道/映射）与 Token 缓存分开：渠道走阶段01的 `ConfigLoader`；Token 走 `TokenStore` 接口。
 
-## 5. 技术实现建议
+## 5. 工程实现建议
 
 | 模块 | 建议 | 为什么这样选 |
 |------|------|----------------|
@@ -110,19 +113,32 @@
 |------|------|
 | id | 主键 |
 | tenant_id | 归属 |
-| token_hash | 唯一，单向哈希 |
-| token_prefix | 索引，快速定位 |
-| status | `active` / `revoked` |
-| created_at / revoked_at | |
+| user_id | 创建人，可空；租户普通用户只看见自己的 Key |
+| name | 展示名，列表必有，不是只靠前缀 |
+| token_hash | 唯一，完整 Key 的 SHA-256，仅存哈希 |
+| token_prefix | 明文前缀（sk- 后约 12 位），索引、日志展示，不参与比对 |
+| status | 本阶段 `active` / `revoked` |
+| expire_at | 可空=永不过期；非空则鉴权比当前时间 |
+| last_used_at | 可空，成功调用后异步写 |
+| created_at / updated_at / revoked_at | |
 
-不要在本阶段加 `rpm_limit`、`monthly_budget`、`model_whitelist` 的执行逻辑。字段若预留必须全部可空且网关忽略。
+不要在本阶段执行 `rpm_limit`、`tpm_limit`、`monthly_budget`、`model_whitelist`、`ip_whitelist`。这些若建列必须可空且网关忽略，真正生效放阶段04（限流配额表）和后续 Validate。
 
 ### 6.3 Redis
 
 ```text
-token:{hash}  → JSON{token_id, tenant_id, status}   TTL 按天
+token:{hash}  → JSON{token_id, tenant_id, status, expire_at}   TTL 按天
 token:revoked:{hash} → 1   短 TTL，吊销加速
 ```
+
+### 6.4 本阶段错误码
+
+| HTTP | 码 | 何时 |
+|------|-----|------|
+| 401 | TOKEN_INVALID | 缺头、格式错、哈希未命中 |
+| 401 | TOKEN_EXPIRED | 超过 expire_at |
+| 401 | TOKEN_REVOKED | 已吊销 |
+| 401 | TENANT_INACTIVE | 租户停用 |
 
 ## 7. 可扩展性设计（重点）
 
