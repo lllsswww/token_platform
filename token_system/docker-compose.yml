@@ -1,0 +1,21 @@
+services:
+  mysql:
+    image: mysql:8.0
+    container_name: token-gw-mysql
+    environment:
+      MYSQL_ROOT_PASSWORD: token
+      MYSQL_DATABASE: token_gw
+      TZ: Asia/Shanghai
+    ports:
+      - "3307:3306"
+    command: --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-ptoken"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    volumes:
+      - token_gw_mysql:/var/lib/mysql
+
+volumes:
+  token_gw_mysql:

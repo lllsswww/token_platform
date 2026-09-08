@@ -1,0 +1,9 @@
+bin/
+dist/
+web/node_modules/
+web/dist/
+*.exe
+*.test
+.env
+configs/local.env
+.DS_Store

@@ -1,0 +1,56 @@
+package configloader
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"time"
+
+	"token_system/internal/secret"
+	"token_system/internal/snapshot"
+)
+
+type HTTPLoader struct {
+	URL      string
+	Client   *http.Client
+	Resolver secret.Resolver
+}
+
+func NewHTTP(url string, resolver secret.Resolver) *HTTPLoader {
+	return &HTTPLoader{
+		URL: url,
+		Client: &http.Client{
+			Timeout: 10 * time.Second,
+		},
+		Resolver: resolver,
+	}
+}
+
+func (l *HTTPLoader) LoadSnapshot() (snapshot.Snapshot, error) {
+	resp, err := l.Client.Get(l.URL)
+	if err != nil {
+		return snapshot.Snapshot{}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return snapshot.Snapshot{}, fmt.Errorf("snapshot http %d", resp.StatusCode)
+	}
+	var wire snapshot.Snapshot
+	if err := json.NewDecoder(resp.Body).Decode(&wire); err != nil {
+		return snapshot.Snapshot{}, err
+	}
+	if wire.Routes == nil {
+		wire.Routes = map[string][]snapshot.RouteTarget{}
+	}
+	for model, routes := range wire.Routes {
+		for i := range routes {
+			cred, err := l.Resolver.Resolve(routes[i].CredentialRef)
+			if err != nil {
+				return snapshot.Snapshot{}, fmt.Errorf("resolve credential for model %s channel %d: %w", model, routes[i].ChannelID, err)
+			}
+			routes[i].Credential = cred
+		}
+		wire.Routes[model] = routes
+	}
+	return wire, nil
+}
