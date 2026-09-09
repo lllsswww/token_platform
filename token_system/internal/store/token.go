@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"strings"
 	"time"
 )
 
@@ -30,16 +31,24 @@ type TokenLookup struct {
 	TenantStatus string
 }
 
-func (s *Store) ListTokens(status string) ([]Token, error) {
+func (s *Store) ListTokens(status string, tenantID int64) ([]Token, error) {
 	q := `
 		SELECT t.id, t.tenant_id, n.name, n.status, t.user_id, t.name, t.token_hash, t.token_prefix,
 		       t.status, t.expire_at, t.last_used_at, t.created_at, t.updated_at, t.revoked_at
 		FROM token t
 		JOIN tenant n ON n.id = t.tenant_id`
-	args := make([]any, 0, 1)
+	args := make([]any, 0, 2)
+	where := make([]string, 0, 2)
 	if status == "active" || status == "revoked" {
-		q += ` WHERE t.status = ?`
+		where = append(where, `t.status = ?`)
 		args = append(args, status)
+	}
+	if tenantID > 0 {
+		where = append(where, `t.tenant_id = ?`)
+		args = append(args, tenantID)
+	}
+	if len(where) > 0 {
+		q += ` WHERE ` + strings.Join(where, " AND ")
 	}
 	q += ` ORDER BY t.id DESC`
 	rows, err := s.DB.Query(q, args...)

@@ -1,0 +1,189 @@
+<template>
+  <section class="card">
+    <div v-if="error" class="alert err">{{ error }}</div>
+    <div v-if="notice" class="alert ok">{{ notice }}</div>
+
+    <div class="toolbar">
+      <Can cap="iam.write">
+        <button class="btn" type="button" @click="startCreate">新建用户</button>
+      </Can>
+    </div>
+
+    <form v-if="editing" class="inset-form" @submit.prevent="save">
+      <div class="grid2">
+        <div>
+          <label>账号</label>
+          <input v-model="form.name" required placeholder="ops" />
+        </div>
+        <div>
+          <label>状态</label>
+          <select v-model="form.status">
+            <option value="active">启用</option>
+            <option value="disabled">停用</option>
+          </select>
+        </div>
+        <div>
+          <label>密码{{ form.id ? '（留空则不修改）' : '' }}</label>
+          <input v-model="form.password" :required="!form.id" type="password" autocomplete="new-password" minlength="6" />
+        </div>
+      </div>
+      <div style="margin-top: 14px;">
+        <label>平台角色</label>
+        <div class="check-grid">
+          <label v-for="r in roles" :key="r.id" class="check">
+            <input v-model="form.role_ids" type="checkbox" :value="r.id" />
+            {{ r.name }} <span class="mono muted">{{ r.code }}</span>
+          </label>
+        </div>
+      </div>
+      <div style="margin-top: 14px;">
+        <label>租户绑定（平台管理员请留空）</label>
+        <div v-for="(b, i) in form.bindings" :key="i" class="bind-row">
+          <select v-model.number="b.tenant_id">
+            <option :value="0">选择租户</option>
+            <option v-for="t in tenants" :key="t.id" :value="t.id">{{ t.name }}</option>
+          </select>
+          <select v-model="b.role_code">
+            <option value="">租户角色</option>
+            <option v-for="r in roles" :key="r.code" :value="r.code">{{ r.code }}</option>
+          </select>
+          <label class="check">
+            <input v-model="b.is_default" type="checkbox" />
+            默认
+          </label>
+          <select v-model="b.status">
+            <option value="active">active</option>
+            <option value="disabled">disabled</option>
+          </select>
+          <button class="btn link" type="button" @click="form.bindings.splice(i, 1)">移除</button>
+        </div>
+        <button class="btn secondary btn-sm" type="button" @click="addBind">添加绑定</button>
+      </div>
+      <div class="actions" style="margin-top: 14px;">
+        <button class="btn secondary" type="button" @click="editing = false">取消</button>
+        <button class="btn" type="submit" :disabled="saving">保存</button>
+      </div>
+    </form>
+
+    <table>
+      <thead>
+        <tr>
+          <th>账号</th>
+          <th>状态</th>
+          <th>角色</th>
+          <th>租户绑定</th>
+          <th v-if="canWrite">操作</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr v-if="items.length === 0">
+          <td :colspan="canWrite ? 5 : 4" class="muted">还没有用户</td>
+        </tr>
+        <tr v-for="item in items" :key="item.id">
+          <td>{{ item.name }}</td>
+          <td><span class="badge" :class="item.status === 'active' ? 'on' : 'off'">{{ item.status === 'active' ? '启用' : '停用' }}</span></td>
+          <td class="muted">{{ (item.roles || []).map(r => r.code).join(', ') || '—' }}</td>
+          <td class="muted">{{ bindText(item.bindings) }}</td>
+          <td v-if="canWrite">
+            <button class="btn link" type="button" @click="startEdit(item)">编辑</button>
+          </td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
+</template>
+
+<script setup>
+import { computed, onMounted, reactive, ref } from 'vue'
+import { api } from '../api'
+import { hasCap } from '../auth'
+import Can from '../components/Can.vue'
+
+const items = ref([])
+const roles = ref([])
+const tenants = ref([])
+const error = ref('')
+const notice = ref('')
+const editing = ref(false)
+const saving = ref(false)
+const canWrite = computed(() => hasCap('iam.write'))
+const form = reactive(emptyForm())
+
+function emptyForm() {
+  return { id: null, name: '', password: '', status: 'active', role_ids: [], bindings: [] }
+}
+
+function bindText(list) {
+  if (!list || !list.length) return '—'
+  return list.map((b) => `${b.tenant_name} / ${b.role_code}`).join('、')
+}
+
+async function load() {
+  error.value = ''
+  const [users, rs] = await Promise.all([api.listUsers(), api.listRoles()])
+  items.value = users.items || []
+  roles.value = rs.items || []
+  try {
+    const ten = await api.listTenants()
+    tenants.value = ten.items || []
+  } catch {
+    tenants.value = []
+  }
+}
+
+function startCreate() {
+  notice.value = ''
+  Object.assign(form, emptyForm())
+  editing.value = true
+}
+
+function startEdit(item) {
+  notice.value = ''
+  Object.assign(form, {
+    id: item.id,
+    name: item.name,
+    password: '',
+    status: item.status,
+    role_ids: (item.roles || []).map((r) => r.id),
+    bindings: (item.bindings || []).map((b) => ({
+      tenant_id: b.tenant_id,
+      role_code: b.role_code,
+      is_default: !!b.is_default,
+      status: b.status || 'active',
+    })),
+  })
+  editing.value = true
+}
+
+function addBind() {
+  form.bindings.push({ tenant_id: 0, role_code: 'tenant_user', is_default: form.bindings.length === 0, status: 'active' })
+}
+
+async function save() {
+  saving.value = true
+  error.value = ''
+  notice.value = ''
+  try {
+    const body = {
+      name: form.name,
+      password: form.password,
+      status: form.status,
+      role_ids: form.role_ids,
+      bindings: form.bindings.filter((b) => b.tenant_id && b.role_code),
+    }
+    if (form.id) await api.updateUser(form.id, body)
+    else await api.createUser(body)
+    editing.value = false
+    notice.value = '已保存。对方重新登录后菜单按新能力变化。'
+    await load()
+  } catch (e) {
+    error.value = e.message
+  } finally {
+    saving.value = false
+  }
+}
+
+onMounted(async () => {
+  try { await load() } catch (e) { error.value = e.message }
+})
+</script>

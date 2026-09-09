@@ -1,15 +1,15 @@
 <template>
   <section class="card">
-    <h1>渠道</h1>
-    <p class="lead">上游地址与密钥全部来自配置，网关代码里没有写死的模型 URL。</p>
     <div v-if="error" class="alert err">{{ error }}</div>
     <div v-if="notice" class="alert ok">{{ notice }}</div>
 
-    <div class="row" style="margin-bottom: 16px;">
-      <button class="btn" type="button" @click="startCreate">新建渠道</button>
+    <div class="toolbar">
+      <Can cap="channel.write">
+        <button class="btn" type="button" @click="startCreate">新建渠道</button>
+      </Can>
     </div>
 
-    <form v-if="editing" class="card" style="box-shadow:none; border:1px solid var(--line); padding:16px; margin-bottom:16px;" @submit.prevent="save">
+    <form v-if="editing" class="inset-form" @submit.prevent="save">
       <div class="grid2">
         <div>
           <label>名称</label>
@@ -56,19 +56,19 @@
           <th>Base URL</th>
           <th>状态</th>
           <th>密钥</th>
-          <th>操作</th>
+          <th v-if="canWrite">操作</th>
         </tr>
       </thead>
       <tbody>
         <tr v-if="items.length === 0">
-          <td colspan="5" class="muted">还没有渠道</td>
+          <td :colspan="canWrite ? 5 : 4" class="muted">还没有渠道</td>
         </tr>
         <tr v-for="item in items" :key="item.id">
           <td>{{ item.name }}</td>
           <td class="mono">{{ item.base_url }}</td>
           <td><span class="badge" :class="item.status === 'enabled' ? 'on' : 'off'">{{ item.status }}</span></td>
           <td class="mono">{{ item.credential_mask }}</td>
-          <td>
+          <td v-if="canWrite">
             <button class="btn link" type="button" @click="startEdit(item)">编辑</button>
             <button class="btn link" type="button" @click="remove(item)">删除</button>
           </td>
@@ -79,14 +79,17 @@
 </template>
 
 <script setup>
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { api } from '../api'
+import { hasCap } from '../auth'
+import Can from '../components/Can.vue'
 
 const items = ref([])
 const error = ref('')
 const notice = ref('')
 const editing = ref(false)
 const saving = ref(false)
+const canWrite = computed(() => hasCap('channel.write'))
 const form = reactive(emptyForm())
 
 function emptyForm() {

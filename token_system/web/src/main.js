@@ -6,18 +6,71 @@ import Routes from './pages/Routes.vue'
 import Tenants from './pages/Tenants.vue'
 import Tokens from './pages/Tokens.vue'
 import Playground from './pages/Playground.vue'
+import Login from './pages/Login.vue'
+import Home from './pages/Home.vue'
+import Forbidden from './pages/Forbidden.vue'
+import Users from './pages/Users.vue'
+import Roles from './pages/Roles.vue'
+import CapabilityMap from './pages/CapabilityMap.vue'
+import { api } from './api'
+import { session, applyIdentity, clearSession, hasAny } from './auth'
+import { firstAllowedPath } from './ui-registry'
 import './styles.css'
 
 const router = createRouter({
   history: createWebHistory(),
   routes: [
-    { path: '/', redirect: '/channels' },
-    { path: '/channels', component: Channels },
-    { path: '/routes', component: Routes },
-    { path: '/tenants', component: Tenants },
-    { path: '/tokens', component: Tokens },
-    { path: '/playground', component: Playground },
+    { path: '/login', component: Login, meta: { public: true } },
+    { path: '/', redirect: '/home' },
+    { path: '/home', component: Home, meta: { caps: [] } },
+    { path: '/forbidden', component: Forbidden, meta: { caps: [] } },
+    { path: '/channels', component: Channels, meta: { caps: ['channel.read'] } },
+    { path: '/routes', component: Routes, meta: { caps: ['route.read'] } },
+    { path: '/tenants', component: Tenants, meta: { caps: ['tenant.read'] } },
+    { path: '/tokens', component: Tokens, meta: { caps: ['token.read'] } },
+    { path: '/playground', component: Playground, meta: { caps: ['playground.execute'] } },
+    { path: '/users', component: Users, meta: { caps: ['iam.read'] } },
+    { path: '/roles', component: Roles, meta: { caps: ['iam.read'] } },
+    { path: '/capabilities', component: CapabilityMap, meta: { caps: ['iam.write'] } },
   ],
+})
+
+async function ensureSession() {
+  if (session.loaded) return
+  try {
+    const data = await api.me()
+    applyIdentity(data)
+  } catch {
+    clearSession()
+  } finally {
+    session.loaded = true
+  }
+}
+
+router.beforeEach(async (to) => {
+  await ensureSession()
+  if (to.meta.public) {
+    if (to.path === '/login' && session.user) {
+      return { path: firstAllowedPath(hasAny) }
+    }
+    return true
+  }
+  if (!session.user) {
+    return { path: '/login', query: { redirect: to.fullPath } }
+  }
+  const need = to.meta.caps || []
+  if (need.length && !hasAny(need)) {
+    return { path: '/forbidden', query: { from: to.path } }
+  }
+  return true
+})
+
+window.addEventListener('cp:unauthorized', () => {
+  clearSession()
+  session.loaded = true
+  if (router.currentRoute.value.path !== '/login') {
+    router.replace({ path: '/login' })
+  }
 })
 
 createApp(App).use(router).mount('#app')

@@ -1,15 +1,60 @@
 <template>
-  <div class="shell">
+  <div v-if="isPublic" class="auth-shell">
+    <router-view />
+  </div>
+  <div v-else class="shell">
     <header class="topbar">
-      <div class="brand">Token 网关运维</div>
-      <nav class="nav">
-        <router-link to="/channels">渠道</router-link>
-        <router-link to="/routes">映射</router-link>
-        <router-link to="/tenants">租户</router-link>
-        <router-link to="/tokens">Token</router-link>
-        <router-link to="/playground">试调用</router-link>
+      <div class="brand-block">
+        <div class="brand-mark" aria-hidden="true">T</div>
+        <div>
+          <div class="brand">Token 运营</div>
+          <div class="brand-sub">控制面 · 能力码渲染</div>
+        </div>
+      </div>
+      <nav class="nav" v-if="menuItems.length">
+        <router-link v-for="item in menuItems" :key="item.path" :to="item.path">{{ item.name }}</router-link>
       </nav>
+      <div class="userchip">
+        <span class="avatar">{{ initial }}</span>
+        <span class="userchip-meta">
+          <strong>{{ session.user?.name }}</strong>
+          <span class="muted">{{ scopeText }}</span>
+        </span>
+        <button class="btn secondary btn-sm" type="button" @click="onLogout">退出</button>
+      </div>
     </header>
+    <div v-if="currentPage && currentPage.path !== '/home' && currentPage.path !== '/forbidden'" class="page-head">
+      <h1>{{ currentPage.name }}</h1>
+      <p v-if="currentPage.blurb" class="lead">{{ currentPage.blurb }}</p>
+    </div>
     <router-view />
   </div>
 </template>
+
+<script setup>
+import { computed } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { api } from './api'
+import { session, hasAny, clearSession, scopeLabel } from './auth'
+import { registry, pageByPath } from './ui-registry'
+
+const route = useRoute()
+const router = useRouter()
+
+const isPublic = computed(() => !!route.meta.public)
+const menuItems = computed(() => registry.filter((p) => p.menu && hasAny(p.caps)))
+const currentPage = computed(() => pageByPath(route.path))
+const initial = computed(() => (session.user?.name || '?').slice(0, 1).toUpperCase())
+const scopeText = computed(() => scopeLabel())
+
+async function onLogout() {
+  try {
+    await api.logout()
+  } catch {
+    /* still leave */
+  }
+  clearSession()
+  session.loaded = true
+  router.replace('/login')
+}
+</script>

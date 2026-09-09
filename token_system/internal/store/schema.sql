@@ -48,3 +48,55 @@ CREATE TABLE IF NOT EXISTS token (
   INDEX idx_token_tenant (tenant_id),
   CONSTRAINT fk_token_tenant FOREIGN KEY (tenant_id) REFERENCES tenant (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS admin_user (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  name VARCHAR(128) NOT NULL,
+  password_hash VARCHAR(255) NOT NULL,
+  status VARCHAR(16) NOT NULL DEFAULT 'active',
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  UNIQUE KEY uk_admin_user_name (name)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS admin_role (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  code VARCHAR(64) NOT NULL,
+  name VARCHAR(128) NOT NULL,
+  status VARCHAR(16) NOT NULL DEFAULT 'active',
+  UNIQUE KEY uk_admin_role_code (code)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS capability (
+  code VARCHAR(64) PRIMARY KEY,
+  name VARCHAR(128) NOT NULL,
+  module VARCHAR(64) NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS role_capability (
+  role_id BIGINT NOT NULL,
+  capability_code VARCHAR(64) NOT NULL,
+  PRIMARY KEY (role_id, capability_code),
+  CONSTRAINT fk_rc_role FOREIGN KEY (role_id) REFERENCES admin_role (id),
+  CONSTRAINT fk_rc_cap FOREIGN KEY (capability_code) REFERENCES capability (code)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS admin_user_role (
+  user_id BIGINT NOT NULL,
+  role_id BIGINT NOT NULL,
+  PRIMARY KEY (user_id, role_id),
+  CONSTRAINT fk_ur_user FOREIGN KEY (user_id) REFERENCES admin_user (id),
+  CONSTRAINT fk_ur_role FOREIGN KEY (role_id) REFERENCES admin_role (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS user_tenant_binding (
+  user_id BIGINT NOT NULL,
+  tenant_id BIGINT NOT NULL,
+  role_code VARCHAR(64) NOT NULL,
+  is_default TINYINT(1) NOT NULL DEFAULT 0,
+  status VARCHAR(16) NOT NULL DEFAULT 'active',
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (user_id, tenant_id),
+  CONSTRAINT fk_utb_user FOREIGN KEY (user_id) REFERENCES admin_user (id),
+  CONSTRAINT fk_utb_tenant FOREIGN KEY (tenant_id) REFERENCES tenant (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

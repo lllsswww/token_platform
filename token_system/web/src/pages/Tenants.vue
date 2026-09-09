@@ -1,15 +1,13 @@
 <template>
   <section class="card">
-    <h1>租户</h1>
-    <p class="lead">一个租户可以有多把 Key。停用后其下 Token 全部不可用。</p>
     <div v-if="error" class="alert err">{{ error }}</div>
     <div v-if="notice" class="alert ok">{{ notice }}</div>
 
-    <div class="row" style="margin-bottom: 16px;">
-      <button class="btn" type="button" @click="startCreate">新建租户</button>
+    <div class="toolbar">
+      <button v-if="canCreate" class="btn" type="button" @click="startCreate">新建租户</button>
     </div>
 
-    <form v-if="editing" class="card" style="box-shadow:none; border:1px solid var(--line); padding:16px; margin-bottom:16px;" @submit.prevent="save">
+    <form v-if="editing" class="inset-form" @submit.prevent="save">
       <div class="grid2">
         <div>
           <label>名称</label>
@@ -34,17 +32,17 @@
         <tr>
           <th>名称</th>
           <th>状态</th>
-          <th>操作</th>
+          <th v-if="canWrite">操作</th>
         </tr>
       </thead>
       <tbody>
         <tr v-if="items.length === 0">
-          <td colspan="3" class="muted">还没有租户</td>
+          <td :colspan="canWrite ? 3 : 2" class="muted">还没有租户</td>
         </tr>
         <tr v-for="item in items" :key="item.id">
           <td>{{ item.name }}</td>
           <td><span class="badge" :class="item.status === 'active' ? 'on' : 'off'">{{ item.status === 'active' ? '启用' : '停用' }}</span></td>
-          <td>
+          <td v-if="canWrite">
             <button class="btn link" type="button" @click="startEdit(item)">编辑</button>
             <button class="btn link" type="button" @click="toggle(item)">{{ item.status === 'active' ? '停用' : '启用' }}</button>
           </td>
@@ -55,14 +53,17 @@
 </template>
 
 <script setup>
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { api } from '../api'
+import { hasCap, session } from '../auth'
 
 const items = ref([])
 const error = ref('')
 const notice = ref('')
 const editing = ref(false)
 const saving = ref(false)
+const canWrite = computed(() => hasCap('tenant.write'))
+const canCreate = computed(() => canWrite.value && session.data_scope?.type !== 'tenant')
 const form = reactive({ id: null, name: '', status: 'active' })
 
 async function load() {

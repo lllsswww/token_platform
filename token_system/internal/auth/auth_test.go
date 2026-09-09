@@ -1,0 +1,128 @@
+package auth
+
+import (
+	"context"
+	"database/sql"
+	"testing"
+	"time"
+)
+
+func TestPasswordRoundTrip(t *testing.T) {
+	hash, err := HashPassword("s3cret!")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !VerifyPassword(hash, "s3cret!") {
+		t.Fatal("expected match")
+	}
+	if VerifyPassword(hash, "wrong") {
+		t.Fatal("did not expect match")
+	}
+}
+
+func TestMemorySession(t *testing.T) {
+	s := NewMemoryStore(time.Hour)
+	sid, err := s.Create(context.Background(), 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := s.Get(context.Background(), sid)
+	if err != nil || id != 7 {
+		t.Fatalf("got id=%d err=%v", id, err)
+	}
+	_ = s.Delete(context.Background(), sid)
+	if _, err := s.Get(context.Background(), sid); err != ErrNoSession {
+		t.Fatalf("expected ErrNoSession, got %v", err)
+	}
+}
+
+type fakeDir struct {
+	users    map[string]UserRow
+	byID     map[int64]UserRow
+	roles    map[int64][]RoleRow
+	bindings map[int64][]BindRow
+	caps     []string
+}
+
+func (f *fakeDir) GetAdminUserByName(name string) (UserRow, error) {
+	u, ok := f.users[name]
+	if !ok {
+		return UserRow{}, sql.ErrNoRows
+	}
+	return u, nil
+}
+
+func (f *fakeDir) GetAdminUser(id int64) (UserRow, error) {
+	u, ok := f.byID[id]
+	if !ok {
+		return UserRow{}, sql.ErrNoRows
+	}
+	return u, nil
+}
+
+func (f *fakeDir) ListUserRoles(userID int64) ([]RoleRow, error) {
+	return f.roles[userID], nil
+}
+
+func (f *fakeDir) ListUserBindings(userID int64) ([]BindRow, error) {
+	return f.bindings[userID], nil
+}
+
+func (f *fakeDir) CapabilityCodes(roleIDs []int64, roleCodes []string) ([]string, error) {
+	return append([]string{}, f.caps...), nil
+}
+
+func TestLocalAuthenticateHidesMissingUser(t *testing.T) {
+	hash, err := HashPassword("okpass1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := NewLocal(&fakeDir{
+		users: map[string]UserRow{
+			"alice": {ID: 1, Name: "alice", PasswordHash: hash, Status: "active"},
+		},
+		byID: map[int64]UserRow{
+			1: {ID: 1, Name: "alice", PasswordHash: hash, Status: "active"},
+		},
+		roles: map[int64][]RoleRow{
+			1: {{ID: 9, Code: "ops_readonly", Status: "active"}},
+		},
+		caps: []string{"channel.read"},
+	})
+	if _, err := p.Authenticate(context.Background(), "missing", "okpass1"); err != ErrInvalidCredentials {
+		t.Fatalf("missing user: %v", err)
+	}
+	if _, err := p.Authenticate(context.Background(), "alice", "nope"); err != ErrInvalidCredentials {
+		t.Fatalf("bad password: %v", err)
+	}
+	pr, err := p.Authenticate(context.Background(), "alice", "okpass1")
+	if err != nil || pr.UserID != 1 {
+		t.Fatalf("got %+v err=%v", pr, err)
+	}
+	ident, err := p.CurrentUser(context.Background(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ident.DataScope.Type != "platform" || !ident.Has("channel.read") {
+		t.Fatalf("ident=%+v", ident)
+	}
+}
+
+func TestLocalTenantScope(t *testing.T) {
+	p := NewLocal(&fakeDir{
+		byID: map[int64]UserRow{
+			2: {ID: 2, Name: "bob", Status: "active"},
+		},
+		bindings: map[int64][]BindRow{
+			2: {{TenantID: 5, RoleCode: "tenant_user", IsDefault: true, Status: "active"}},
+		},
+		caps: []string{"token.read", "playground.execute"},
+	})
+	ident, err := p.CurrentUser(context.Background(), 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ident.DataScope.Type != "tenant" || ident.DataScope.TenantID == nil || *ident.DataScope.TenantID != 5 {
+		t.Fatalf("scope=%+v", ident.DataScope)
+	}
+}

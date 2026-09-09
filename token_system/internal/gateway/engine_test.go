@@ -59,6 +59,18 @@ func TestChatCompletionsRejectsMissingKey(t *testing.T) {
 	}
 }
 
+func TestChatCompletionsIgnoresAdminSessionCookie(t *testing.T) {
+	r := testEngine(holder.New())
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"demo-model","messages":[]}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.AddCookie(&http.Cookie{Name: "cp_sid", Value: "admin-session-should-not-work"})
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusUnauthorized || !strings.Contains(w.Body.String(), httperr.CodeTokenInvalid) {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+}
+
 func TestChatCompletionsRejectsWrongKey(t *testing.T) {
 	r := testEngine(holder.New())
 	w := authedPost(r, "/v1/chat/completions", `{"model":"demo-model","messages":[]}`, "sk-does-not-exist")

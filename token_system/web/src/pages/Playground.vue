@@ -1,7 +1,6 @@
 <template>
   <section class="card">
-    <h1>试调用</h1>
-    <p class="lead">必须携带平台签发的完整 Key（不要用列表前缀），走与真实客户端相同的路径：<span class="mono">{{ gatewayURL }}</span></p>
+    <p class="lead tight">网关地址 <span class="mono">{{ gatewayURL }}</span>。这里走 Bearer sk- Key，不会带上管理端登录 Cookie。</p>
     <div v-if="error" class="alert err">{{ error }}</div>
 
     <form @submit.prevent="send">
@@ -14,6 +13,7 @@
           autocomplete="off"
           placeholder="粘贴签发时展示的完整 sk- Key"
           @change="onKeyChange"
+          @blur="onKeyChange"
         />
       </div>
       <div class="grid2" style="margin-top: 12px;">
@@ -33,8 +33,8 @@
         </div>
         <div>
           <label>模式</label>
-          <label class="row" style="margin-top: 8px;">
-            <input v-model="stream" type="checkbox" style="width:auto;" />
+          <label class="check" style="margin-top: 8px;">
+            <input v-model="stream" type="checkbox" />
             SSE 透传（不解析 usage）
           </label>
         </div>
@@ -73,6 +73,7 @@ const error = ref('')
 const result = ref('')
 const meta = ref({ requestId: '', latencyMs: null, status: null })
 const modelsLoading = ref(false)
+let lastLoadedKey = ''
 
 const modelPlaceholder = computed(() => {
   if (!apiKey.value.trim()) return '请先填写 API Key'
@@ -94,15 +95,19 @@ onMounted(() => {
 })
 
 function onKeyChange() {
+  if (apiKey.value.trim() === lastLoadedKey) return
   model.value = ''
   loadModels()
 }
 
 async function loadModels() {
   const key = apiKey.value.trim()
+  lastLoadedKey = key
   models.value = []
-  model.value = ''
-  if (!key) return
+  if (!key) {
+    model.value = ''
+    return
+  }
   sessionStorage.setItem('playground_key', key)
   modelsLoading.value = true
   try {

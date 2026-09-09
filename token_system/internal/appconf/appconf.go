@@ -8,36 +8,40 @@ import (
 )
 
 type Conf struct {
-	MySQLDSN         string
-	ControlPlaneAddr string
-	GatewayAddr      string
-	SnapshotURL      string
-	SnapshotPoll     time.Duration
-	LocalSecretKey   string
-	UpstreamTimeout  time.Duration
-	WebDist          string
-	RedisAddr        string
-	TokenCacheTTL    time.Duration
-	TokenRevokedTTL  time.Duration
-	CPInternalURL    string
+	MySQLDSN               string
+	ControlPlaneAddr       string
+	GatewayAddr            string
+	SnapshotURL            string
+	SnapshotPoll           time.Duration
+	LocalSecretKey         string
+	UpstreamTimeout        time.Duration
+	WebDist                string
+	RedisAddr              string
+	TokenCacheTTL          time.Duration
+	TokenRevokedTTL        time.Duration
+	CPInternalURL          string
+	AdminBootstrapPassword string
+	SessionTTL             time.Duration
 }
 
 func Load() Conf {
 	loadDotEnv()
 	snap := env("SNAPSHOT_URL", "http://127.0.0.1:8081/internal/v1/config/snapshot")
 	return Conf{
-		MySQLDSN:         env("MYSQL_DSN", "root:token@tcp(127.0.0.1:3306)/token_gw?parseTime=true&charset=utf8mb4&loc=Local&multiStatements=true"),
-		ControlPlaneAddr: env("CP_HTTP_ADDR", "127.0.0.1:8081"),
-		GatewayAddr:      env("GW_HTTP_ADDR", "127.0.0.1:8080"),
-		SnapshotURL:      snap,
-		SnapshotPoll:     duration("SNAPSHOT_POLL", 2*time.Second),
-		LocalSecretKey:   env("LOCAL_SECRET_KEY", "phase01-local-dev-secret-change-me"),
-		UpstreamTimeout:  duration("UPSTREAM_TIMEOUT", 120*time.Second),
-		WebDist:          env("WEB_DIST", "web/dist"),
-		RedisAddr:        env("REDIS_ADDR", "127.0.0.1:6379"),
-		TokenCacheTTL:    duration("TOKEN_CACHE_TTL", 24*time.Hour),
-		TokenRevokedTTL:  duration("TOKEN_REVOKED_TTL", 24*time.Hour),
-		CPInternalURL:    env("CP_INTERNAL_URL", originOf(snap)),
+		MySQLDSN:               env("MYSQL_DSN", "root:token@tcp(127.0.0.1:3306)/token_gw?parseTime=true&charset=utf8mb4&loc=Local&multiStatements=true"),
+		ControlPlaneAddr:       env("CP_HTTP_ADDR", "127.0.0.1:8081"),
+		GatewayAddr:            env("GW_HTTP_ADDR", "127.0.0.1:8080"),
+		SnapshotURL:            snap,
+		SnapshotPoll:           duration("SNAPSHOT_POLL", 2*time.Second),
+		LocalSecretKey:         env("LOCAL_SECRET_KEY", "phase01-local-dev-secret-change-me"),
+		UpstreamTimeout:        duration("UPSTREAM_TIMEOUT", 120*time.Second),
+		WebDist:                env("WEB_DIST", "web/dist"),
+		RedisAddr:              env("REDIS_ADDR", "127.0.0.1:6379"),
+		TokenCacheTTL:          duration("TOKEN_CACHE_TTL", 24*time.Hour),
+		TokenRevokedTTL:        duration("TOKEN_REVOKED_TTL", 24*time.Hour),
+		CPInternalURL:          env("CP_INTERNAL_URL", originOf(snap)),
+		AdminBootstrapPassword: env("ADMIN_BOOTSTRAP_PASSWORD", "admin123"),
+		SessionTTL:             duration("SESSION_TTL", 12*time.Hour),
 	}
 }
 

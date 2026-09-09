@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"token_system/internal/auth"
 	"token_system/internal/secret"
 	"token_system/internal/snapshot"
 	"token_system/internal/store"
@@ -17,10 +18,12 @@ import (
 )
 
 type Server struct {
-	Store   *store.Store
-	Sealer  secret.Sealer
-	WebDist string
-	Tokens  *tokenstore.Invalidator
+	Store    *store.Store
+	Sealer   secret.Sealer
+	WebDist  string
+	Tokens   *tokenstore.Invalidator
+	Auth     auth.Provider
+	Sessions auth.SessionStore
 }
 
 func (s *Server) Engine() *gin.Engine {
@@ -36,27 +39,44 @@ func (s *Server) Engine() *gin.Engine {
 	r.POST("/internal/v1/tokens/:id/touch", s.touchToken)
 
 	api := r.Group("/api/v1")
+	api.POST("/auth/login", s.login)
+	api.POST("/auth/logout", s.logout)
+
+	priv := r.Group("/api/v1")
+	priv.Use(s.requireLogin())
 	{
-		api.GET("/channels", s.listChannels)
-		api.POST("/channels", s.createChannel)
-		api.GET("/channels/:id", s.getChannel)
-		api.PUT("/channels/:id", s.updateChannel)
-		api.DELETE("/channels/:id", s.deleteChannel)
+		priv.GET("/auth/me", s.me)
 
-		api.GET("/routes", s.listRoutes)
-		api.POST("/routes", s.createRoute)
-		api.GET("/routes/:id", s.getRoute)
-		api.PUT("/routes/:id", s.updateRoute)
-		api.DELETE("/routes/:id", s.deleteRoute)
+		priv.GET("/channels", s.requireCap("channel.read"), s.listChannels)
+		priv.POST("/channels", s.requireCap("channel.write"), s.createChannel)
+		priv.GET("/channels/:id", s.requireCap("channel.read"), s.getChannel)
+		priv.PUT("/channels/:id", s.requireCap("channel.write"), s.updateChannel)
+		priv.DELETE("/channels/:id", s.requireCap("channel.write"), s.deleteChannel)
 
-		api.GET("/tenants", s.listTenants)
-		api.POST("/tenants", s.createTenant)
-		api.GET("/tenants/:id", s.getTenant)
-		api.PUT("/tenants/:id", s.updateTenant)
+		priv.GET("/routes", s.requireCap("route.read"), s.listRoutes)
+		priv.POST("/routes", s.requireCap("route.write"), s.createRoute)
+		priv.GET("/routes/:id", s.requireCap("route.read"), s.getRoute)
+		priv.PUT("/routes/:id", s.requireCap("route.write"), s.updateRoute)
+		priv.DELETE("/routes/:id", s.requireCap("route.write"), s.deleteRoute)
 
-		api.GET("/tokens", s.listTokens)
-		api.POST("/tokens", s.createToken)
-		api.POST("/tokens/:id/revoke", s.revokeToken)
+		priv.GET("/tenants", s.requireCap("tenant.read"), s.listTenants)
+		priv.POST("/tenants", s.requireCap("tenant.write"), s.createTenant)
+		priv.GET("/tenants/:id", s.requireCap("tenant.read"), s.getTenant)
+		priv.PUT("/tenants/:id", s.requireCap("tenant.write"), s.updateTenant)
+
+		priv.GET("/tokens", s.requireCap("token.read"), s.listTokens)
+		priv.POST("/tokens", s.requireCap("token.issue"), s.createToken)
+		priv.POST("/tokens/:id/revoke", s.requireCap("token.revoke"), s.revokeToken)
+
+		priv.GET("/iam/users", s.requireCap("iam.read"), s.listUsers)
+		priv.POST("/iam/users", s.requireCap("iam.write"), s.createUser)
+		priv.PUT("/iam/users/:id", s.requireCap("iam.write"), s.updateUser)
+		priv.GET("/iam/roles", s.requireAny("iam.read", "iam.write"), s.listRoles)
+		priv.POST("/iam/roles", s.requireCap("iam.write"), s.createRole)
+		priv.DELETE("/iam/roles/:id", s.requireCap("iam.write"), s.deleteRole)
+		priv.GET("/iam/capabilities", s.requireAny("iam.read", "iam.write"), s.listCapabilities)
+		priv.GET("/iam/roles/:id/capabilities", s.requireAny("iam.read", "iam.write"), s.getRoleCapabilities)
+		priv.PUT("/iam/roles/:id/capabilities", s.requireCap("iam.write"), s.putRoleCapabilities)
 	}
 
 	if s.WebDist != "" {
@@ -75,7 +95,14 @@ func (s *Server) Engine() *gin.Engine {
 }
 
 func cors(c *gin.Context) {
-	c.Header("Access-Control-Allow-Origin", "*")
+	origin := c.GetHeader("Origin")
+	switch origin {
+	case "http://127.0.0.1:5173", "http://localhost:5173":
+		c.Header("Access-Control-Allow-Origin", origin)
+		c.Header("Access-Control-Allow-Credentials", "true")
+	default:
+		c.Header("Access-Control-Allow-Origin", "*")
+	}
 	c.Header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Request-Id")
 	c.Header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
 	c.Header("Access-Control-Expose-Headers", "X-Request-Id, X-Target-Channel")

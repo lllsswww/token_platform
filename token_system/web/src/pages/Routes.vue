@@ -1,15 +1,15 @@
 <template>
   <section class="card">
-    <h1>映射</h1>
-    <p class="lead">对外模型名绑定到某条渠道；查找路径始终是 model → mapping → channel。</p>
     <div v-if="error" class="alert err">{{ error }}</div>
     <div v-if="notice" class="alert ok">{{ notice }}</div>
 
-    <div class="row" style="margin-bottom: 16px;">
-      <button class="btn" type="button" @click="startCreate">新建映射</button>
+    <div class="toolbar">
+      <Can cap="route.write">
+        <button class="btn" type="button" @click="startCreate">新建映射</button>
+      </Can>
     </div>
 
-    <form v-if="editing" class="card" style="box-shadow:none; border:1px solid var(--line); padding:16px; margin-bottom:16px;" @submit.prevent="save">
+    <form v-if="editing" class="inset-form" @submit.prevent="save">
       <div class="grid2">
         <div>
           <label>对外模型名 public_model</label>
@@ -47,19 +47,19 @@
           <th>渠道</th>
           <th>上游模型</th>
           <th>状态</th>
-          <th>操作</th>
+          <th v-if="canWrite">操作</th>
         </tr>
       </thead>
       <tbody>
         <tr v-if="items.length === 0">
-          <td colspan="5" class="muted">还没有映射</td>
+          <td :colspan="canWrite ? 5 : 4" class="muted">还没有映射</td>
         </tr>
         <tr v-for="item in items" :key="item.id">
           <td class="mono">{{ item.public_model }}</td>
           <td>{{ item.channel_name }}</td>
           <td class="mono">{{ item.upstream_model }}</td>
           <td><span class="badge" :class="item.status === 'enabled' ? 'on' : 'off'">{{ item.status }}</span></td>
-          <td>
+          <td v-if="canWrite">
             <button class="btn link" type="button" @click="startEdit(item)">编辑</button>
             <button class="btn link" type="button" @click="remove(item)">删除</button>
           </td>
@@ -70,8 +70,10 @@
 </template>
 
 <script setup>
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { api } from '../api'
+import { hasCap } from '../auth'
+import Can from '../components/Can.vue'
 
 const items = ref([])
 const channels = ref([])
@@ -79,6 +81,7 @@ const error = ref('')
 const notice = ref('')
 const editing = ref(false)
 const saving = ref(false)
+const canWrite = computed(() => hasCap('route.write'))
 const form = reactive({
   id: null,
   public_model: '',
@@ -88,9 +91,11 @@ const form = reactive({
 })
 
 async function load() {
-  const [routes, ch] = await Promise.all([api.listRoutes(), api.listChannels()])
+  const tasks = [api.listRoutes()]
+  if (hasCap('channel.read')) tasks.push(api.listChannels())
+  const [routes, ch] = await Promise.all(tasks)
   items.value = routes.items || []
-  channels.value = ch.items || []
+  channels.value = ch?.items || []
 }
 
 function startCreate() {

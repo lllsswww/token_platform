@@ -22,6 +22,15 @@ func (s *Server) listTenants(c *gin.Context) {
 		fail(c, http.StatusInternalServerError, err.Error())
 		return
 	}
+	if scopeID, scoped := s.scopeTenantID(c); scoped {
+		filtered := make([]store.Tenant, 0, 1)
+		for _, t := range items {
+			if t.ID == scopeID {
+				filtered = append(filtered, t)
+			}
+		}
+		items = filtered
+	}
 	c.JSON(http.StatusOK, gin.H{"items": items})
 }
 
@@ -35,10 +44,17 @@ func (s *Server) getTenant(c *gin.Context) {
 		notFoundOr500(c, err)
 		return
 	}
+	if s.denyIfOutsideScope(c, t.ID) {
+		return
+	}
 	c.JSON(http.StatusOK, t)
 }
 
 func (s *Server) createTenant(c *gin.Context) {
+	if _, scoped := s.scopeTenantID(c); scoped {
+		fail(c, http.StatusForbidden, "outside data scope")
+		return
+	}
 	var in tenantWrite
 	if err := c.ShouldBindJSON(&in); err != nil {
 		fail(c, http.StatusBadRequest, "invalid json")
@@ -70,6 +86,9 @@ func (s *Server) updateTenant(c *gin.Context) {
 	prev, err := s.Store.GetTenant(id)
 	if err != nil {
 		notFoundOr500(c, err)
+		return
+	}
+	if s.denyIfOutsideScope(c, prev.ID) {
 		return
 	}
 	var in tenantWrite

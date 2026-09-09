@@ -1,20 +1,20 @@
 <template>
   <section class="card">
-    <h1>Token</h1>
-    <p class="lead">签发平台 Key。明文只出现一次；列表只显示前缀。吊销后新请求立即失败。</p>
     <div v-if="error" class="alert err">{{ error }}</div>
     <div v-if="notice" class="alert ok">{{ notice }}</div>
     <div v-if="issued" class="alert ok">
       请立即复制明文 Key，关闭后无法再查看：
       <div class="secret-box mono">{{ issued }}</div>
-      <button class="btn secondary" type="button" @click="copyIssued">复制</button>
+      <button class="btn secondary btn-sm" type="button" @click="copyIssued">复制</button>
     </div>
 
-    <div class="row" style="margin-bottom: 16px;">
-      <button class="btn" type="button" @click="startCreate">签发 Token</button>
-      <label class="row" style="margin:0; gap:8px;">
+    <div class="toolbar">
+      <Can cap="token.issue">
+        <button class="btn" type="button" @click="startCreate">签发 Token</button>
+      </Can>
+      <label class="inline-filter">
         <span class="muted">状态</span>
-        <select v-model="statusFilter" style="width:auto; min-width:140px;" @change="onFilter">
+        <select v-model="statusFilter" @change="onFilter">
           <option value="all">全部</option>
           <option value="active">仅启用</option>
           <option value="revoked">仅已吊销</option>
@@ -22,7 +22,7 @@
       </label>
     </div>
 
-    <form v-if="editing" class="card" style="box-shadow:none; border:1px solid var(--line); padding:16px; margin-bottom:16px;" @submit.prevent="save">
+    <form v-if="editing" class="inset-form" @submit.prevent="save">
       <div class="grid2">
         <div>
           <label>名称</label>
@@ -54,20 +54,22 @@
           <th>状态</th>
           <th>归属租户</th>
           <th>过期时间</th>
+          <th v-if="canRevoke">操作</th>
         </tr>
       </thead>
       <tbody>
         <tr v-if="items.length === 0">
-          <td colspan="5" class="muted">{{ emptyHint }}</td>
+          <td :colspan="canRevoke ? 6 : 5" class="muted">{{ emptyHint }}</td>
         </tr>
         <tr v-for="item in items" :key="item.id">
           <td>{{ item.name }}</td>
           <td class="mono">sk-{{ item.token_prefix }}…</td>
           <td><span class="badge" :class="item.status === 'active' ? 'on' : 'off'">{{ item.status }}</span></td>
           <td>{{ item.tenant_name }}</td>
-          <td>
-            <span class="muted">{{ formatTime(item.expire_at) }}</span>
+          <td class="muted">{{ formatTime(item.expire_at) }}</td>
+          <td v-if="canRevoke">
             <button v-if="item.status === 'active'" class="btn link" type="button" @click="revoke(item)">吊销</button>
+            <span v-else class="muted">—</span>
           </td>
         </tr>
       </tbody>
@@ -78,6 +80,8 @@
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue'
 import { api } from '../api'
+import { hasCap } from '../auth'
+import Can from '../components/Can.vue'
 
 const items = ref([])
 const tenants = ref([])
@@ -87,6 +91,7 @@ const issued = ref('')
 const editing = ref(false)
 const saving = ref(false)
 const statusFilter = ref('all')
+const canRevoke = computed(() => hasCap('token.revoke'))
 const form = reactive({ name: '', tenant_id: 0, expire_at: '' })
 
 const emptyHint = computed(() => {
@@ -101,9 +106,16 @@ function formatTime(v) {
 }
 
 async function load() {
-  const [tok, ten] = await Promise.all([api.listTokens(statusFilter.value), api.listTenants()])
+  const tok = await api.listTokens(statusFilter.value)
   items.value = tok.items || []
-  tenants.value = ten.items || []
+  if (hasCap('tenant.read')) {
+    try {
+      const ten = await api.listTenants()
+      tenants.value = ten.items || []
+    } catch {
+      tenants.value = []
+    }
+  }
 }
 
 async function onFilter() {

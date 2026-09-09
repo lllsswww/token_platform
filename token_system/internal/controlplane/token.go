@@ -60,7 +60,11 @@ func (s *Server) listTokens(c *gin.Context) {
 		fail(c, http.StatusBadRequest, "status must be all, active or revoked")
 		return
 	}
-	items, err := s.Store.ListTokens(status)
+	tenantID := int64(0)
+	if scopeID, scoped := s.scopeTenantID(c); scoped {
+		tenantID = scopeID
+	}
+	items, err := s.Store.ListTokens(status, tenantID)
 	if err != nil {
 		fail(c, http.StatusInternalServerError, err.Error())
 		return
@@ -85,6 +89,9 @@ func (s *Server) createToken(c *gin.Context) {
 	}
 	if in.TenantID <= 0 {
 		fail(c, http.StatusBadRequest, "tenant_id is required")
+		return
+	}
+	if s.denyIfOutsideScope(c, in.TenantID) {
 		return
 	}
 	ten, err := s.Store.GetTenant(in.TenantID)
@@ -134,6 +141,9 @@ func (s *Server) revokeToken(c *gin.Context) {
 	tok, err := s.Store.GetToken(id)
 	if err != nil {
 		notFoundOr500(c, err)
+		return
+	}
+	if s.denyIfOutsideScope(c, tok.TenantID) {
 		return
 	}
 	if err := s.Store.RevokeToken(id); err != nil {

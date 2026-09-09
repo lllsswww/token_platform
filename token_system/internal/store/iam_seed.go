@@ -1,0 +1,118 @@
+package store
+
+import "log"
+
+type capSeed struct {
+	Code   string
+	Name   string
+	Module string
+}
+
+var capabilityCatalog = []capSeed{
+	{"channel.read", "查看渠道", "channel"},
+	{"channel.write", "编辑渠道", "channel"},
+	{"route.read", "查看映射", "route"},
+	{"route.write", "编辑映射", "route"},
+	{"playground.execute", "试调用", "playground"},
+	{"tenant.read", "查看租户", "tenant"},
+	{"tenant.write", "编辑租户", "tenant"},
+	{"token.read", "查看 Token", "token"},
+	{"token.issue", "签发 Token", "token"},
+	{"token.revoke", "吊销 Token", "token"},
+	{"iam.read", "查看用户与角色", "iam"},
+	{"iam.write", "配置用户与角色", "iam"},
+}
+
+func allCapabilityCodes() []string {
+	out := make([]string, 0, len(capabilityCatalog))
+	for _, c := range capabilityCatalog {
+		out = append(out, c.Code)
+	}
+	return out
+}
+
+func readAndPlaygroundCodes() []string {
+	out := make([]string, 0)
+	for _, c := range capabilityCatalog {
+		if c.Code == "playground.execute" || len(c.Code) > 5 && c.Code[len(c.Code)-5:] == ".read" {
+			out = append(out, c.Code)
+		}
+	}
+	return out
+}
+
+func tenantUserCodes() []string {
+	return []string{"token.read", "playground.execute"}
+}
+
+func tenantAdminCodes() []string {
+	return []string{
+		"tenant.read", "tenant.write",
+		"token.read", "token.issue", "token.revoke",
+		"playground.execute",
+	}
+}
+
+func (s *Store) SeedIAM(bootstrapPasswordHash string) error {
+	for _, c := range capabilityCatalog {
+		if _, err := s.DB.Exec(`INSERT IGNORE INTO capability (code, name, module) VALUES (?, ?, ?)`, c.Code, c.Name, c.Module); err != nil {
+			return err
+		}
+	}
+
+	roles := []struct {
+		code string
+		name string
+		caps []string
+	}{
+		{"platform_admin", "平台管理员", allCapabilityCodes()},
+		{"ops_readonly", "运维只读", readAndPlaygroundCodes()},
+		{"tenant_user", "租户用户", tenantUserCodes()},
+		{"tenant_admin", "租户管理员", tenantAdminCodes()},
+	}
+	for _, r := range roles {
+		if _, err := s.DB.Exec(`INSERT IGNORE INTO admin_role (code, name, status) VALUES (?, ?, 'active')`, r.code, r.name); err != nil {
+			return err
+		}
+		role, err := s.GetRoleByCode(r.code)
+		if err != nil {
+			return err
+		}
+		var n int
+		if err := s.DB.QueryRow(`SELECT COUNT(*) FROM role_capability WHERE role_id = ?`, role.ID).Scan(&n); err != nil {
+			return err
+		}
+		if n == 0 {
+			if err := s.ReplaceRoleCapabilities(role.ID, r.caps); err != nil {
+				return err
+			}
+		} else {
+			for _, code := range r.caps {
+				if _, err := s.DB.Exec(`INSERT IGNORE INTO role_capability (role_id, capability_code) VALUES (?, ?)`, role.ID, code); err != nil {
+					return err
+				}
+			}
+		}
+	}
+
+	count, err := s.CountAdminUsers()
+	if err != nil {
+		return err
+	}
+	if count > 0 || bootstrapPasswordHash == "" {
+		return nil
+	}
+	id, err := s.CreateAdminUser("admin", bootstrapPasswordHash, "active")
+	if err != nil {
+		return err
+	}
+	role, err := s.GetRoleByCode("platform_admin")
+	if err != nil {
+		return err
+	}
+	if err := s.ReplaceUserRoles(id, []int64{role.ID}); err != nil {
+		return err
+	}
+	log.Printf("IAM seed: created bootstrap user %q with role platform_admin", "admin")
+	return nil
+}
