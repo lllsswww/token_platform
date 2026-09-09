@@ -30,13 +30,19 @@ type TokenLookup struct {
 	TenantStatus string
 }
 
-func (s *Store) ListTokens() ([]Token, error) {
-	rows, err := s.DB.Query(`
+func (s *Store) ListTokens(status string) ([]Token, error) {
+	q := `
 		SELECT t.id, t.tenant_id, n.name, n.status, t.user_id, t.name, t.token_hash, t.token_prefix,
 		       t.status, t.expire_at, t.last_used_at, t.created_at, t.updated_at, t.revoked_at
 		FROM token t
-		JOIN tenant n ON n.id = t.tenant_id
-		ORDER BY t.id DESC`)
+		JOIN tenant n ON n.id = t.tenant_id`
+	args := make([]any, 0, 1)
+	if status == "active" || status == "revoked" {
+		q += ` WHERE t.status = ?`
+		args = append(args, status)
+	}
+	q += ` ORDER BY t.id DESC`
+	rows, err := s.DB.Query(q, args...)
 	if err != nil {
 		return nil, err
 	}

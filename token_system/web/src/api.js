@@ -27,7 +27,11 @@ export const api = {
   listTenants: () => request('/api/v1/tenants'),
   createTenant: (body) => request('/api/v1/tenants', { method: 'POST', body: JSON.stringify(body) }),
   updateTenant: (id, body) => request(`/api/v1/tenants/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
-  listTokens: () => request('/api/v1/tokens'),
+  // Ops default: omit status (all). Tenant console should pass status: 'active'.
+  listTokens: (status) => {
+    const q = status && status !== 'all' ? `?status=${encodeURIComponent(status)}` : ''
+    return request(`/api/v1/tokens${q}`)
+  },
   createToken: (body) => request('/api/v1/tokens', { method: 'POST', body: JSON.stringify(body) }),
   revokeToken: (id) => request(`/api/v1/tokens/${id}/revoke`, { method: 'POST' }),
 }

@@ -50,7 +50,17 @@ func toTokenDTO(tok store.Token, plaintext string) tokenDTO {
 }
 
 func (s *Server) listTokens(c *gin.Context) {
-	items, err := s.Store.ListTokens()
+	status := strings.TrimSpace(c.Query("status"))
+	switch status {
+	case "", "all", "active", "revoked":
+		if status == "all" {
+			status = ""
+		}
+	default:
+		fail(c, http.StatusBadRequest, "status must be all, active or revoked")
+		return
+	}
+	items, err := s.Store.ListTokens(status)
 	if err != nil {
 		fail(c, http.StatusInternalServerError, err.Error())
 		return

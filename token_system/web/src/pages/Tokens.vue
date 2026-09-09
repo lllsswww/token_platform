@@ -12,6 +12,14 @@
 
     <div class="row" style="margin-bottom: 16px;">
       <button class="btn" type="button" @click="startCreate">签发 Token</button>
+      <label class="row" style="margin:0; gap:8px;">
+        <span class="muted">状态</span>
+        <select v-model="statusFilter" style="width:auto; min-width:140px;" @change="onFilter">
+          <option value="all">全部</option>
+          <option value="active">仅启用</option>
+          <option value="revoked">仅已吊销</option>
+        </select>
+      </label>
     </div>
 
     <form v-if="editing" class="card" style="box-shadow:none; border:1px solid var(--line); padding:16px; margin-bottom:16px;" @submit.prevent="save">
@@ -50,7 +58,7 @@
       </thead>
       <tbody>
         <tr v-if="items.length === 0">
-          <td colspan="5" class="muted">还没有 Token</td>
+          <td colspan="5" class="muted">{{ emptyHint }}</td>
         </tr>
         <tr v-for="item in items" :key="item.id">
           <td>{{ item.name }}</td>
@@ -68,7 +76,7 @@
 </template>
 
 <script setup>
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { api } from '../api'
 
 const items = ref([])
@@ -78,7 +86,14 @@ const notice = ref('')
 const issued = ref('')
 const editing = ref(false)
 const saving = ref(false)
+const statusFilter = ref('all')
 const form = reactive({ name: '', tenant_id: 0, expire_at: '' })
+
+const emptyHint = computed(() => {
+  if (statusFilter.value === 'active') return '没有启用中的 Token'
+  if (statusFilter.value === 'revoked') return '没有已吊销的 Token'
+  return '还没有 Token'
+})
 
 function formatTime(v) {
   if (!v) return '永不过期'
@@ -86,9 +101,18 @@ function formatTime(v) {
 }
 
 async function load() {
-  const [tok, ten] = await Promise.all([api.listTokens(), api.listTenants()])
+  const [tok, ten] = await Promise.all([api.listTokens(statusFilter.value), api.listTenants()])
   items.value = tok.items || []
   tenants.value = ten.items || []
+}
+
+async function onFilter() {
+  error.value = ''
+  try {
+    await load()
+  } catch (e) {
+    error.value = e.message
+  }
 }
 
 function startCreate() {

@@ -1,18 +1,32 @@
 <template>
   <section class="card">
     <h1>试调用</h1>
-    <p class="lead">必须携带平台签发的 Key，走与真实客户端相同的路径：<span class="mono">{{ gatewayURL }}</span></p>
+    <p class="lead">必须携带平台签发的完整 Key（不要用列表前缀），走与真实客户端相同的路径：<span class="mono">{{ gatewayURL }}</span></p>
     <div v-if="error" class="alert err">{{ error }}</div>
 
     <form @submit.prevent="send">
       <div>
         <label>API Key</label>
-        <input v-model="apiKey" type="password" required autocomplete="off" placeholder="sk-…" @change="loadModels" />
+        <input
+          v-model="apiKey"
+          type="password"
+          required
+          autocomplete="off"
+          placeholder="粘贴签发时展示的完整 sk- Key"
+          @change="onKeyChange"
+        />
       </div>
       <div class="grid2" style="margin-top: 12px;">
         <div>
           <label>模型</label>
-          <input v-model="model" list="models" placeholder="选择或输入 public_model" />
+          <input
+            v-model="model"
+            list="models"
+            required
+            autocomplete="off"
+            :placeholder="modelPlaceholder"
+            :disabled="!apiKey.trim()"
+          />
           <datalist id="models">
             <option v-for="m in models" :key="m" :value="m" />
           </datalist>
@@ -30,7 +44,7 @@
         <textarea v-model="prompt" required placeholder="说一句话…"></textarea>
       </div>
       <div class="actions" style="margin-top: 14px;">
-        <button class="btn" type="submit" :disabled="loading">{{ loading ? '请求中…' : '发送' }}</button>
+        <button class="btn" type="submit" :disabled="loading || !model">{{ loading ? '请求中…' : '发送' }}</button>
       </div>
     </form>
   </section>
@@ -46,7 +60,7 @@
 </template>
 
 <script setup>
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { gatewayURL } from '../api'
 
 const models = ref([])
@@ -58,8 +72,20 @@ const loading = ref(false)
 const error = ref('')
 const result = ref('')
 const meta = ref({ requestId: '', latencyMs: null, status: null })
+const modelsLoading = ref(false)
+
+const modelPlaceholder = computed(() => {
+  if (!apiKey.value.trim()) return '请先填写 API Key'
+  if (modelsLoading.value) return '正在加载模型…'
+  if (!models.value.length) return '暂无可用模型'
+  return '输入关键字或点选模型'
+})
 
 onMounted(() => {
+  model.value = ''
+  result.value = ''
+  error.value = ''
+  meta.value = { requestId: '', latencyMs: null, status: null }
   const saved = sessionStorage.getItem('playground_key')
   if (saved) {
     apiKey.value = saved
@@ -67,10 +93,18 @@ onMounted(() => {
   }
 })
 
+function onKeyChange() {
+  model.value = ''
+  loadModels()
+}
+
 async function loadModels() {
   const key = apiKey.value.trim()
+  models.value = []
+  model.value = ''
   if (!key) return
   sessionStorage.setItem('playground_key', key)
+  modelsLoading.value = true
   try {
     const res = await fetch(`${gatewayURL}/v1/models`, {
       headers: { Authorization: `Bearer ${key}` },
@@ -82,13 +116,18 @@ async function loadModels() {
     }
     error.value = ''
     models.value = (data.data || []).map((m) => m.id).filter(Boolean)
-    if (!model.value && models.value.length) model.value = models.value[0]
   } catch (e) {
     error.value = e.message
+  } finally {
+    modelsLoading.value = false
   }
 }
 
 async function send() {
+  if (!model.value) {
+    error.value = '请选择模型'
+    return
+  }
   loading.value = true
   error.value = ''
   result.value = ''
