@@ -11,6 +11,8 @@ const (
 	RawBodyKey     = "gw_raw_body"
 	PublicModelKey = "gw_public_model"
 	TargetKey      = "gw_route_target"
+	TenantIDKey    = "gw_tenant_id"
+	TokenIDKey     = "gw_token_id"
 )
 
 func RequestID(c *gin.Context) string {
@@ -36,4 +38,16 @@ func Target(c *gin.Context) (snapshot.RouteTarget, bool) {
 	}
 	t, ok := v.(snapshot.RouteTarget)
 	return t, ok
+}
+
+func TenantID(c *gin.Context) int64 {
+	v, _ := c.Get(TenantIDKey)
+	id, _ := v.(int64)
+	return id
+}
+
+func TokenID(c *gin.Context) int64 {
+	v, _ := c.Get(TokenIDKey)
+	id, _ := v.(int64)
+	return id
 }

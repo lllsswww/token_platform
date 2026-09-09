@@ -43,7 +43,7 @@ body {
   letter-spacing: -0.02em;
 }
 
-.nav { display: flex; gap: 8px; }
+.nav { display: flex; gap: 4px; flex-wrap: wrap; }
 .nav a {
   color: var(--muted);
   text-decoration: none;
@@ -145,6 +145,14 @@ pre.result {
 .meta { display: flex; gap: 16px; flex-wrap: wrap; color: var(--muted); font-size: 13px; margin-bottom: 12px; }
 .actions { display: flex; gap: 8px; justify-content: flex-end; }
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.secret-box {
+  margin: 8px 0;
+  padding: 10px 12px;
+  background: #0b1220;
+  color: #e5e7eb;
+  border-radius: 8px;
+  word-break: break-all;
+}
 @media (max-width: 700px) {
   .grid2 { grid-template-columns: 1fr; }
   .topbar { flex-direction: column; align-items: flex-start; }

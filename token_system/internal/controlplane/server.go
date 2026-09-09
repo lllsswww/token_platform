@@ -11,6 +11,7 @@ import (
 	"token_system/internal/secret"
 	"token_system/internal/snapshot"
 	"token_system/internal/store"
+	"token_system/internal/tokenstore"
 
 	"github.com/gin-gonic/gin"
 )
@@ -19,6 +20,7 @@ type Server struct {
 	Store   *store.Store
 	Sealer  secret.Sealer
 	WebDist string
+	Tokens  *tokenstore.Invalidator
 }
 
 func (s *Server) Engine() *gin.Engine {
@@ -30,6 +32,8 @@ func (s *Server) Engine() *gin.Engine {
 		c.JSON(http.StatusOK, gin.H{"ok": true})
 	})
 	r.GET("/internal/v1/config/snapshot", s.getSnapshot)
+	r.GET("/internal/v1/tokens/by-hash/:hash", s.lookupTokenByHash)
+	r.POST("/internal/v1/tokens/:id/touch", s.touchToken)
 
 	api := r.Group("/api/v1")
 	{
@@ -44,6 +48,15 @@ func (s *Server) Engine() *gin.Engine {
 		api.GET("/routes/:id", s.getRoute)
 		api.PUT("/routes/:id", s.updateRoute)
 		api.DELETE("/routes/:id", s.deleteRoute)
+
+		api.GET("/tenants", s.listTenants)
+		api.POST("/tenants", s.createTenant)
+		api.GET("/tenants/:id", s.getTenant)
+		api.PUT("/tenants/:id", s.updateTenant)
+
+		api.GET("/tokens", s.listTokens)
+		api.POST("/tokens", s.createToken)
+		api.POST("/tokens/:id/revoke", s.revokeToken)
 	}
 
 	if s.WebDist != "" {

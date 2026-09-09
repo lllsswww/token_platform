@@ -7,10 +7,12 @@ import (
 	"net/http"
 	"strconv"
 
+	"token_system/internal/gateway/auth"
 	"token_system/internal/gateway/gwctx"
 	"token_system/internal/gateway/holder"
 	"token_system/internal/gateway/routepicker"
 	"token_system/internal/httperr"
+	"token_system/internal/tokenstore"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -29,8 +31,8 @@ func RequestID() gin.HandlerFunc {
 	}
 }
 
-func Auth() gin.HandlerFunc {
-	return passthrough
+func Auth(tokens tokenstore.Store, touch tokenstore.Toucher) gin.HandlerFunc {
+	return auth.Middleware(tokens, touch)
 }
 
 func RateLimit() gin.HandlerFunc {

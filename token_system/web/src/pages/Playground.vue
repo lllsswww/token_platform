@@ -1,11 +1,15 @@
 <template>
   <section class="card">
     <h1>试调用</h1>
-    <p class="lead">请求打到网关 <span class="mono">{{ gatewayURL }}</span>，走与真实客户端相同的转发路径。</p>
+    <p class="lead">必须携带平台签发的 Key，走与真实客户端相同的路径：<span class="mono">{{ gatewayURL }}</span></p>
     <div v-if="error" class="alert err">{{ error }}</div>
 
     <form @submit.prevent="send">
-      <div class="grid2">
+      <div>
+        <label>API Key</label>
+        <input v-model="apiKey" type="password" required autocomplete="off" placeholder="sk-…" @change="loadModels" />
+      </div>
+      <div class="grid2" style="margin-top: 12px;">
         <div>
           <label>模型</label>
           <input v-model="model" list="models" placeholder="选择或输入 public_model" />
@@ -43,10 +47,11 @@
 
 <script setup>
 import { onMounted, ref } from 'vue'
-import { api, gatewayURL } from '../api'
+import { gatewayURL } from '../api'
 
 const models = ref([])
 const model = ref('')
+const apiKey = ref('')
 const prompt = ref('你好，请回复一个字。')
 const stream = ref(false)
 const loading = ref(false)
@@ -54,19 +59,34 @@ const error = ref('')
 const result = ref('')
 const meta = ref({ requestId: '', latencyMs: null, status: null })
 
-onMounted(async () => {
+onMounted(() => {
+  const saved = sessionStorage.getItem('playground_key')
+  if (saved) {
+    apiKey.value = saved
+    loadModels()
+  }
+})
+
+async function loadModels() {
+  const key = apiKey.value.trim()
+  if (!key) return
+  sessionStorage.setItem('playground_key', key)
   try {
-    const data = await api.listRoutes()
-    const set = new Set()
-    for (const r of data.items || []) {
-      if (r.status === 'enabled' && r.channel_status === 'enabled') set.add(r.public_model)
+    const res = await fetch(`${gatewayURL}/v1/models`, {
+      headers: { Authorization: `Bearer ${key}` },
+    })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok) {
+      error.value = data?.error?.code || res.statusText
+      return
     }
-    models.value = [...set]
+    error.value = ''
+    models.value = (data.data || []).map((m) => m.id).filter(Boolean)
     if (!model.value && models.value.length) model.value = models.value[0]
   } catch (e) {
     error.value = e.message
   }
-})
+}
 
 async function send() {
   loading.value = true
@@ -75,9 +95,14 @@ async function send() {
   meta.value = { requestId: '', latencyMs: null, status: null }
   const t0 = performance.now()
   try {
+    const key = apiKey.value.trim()
+    sessionStorage.setItem('playground_key', key)
     const res = await fetch(`${gatewayURL}/v1/chat/completions`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${key}`,
+      },
       body: JSON.stringify({
         model: model.value,
         messages: [{ role: 'user', content: prompt.value }],
@@ -97,8 +122,15 @@ async function send() {
         result.value = text
       }
     } else {
-      const data = await res.json().catch(async () => ({ raw: await res.text() }))
-      result.value = JSON.stringify(data, null, 2)
+      const raw = await res.text()
+      let data
+      try {
+        data = JSON.parse(raw)
+        result.value = JSON.stringify(data, null, 2)
+      } catch {
+        data = null
+        result.value = raw || '(empty body)'
+      }
       if (!res.ok && data?.error?.code) error.value = data.error.code
     }
   } catch (e) {

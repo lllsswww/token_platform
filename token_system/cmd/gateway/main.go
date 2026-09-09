@@ -16,6 +16,7 @@ import (
 	"token_system/internal/gateway/holder"
 	"token_system/internal/gateway/routepicker"
 	"token_system/internal/secret"
+	"token_system/internal/tokenstore"
 
 	"github.com/gin-gonic/gin"
 )
@@ -28,10 +29,21 @@ func main() {
 		log.Fatalf("secret: %v", err)
 	}
 
+	src := tokenstore.NewHTTP(cfg.CPInternalURL)
+	var cache tokenstore.Cache
+	if rdb, err := tokenstore.TryRedis(cfg.RedisAddr); err != nil {
+		log.Printf("token cache: redis unavailable (%v); lookups go to control plane", err)
+	} else {
+		cache = tokenstore.NewRedisCache(rdb, cfg.TokenCacheTTL, cfg.TokenRevokedTTL)
+		log.Printf("token cache: redis %s", cfg.RedisAddr)
+		defer rdb.Close()
+	}
+	tokens := tokenstore.NewCached(src, cache, src)
+
 	h := holder.New()
 	loader := configloader.NewHTTP(cfg.SnapshotURL, resolver)
 	fwd := forward.New(cfg.UpstreamTimeout)
-	engine := gateway.NewEngine(h, routepicker.FirstEnabled{}, fwd)
+	engine := gateway.NewEngine(h, routepicker.FirstEnabled{}, fwd, tokens, tokens)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -49,7 +61,7 @@ func main() {
 		_ = srv.Shutdown(shCtx)
 	}()
 
-	log.Printf("gateway listening on %s snapshot=%s", cfg.GatewayAddr, cfg.SnapshotURL)
+	log.Printf("gateway listening on %s snapshot=%s tokens=%s", cfg.GatewayAddr, cfg.SnapshotURL, cfg.CPInternalURL)
 	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		log.Fatal(err)
 	}

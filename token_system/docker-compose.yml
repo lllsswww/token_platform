@@ -17,5 +17,17 @@ services:
     volumes:
       - token_gw_mysql:/var/lib/mysql
 
+  redis:
+    image: redis:7-alpine
+    container_name: token-gw-redis
+    ports:
+      - "6379:6379"
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
 volumes:
   token_gw_mysql:

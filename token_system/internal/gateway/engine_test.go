@@ -12,7 +12,10 @@ import (
 	"token_system/internal/gateway/forward"
 	"token_system/internal/gateway/holder"
 	"token_system/internal/gateway/routepicker"
+	"token_system/internal/httperr"
 	"token_system/internal/snapshot"
+	"token_system/internal/tokenhash"
+	"token_system/internal/tokenstore"
 
 	"github.com/gin-gonic/gin"
 )
@@ -21,13 +24,65 @@ func init() {
 	gin.SetMode(gin.TestMode)
 }
 
+const testKey = "sk-test-engine-key-00000001"
+
+func testEngine(h *holder.Holder) *gin.Engine {
+	mem := tokenstore.NewMemory()
+	mem.Put(tokenhash.SumHex(testKey), tokenstore.Record{
+		TokenID:      1,
+		TenantID:     2,
+		Status:       tokenstore.StatusActive,
+		TenantStatus: tokenstore.TenantActive,
+	})
+	return NewEngine(h, routepicker.FirstEnabled{}, forward.New(5*time.Second), mem, mem)
+}
+
+func authedPost(r *gin.Engine, path, body, key string) *httptest.ResponseRecorder {
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	if key != "" {
+		req.Header.Set("Authorization", "Bearer "+key)
+	}
+	r.ServeHTTP(w, req)
+	return w
+}
+
+func TestChatCompletionsRejectsMissingKey(t *testing.T) {
+	r := testEngine(holder.New())
+	w := authedPost(r, "/v1/chat/completions", `{"model":"demo-model","messages":[]}`, "")
+	if w.Code != http.StatusUnauthorized || !strings.Contains(w.Body.String(), httperr.CodeTokenInvalid) {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	if w.Header().Get("X-Request-Id") == "" {
+		t.Fatal("missing X-Request-Id")
+	}
+}
+
+func TestChatCompletionsRejectsWrongKey(t *testing.T) {
+	r := testEngine(holder.New())
+	w := authedPost(r, "/v1/chat/completions", `{"model":"demo-model","messages":[]}`, "sk-does-not-exist")
+	if w.Code != http.StatusUnauthorized || !strings.Contains(w.Body.String(), httperr.CodeTokenInvalid) {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+}
+
+func TestChatCompletionsRejectsRevokedKey(t *testing.T) {
+	mem := tokenstore.NewMemory()
+	mem.Put(tokenhash.SumHex(testKey), tokenstore.Record{
+		TokenID: 1, TenantID: 1, Status: tokenstore.StatusRevoked, TenantStatus: tokenstore.TenantActive,
+	})
+	r := NewEngine(holder.New(), routepicker.FirstEnabled{}, forward.New(5*time.Second), mem, mem)
+	w := authedPost(r, "/v1/chat/completions", `{"model":"x","messages":[]}`, testKey)
+	if w.Code != http.StatusUnauthorized || !strings.Contains(w.Body.String(), httperr.CodeTokenRevoked) {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+}
+
 func TestChatCompletionsModelNotFound(t *testing.T) {
 	h := holder.New()
-	r := NewEngine(h, routepicker.FirstEnabled{}, forward.New(5*time.Second))
-	w := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"missing","messages":[{"role":"user","content":"hi"}]}`))
-	req.Header.Set("Content-Type", "application/json")
-	r.ServeHTTP(w, req)
+	r := testEngine(h)
+	w := authedPost(r, "/v1/chat/completions", `{"model":"missing","messages":[{"role":"user","content":"hi"}]}`, testKey)
 	if w.Code != http.StatusNotFound {
 		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
 	}
@@ -67,11 +122,8 @@ func TestChatCompletionsForwardsAndRewritesModel(t *testing.T) {
 			}},
 		},
 	})
-	r := NewEngine(h, routepicker.FirstEnabled{}, forward.New(5*time.Second))
-	w := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"demo-model","messages":[{"role":"user","content":"hi"}]}`))
-	req.Header.Set("Content-Type", "application/json")
-	r.ServeHTTP(w, req)
+	r := testEngine(h)
+	w := authedPost(r, "/v1/chat/completions", `{"model":"demo-model","messages":[{"role":"user","content":"hi"}]}`, testKey)
 	if w.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
 	}
@@ -115,14 +167,42 @@ func TestChatCompletionsSSEPassthrough(t *testing.T) {
 			}},
 		},
 	})
-	r := NewEngine(h, routepicker.FirstEnabled{}, forward.New(5*time.Second))
-	w := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"sse","stream":true}`))
-	r.ServeHTTP(w, req)
+	r := testEngine(h)
+	w := authedPost(r, "/v1/chat/completions", `{"model":"sse","stream":true}`, testKey)
 	if w.Code != http.StatusOK {
 		t.Fatalf("status=%d", w.Code)
 	}
 	if !strings.Contains(w.Body.String(), "data: [DONE]") {
+		t.Fatalf("body=%s", w.Body.String())
+	}
+}
+
+func TestListModelsRequiresKeyAndReturnsEnabled(t *testing.T) {
+	h := holder.New()
+	h.Swap(snapshot.Snapshot{
+		Version: "m1",
+		Routes: map[string][]snapshot.RouteTarget{
+			"demo-model": {{ChannelID: 1, UpstreamModel: "inner"}},
+			"other":      {{ChannelID: 2, UpstreamModel: "o"}},
+		},
+	})
+	r := testEngine(h)
+
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("status=%d", w.Code)
+	}
+
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+	req.Header.Set("Authorization", "Bearer "+testKey)
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), "demo-model") || !strings.Contains(w.Body.String(), "other") {
 		t.Fatalf("body=%s", w.Body.String())
 	}
 }

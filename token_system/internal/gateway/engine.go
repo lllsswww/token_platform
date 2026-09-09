@@ -4,6 +4,7 @@ import (
 	"context"
 	"log"
 	"net/http"
+	"sort"
 	"time"
 
 	"token_system/internal/gateway/configloader"
@@ -11,11 +12,12 @@ import (
 	"token_system/internal/gateway/holder"
 	"token_system/internal/gateway/middleware"
 	"token_system/internal/gateway/routepicker"
+	"token_system/internal/tokenstore"
 
 	"github.com/gin-gonic/gin"
 )
 
-func NewEngine(h *holder.Holder, picker routepicker.Picker, fwd *forward.Forwarder) *gin.Engine {
+func NewEngine(h *holder.Holder, picker routepicker.Picker, fwd *forward.Forwarder, tokens tokenstore.Store, touch tokenstore.Toucher) *gin.Engine {
 	r := gin.New()
 	r.Use(gin.Recovery())
 	r.Use(middleware.CORS())
@@ -24,18 +26,45 @@ func NewEngine(h *holder.Holder, picker routepicker.Picker, fwd *forward.Forward
 		c.JSON(http.StatusOK, gin.H{"ok": true})
 	})
 
-	r.POST("/v1/chat/completions",
-		middleware.RequestID(),
-		middleware.Auth(),
-		middleware.RateLimit(),
-		middleware.Quota(),
-		middleware.Validate(h),
-		middleware.Route(h, picker),
-		middleware.Freeze(),
-		fwd.Handle,
-	)
+	v1 := r.Group("/v1")
+	v1.Use(middleware.RequestID(), middleware.Auth(tokens, touch))
+	{
+		v1.GET("/models", listModels(h))
+		v1.POST("/chat/completions",
+			middleware.RateLimit(),
+			middleware.Quota(),
+			middleware.Validate(h),
+			middleware.Route(h, picker),
+			middleware.Freeze(),
+			fwd.Handle,
+		)
+	}
 
 	return r
+}
+
+func listModels(h *holder.Holder) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		snap := h.Get()
+		names := make([]string, 0)
+		if snap != nil {
+			for name, routes := range snap.Routes {
+				if len(routes) > 0 {
+					names = append(names, name)
+				}
+			}
+		}
+		sort.Strings(names)
+		data := make([]gin.H, 0, len(names))
+		for _, name := range names {
+			data = append(data, gin.H{
+				"id":       name,
+				"object":   "model",
+				"owned_by": "system",
+			})
+		}
+		c.JSON(http.StatusOK, gin.H{"object": "list", "data": data})
+	}
 }
 
 func PollSnapshot(ctx context.Context, loader configloader.Loader, h *holder.Holder, every time.Duration) {

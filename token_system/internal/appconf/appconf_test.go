@@ -24,3 +24,10 @@ func TestLoadDotEnvFillsMissing(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 }
+
+func TestOriginOf(t *testing.T) {
+	got := originOf("http://127.0.0.1:8081/internal/v1/config/snapshot")
+	if got != "http://127.0.0.1:8081" {
+		t.Fatalf("got %q", got)
+	}
+}

@@ -24,6 +24,12 @@ export const api = {
   createRoute: (body) => request('/api/v1/routes', { method: 'POST', body: JSON.stringify(body) }),
   updateRoute: (id, body) => request(`/api/v1/routes/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
   deleteRoute: (id) => request(`/api/v1/routes/${id}`, { method: 'DELETE' }),
+  listTenants: () => request('/api/v1/tenants'),
+  createTenant: (body) => request('/api/v1/tenants', { method: 'POST', body: JSON.stringify(body) }),
+  updateTenant: (id, body) => request(`/api/v1/tenants/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
+  listTokens: () => request('/api/v1/tokens'),
+  createToken: (body) => request('/api/v1/tokens', { method: 'POST', body: JSON.stringify(body) }),
+  revokeToken: (id) => request(`/api/v1/tokens/${id}/revoke`, { method: 'POST' }),
 }
 
 export const gatewayURL = import.meta.env.VITE_GATEWAY_URL || 'http://127.0.0.1:8080'

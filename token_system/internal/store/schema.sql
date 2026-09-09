@@ -21,3 +21,30 @@ CREATE TABLE IF NOT EXISTS model_route (
   INDEX idx_model_route_public (public_model),
   CONSTRAINT fk_model_route_channel FOREIGN KEY (channel_id) REFERENCES channel (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS tenant (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  name VARCHAR(128) NOT NULL,
+  status VARCHAR(16) NOT NULL DEFAULT 'active',
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS token (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  tenant_id BIGINT NOT NULL,
+  user_id BIGINT NULL,
+  name VARCHAR(128) NOT NULL,
+  token_hash CHAR(64) NOT NULL,
+  token_prefix VARCHAR(32) NOT NULL,
+  status VARCHAR(16) NOT NULL DEFAULT 'active',
+  expire_at DATETIME(3) NULL,
+  last_used_at DATETIME(3) NULL,
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  revoked_at DATETIME(3) NULL,
+  UNIQUE KEY uk_token_hash (token_hash),
+  INDEX idx_token_prefix (token_prefix),
+  INDEX idx_token_tenant (tenant_id),
+  CONSTRAINT fk_token_tenant FOREIGN KEY (tenant_id) REFERENCES tenant (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
