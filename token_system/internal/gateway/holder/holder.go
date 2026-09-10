@@ -31,6 +31,12 @@ func (h *Holder) Swap(s snapshot.Snapshot) {
 	if s.Routes == nil {
 		s.Routes = map[string][]snapshot.RouteTarget{}
 	}
+	if s.RateLimits == nil {
+		s.RateLimits = []snapshot.RateLimitRule{}
+	}
+	if s.Quotas == nil {
+		s.Quotas = []snapshot.QuotaRule{}
+	}
 	cp := s
 	h.mu.Lock()
 	h.snap = &cp

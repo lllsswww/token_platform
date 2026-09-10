@@ -7,6 +7,7 @@ import (
 	"sort"
 	"time"
 
+	"token_system/internal/admission"
 	"token_system/internal/gateway/configloader"
 	"token_system/internal/gateway/forward"
 	"token_system/internal/gateway/holder"
@@ -17,7 +18,7 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-func NewEngine(h *holder.Holder, picker routepicker.Picker, fwd *forward.Forwarder, tokens tokenstore.Store, touch tokenstore.Toucher) *gin.Engine {
+func NewEngine(h *holder.Holder, picker routepicker.Picker, fwd *forward.Forwarder, tokens tokenstore.Store, touch tokenstore.Toucher, stack *admission.Stack) *gin.Engine {
 	r := gin.New()
 	r.Use(gin.Recovery())
 	r.Use(middleware.CORS())
@@ -31,8 +32,8 @@ func NewEngine(h *holder.Holder, picker routepicker.Picker, fwd *forward.Forward
 	{
 		v1.GET("/models", listModels(h))
 		v1.POST("/chat/completions",
-			middleware.RateLimit(),
-			middleware.Quota(),
+			middleware.RateLimit(h, stack),
+			middleware.Quota(h, stack),
 			middleware.Validate(h),
 			middleware.Route(h, picker),
 			middleware.Freeze(),

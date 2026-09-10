@@ -3,6 +3,7 @@ package appconf
 import (
 	"bufio"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -22,6 +23,9 @@ type Conf struct {
 	CPInternalURL          string
 	AdminBootstrapPassword string
 	SessionTTL             time.Duration
+	RedisFailPolicy        string
+	LimitCombine           string
+	TPMFallback            int64
 }
 
 func Load() Conf {
@@ -42,7 +46,35 @@ func Load() Conf {
 		CPInternalURL:          env("CP_INTERNAL_URL", originOf(snap)),
 		AdminBootstrapPassword: env("ADMIN_BOOTSTRAP_PASSWORD", "admin123"),
 		SessionTTL:             duration("SESSION_TTL", 12*time.Hour),
+		RedisFailPolicy:        oneOf(env("REDIS_FAIL_POLICY", "allow"), "allow", "deny"),
+		LimitCombine:           oneOf(env("LIMIT_COMBINE", "inherit"), "inherit", "stricter"),
+		TPMFallback:            int64Env("TPM_FALLBACK_TOKENS", 256),
 	}
+}
+
+func oneOf(v string, allowed ...string) string {
+	v = strings.ToLower(strings.TrimSpace(v))
+	for _, a := range allowed {
+		if v == a {
+			return v
+		}
+	}
+	if len(allowed) > 0 {
+		return allowed[0]
+	}
+	return v
+}
+
+func int64Env(key string, fallback int64) int64 {
+	v := strings.TrimSpace(os.Getenv(key))
+	if v == "" {
+		return fallback
+	}
+	n, err := strconv.ParseInt(v, 10, 64)
+	if err != nil || n < 0 {
+		return fallback
+	}
+	return n
 }
 
 func originOf(raw string) string {

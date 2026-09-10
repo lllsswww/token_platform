@@ -302,12 +302,18 @@ func (s *Store) LoadEnabledRoutes() ([]SnapshotRow, string, error) {
 		SELECT CONCAT(
 			CAST(GREATEST(
 				IFNULL((SELECT ROUND(UNIX_TIMESTAMP(MAX(updated_at))*1000) FROM channel), 0),
-				IFNULL((SELECT ROUND(UNIX_TIMESTAMP(MAX(updated_at))*1000) FROM model_route), 0)
+				IFNULL((SELECT ROUND(UNIX_TIMESTAMP(MAX(updated_at))*1000) FROM model_route), 0),
+				IFNULL((SELECT ROUND(UNIX_TIMESTAMP(MAX(updated_at))*1000) FROM rate_limit_policy), 0),
+				IFNULL((SELECT ROUND(UNIX_TIMESTAMP(MAX(updated_at))*1000) FROM quota_policy), 0)
 			) AS CHAR),
 			':',
 			(SELECT COUNT(*) FROM channel),
 			':',
-			(SELECT COUNT(*) FROM model_route)
+			(SELECT COUNT(*) FROM model_route),
+			':',
+			(SELECT COUNT(*) FROM rate_limit_policy),
+			':',
+			(SELECT COUNT(*) FROM quota_policy)
 		)`).Scan(&ver)
 	if err != nil {
 		return nil, "", err

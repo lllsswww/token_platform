@@ -2,6 +2,7 @@ package httperr
 
 import (
 	"net/http"
+	"strconv"
 
 	"github.com/gin-gonic/gin"
 )
@@ -14,6 +15,8 @@ const (
 	CodeTokenExpired   = "TOKEN_EXPIRED"
 	CodeTokenRevoked   = "TOKEN_REVOKED"
 	CodeTenantInactive = "TENANT_INACTIVE"
+	CodeRateLimited    = "RATE_LIMITED"
+	CodeQuotaExceeded  = "QUOTA_EXCEEDED"
 )
 
 type Body struct {
@@ -62,4 +65,15 @@ func TokenRevoked(c *gin.Context, requestID string) {
 
 func TenantInactive(c *gin.Context, requestID string) {
 	Abort(c, http.StatusUnauthorized, CodeTenantInactive, "tenant is disabled", requestID)
+}
+
+func RateLimited(c *gin.Context, requestID string, retryAfter int) {
+	if retryAfter > 0 {
+		c.Header("Retry-After", strconv.Itoa(retryAfter))
+	}
+	Abort(c, http.StatusTooManyRequests, CodeRateLimited, "rate limit exceeded", requestID)
+}
+
+func QuotaExceeded(c *gin.Context, requestID string) {
+	Abort(c, http.StatusForbidden, CodeQuotaExceeded, "quota exceeded for this period", requestID)
 }

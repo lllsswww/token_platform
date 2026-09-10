@@ -21,6 +21,10 @@ var capabilityCatalog = []capSeed{
 	{"token.revoke", "吊销 Token", "token"},
 	{"iam.read", "查看用户与角色", "iam"},
 	{"iam.write", "配置用户与角色", "iam"},
+	{"ratelimit.read", "查看限流", "ratelimit"},
+	{"ratelimit.write", "编辑限流", "ratelimit"},
+	{"quota.read", "查看配额", "quota"},
+	{"quota.write", "编辑配额", "quota"},
 }
 
 func allCapabilityCodes() []string {
@@ -42,7 +46,7 @@ func readAndPlaygroundCodes() []string {
 }
 
 func tenantUserCodes() []string {
-	return []string{"token.read", "playground.execute"}
+	return []string{"token.read", "playground.execute", "ratelimit.read", "quota.read"}
 }
 
 func tenantAdminCodes() []string {
@@ -50,6 +54,8 @@ func tenantAdminCodes() []string {
 		"tenant.read", "tenant.write",
 		"token.read", "token.issue", "token.revoke",
 		"playground.execute",
+		"ratelimit.read", "ratelimit.write",
+		"quota.read", "quota.write",
 	}
 }
 

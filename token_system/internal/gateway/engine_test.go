@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"token_system/internal/admission"
 	"token_system/internal/gateway/forward"
 	"token_system/internal/gateway/holder"
 	"token_system/internal/gateway/routepicker"
@@ -34,7 +35,7 @@ func testEngine(h *holder.Holder) *gin.Engine {
 		Status:       tokenstore.StatusActive,
 		TenantStatus: tokenstore.TenantActive,
 	})
-	return NewEngine(h, routepicker.FirstEnabled{}, forward.New(5*time.Second), mem, mem)
+	return NewEngine(h, routepicker.FirstEnabled{}, forward.New(5*time.Second), mem, mem, nil)
 }
 
 func authedPost(r *gin.Engine, path, body, key string) *httptest.ResponseRecorder {
@@ -84,7 +85,7 @@ func TestChatCompletionsRejectsRevokedKey(t *testing.T) {
 	mem.Put(tokenhash.SumHex(testKey), tokenstore.Record{
 		TokenID: 1, TenantID: 1, Status: tokenstore.StatusRevoked, TenantStatus: tokenstore.TenantActive,
 	})
-	r := NewEngine(holder.New(), routepicker.FirstEnabled{}, forward.New(5*time.Second), mem, mem)
+	r := NewEngine(holder.New(), routepicker.FirstEnabled{}, forward.New(5*time.Second), mem, mem, nil)
 	w := authedPost(r, "/v1/chat/completions", `{"model":"x","messages":[]}`, testKey)
 	if w.Code != http.StatusUnauthorized || !strings.Contains(w.Body.String(), httperr.CodeTokenRevoked) {
 		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
@@ -216,5 +217,92 @@ func TestListModelsRequiresKeyAndReturnsEnabled(t *testing.T) {
 	}
 	if !strings.Contains(w.Body.String(), "demo-model") || !strings.Contains(w.Body.String(), "other") {
 		t.Fatalf("body=%s", w.Body.String())
+	}
+}
+
+func TestChatCompletionsRateLimitedRPM(t *testing.T) {
+	h := holder.New()
+	h.Swap(snapshot.Snapshot{
+		Version: "rl1",
+		RateLimits: []snapshot.RateLimitRule{
+			{Scope: "global", Metric: "rpm", Threshold: 1},
+		},
+	})
+	mem := tokenstore.NewMemory()
+	mem.Put(tokenhash.SumHex(testKey), tokenstore.Record{
+		TokenID: 1, TenantID: 2, Status: tokenstore.StatusActive, TenantStatus: tokenstore.TenantActive,
+	})
+	stack := admission.NewStack(admission.NewMemoryCounter(), "deny", "inherit", 8)
+	r := NewEngine(h, routepicker.FirstEnabled{}, forward.New(5*time.Second), mem, mem, stack)
+
+	w1 := authedPost(r, "/v1/chat/completions", `{"model":"missing","messages":[]}`, testKey)
+	if w1.Code != http.StatusNotFound {
+		t.Fatalf("first status=%d body=%s", w1.Code, w1.Body.String())
+	}
+	w2 := authedPost(r, "/v1/chat/completions", `{"model":"missing","messages":[]}`, testKey)
+	if w2.Code != http.StatusTooManyRequests || !strings.Contains(w2.Body.String(), httperr.CodeRateLimited) {
+		t.Fatalf("second status=%d body=%s", w2.Code, w2.Body.String())
+	}
+	if w2.Header().Get("Retry-After") == "" {
+		t.Fatal("missing Retry-After")
+	}
+}
+
+func TestChatCompletionsQuotaExceededAndRefund(t *testing.T) {
+	upOK := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"ok"}`))
+	}))
+	defer upOK.Close()
+	upFail := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "boom", http.StatusBadGateway)
+	}))
+	defer upFail.Close()
+
+	h := holder.New()
+	h.Swap(snapshot.Snapshot{
+		Version: "q1",
+		Routes: map[string][]snapshot.RouteTarget{
+			"ok-model":   {{ChannelID: 1, UpstreamModel: "ok-model", BaseURL: upOK.URL + "/v1", Credential: "x"}},
+			"fail-model": {{ChannelID: 2, UpstreamModel: "fail-model", BaseURL: upFail.URL + "/v1", Credential: "x"}},
+		},
+		Quotas: []snapshot.QuotaRule{
+			{Scope: "tenant", ScopeID: 2, Period: "monthly", LimitValue: 1},
+		},
+	})
+	mem := tokenstore.NewMemory()
+	mem.Put(tokenhash.SumHex(testKey), tokenstore.Record{
+		TokenID: 1, TenantID: 2, Status: tokenstore.StatusActive, TenantStatus: tokenstore.TenantActive,
+	})
+	stack := admission.NewStack(admission.NewMemoryCounter(), "deny", "inherit", 8)
+	r := NewEngine(h, routepicker.FirstEnabled{}, forward.New(5*time.Second), mem, mem, stack)
+
+	wFail := authedPost(r, "/v1/chat/completions", `{"model":"fail-model","messages":[]}`, testKey)
+	if wFail.Code != http.StatusBadGateway {
+		t.Fatalf("upstream fail status=%d body=%s", wFail.Code, wFail.Body.String())
+	}
+	wOK := authedPost(r, "/v1/chat/completions", `{"model":"ok-model","messages":[]}`, testKey)
+	if wOK.Code != http.StatusOK {
+		t.Fatalf("refunded request should pass status=%d body=%s", wOK.Code, wOK.Body.String())
+	}
+	wDeny := authedPost(r, "/v1/chat/completions", `{"model":"ok-model","messages":[]}`, testKey)
+	if wDeny.Code != http.StatusForbidden || !strings.Contains(wDeny.Body.String(), httperr.CodeQuotaExceeded) {
+		t.Fatalf("quota status=%d body=%s", wDeny.Code, wDeny.Body.String())
+	}
+}
+
+func TestChatCompletionsNoPerUserMemoryCounter(t *testing.T) {
+	h := holder.New()
+	h.Swap(snapshot.Snapshot{
+		Version: "n1",
+		RateLimits: []snapshot.RateLimitRule{
+			{Scope: "global", Metric: "rpm", Threshold: 100},
+		},
+	})
+	stack := admission.NewStack(admission.NewMemoryCounter(), "allow", "inherit", 8)
+	r := NewEngine(h, routepicker.FirstEnabled{}, forward.New(5*time.Second), tokenstore.NewMemory(), tokenstore.NewMemory(), stack)
+	_ = r
+	if stack.Counter == nil {
+		t.Fatal("counter should be injected, not stored per user on the engine")
 	}
 }

@@ -12,6 +12,9 @@ import Forbidden from './pages/Forbidden.vue'
 import Users from './pages/Users.vue'
 import Roles from './pages/Roles.vue'
 import CapabilityMap from './pages/CapabilityMap.vue'
+import RateLimits from './pages/RateLimits.vue'
+import Quotas from './pages/Quotas.vue'
+import Counters from './pages/Counters.vue'
 import { api } from './api'
 import { session, applyIdentity, clearSession, hasAny } from './auth'
 import { firstAllowedPath } from './ui-registry'
@@ -32,6 +35,9 @@ const router = createRouter({
     { path: '/users', component: Users, meta: { caps: ['iam.read'] } },
     { path: '/roles', component: Roles, meta: { caps: ['iam.read'] } },
     { path: '/capabilities', component: CapabilityMap, meta: { caps: ['iam.write'] } },
+    { path: '/rate-limits', component: RateLimits, meta: { caps: ['ratelimit.read'] } },
+    { path: '/quotas', component: Quotas, meta: { caps: ['quota.read'] } },
+    { path: '/counters', component: Counters, meta: { caps: ['ratelimit.read', 'quota.read'] } },
   ],
 })
 

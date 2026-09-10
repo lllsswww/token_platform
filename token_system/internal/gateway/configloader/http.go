@@ -42,6 +42,12 @@ func (l *HTTPLoader) LoadSnapshot() (snapshot.Snapshot, error) {
 	if wire.Routes == nil {
 		wire.Routes = map[string][]snapshot.RouteTarget{}
 	}
+	if wire.RateLimits == nil {
+		wire.RateLimits = []snapshot.RateLimitRule{}
+	}
+	if wire.Quotas == nil {
+		wire.Quotas = []snapshot.QuotaRule{}
+	}
 	for model, routes := range wire.Routes {
 		for i := range routes {
 			cred, err := l.Resolver.Resolve(routes[i].CredentialRef)

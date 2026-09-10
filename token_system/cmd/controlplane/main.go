@@ -10,6 +10,8 @@ import (
 	"token_system/internal/secret"
 	"token_system/internal/store"
 	"token_system/internal/tokenstore"
+
+	"github.com/redis/go-redis/v9"
 )
 
 func main() {
@@ -43,9 +45,12 @@ func main() {
 
 	sessions := auth.SessionStore(auth.NewMemoryStore(cfg.SessionTTL))
 	var cache tokenstore.Cache
-	if rdb, err := tokenstore.TryRedis(cfg.RedisAddr); err != nil {
+	var rdb *redis.Client
+	rdb, err = tokenstore.TryRedis(cfg.RedisAddr)
+	if err != nil {
 		log.Printf("token cache: redis unavailable (%v); revoke still hits DB on next lookup", err)
 		log.Printf("admin session: in-memory store")
+		rdb = nil
 	} else {
 		cache = tokenstore.NewRedisCache(rdb, cfg.TokenCacheTTL, cfg.TokenRevokedTTL)
 		sessions = auth.NewRedisStore(rdb, cfg.SessionTTL)
@@ -55,14 +60,16 @@ func main() {
 	}
 
 	srv := &controlplane.Server{
-		Store:    st,
-		Sealer:   sealer,
-		WebDist:  cfg.WebDist,
-		Tokens:   tokenstore.NewInvalidator(cache),
-		Auth:     auth.NewLocal(st),
-		Sessions: sessions,
+		Store:        st,
+		Sealer:       sealer,
+		WebDist:      cfg.WebDist,
+		Tokens:       tokenstore.NewInvalidator(cache),
+		Auth:         auth.NewLocal(st),
+		Sessions:     sessions,
+		Redis:        rdb,
+		LimitCombine: cfg.LimitCombine,
 	}
-	log.Printf("control plane listening on %s", cfg.ControlPlaneAddr)
+	log.Printf("control plane listening on %s combine=%s", cfg.ControlPlaneAddr, cfg.LimitCombine)
 	if err := http.ListenAndServe(cfg.ControlPlaneAddr, srv.Engine()); err != nil {
 		log.Fatal(err)
 	}

@@ -127,6 +127,15 @@ func TestMeAndForbiddenWrite(t *testing.T) {
 	if iam.Code != http.StatusForbidden || !strings.Contains(iam.Body.String(), "iam.write") {
 		t.Fatalf("iam status=%d body=%s", iam.Code, iam.Body.String())
 	}
+
+	rl := doJSON(r, http.MethodPost, "/api/v1/rate-limits", `{"scope":"global","metric":"rpm","threshold":10}`, cks)
+	if rl.Code != http.StatusForbidden || !strings.Contains(rl.Body.String(), "ratelimit.write") {
+		t.Fatalf("ratelimit status=%d body=%s", rl.Code, rl.Body.String())
+	}
+	quota := doJSON(r, http.MethodPost, "/api/v1/quotas", `{"scope":"tenant","scope_id":1,"limit_value":10}`, cks)
+	if quota.Code != http.StatusForbidden || !strings.Contains(quota.Body.String(), "quota.write") {
+		t.Fatalf("quota status=%d body=%s", quota.Code, quota.Body.String())
+	}
 }
 
 func TestLoginSuccessSetsHttpOnlyCookie(t *testing.T) {

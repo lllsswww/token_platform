@@ -2,11 +2,13 @@ package middleware
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
 	"strconv"
 
+	"token_system/internal/admission"
 	"token_system/internal/gateway/auth"
 	"token_system/internal/gateway/gwctx"
 	"token_system/internal/gateway/holder"
@@ -35,12 +37,63 @@ func Auth(tokens tokenstore.Store, touch tokenstore.Toucher) gin.HandlerFunc {
 	return auth.Middleware(tokens, touch)
 }
 
-func RateLimit() gin.HandlerFunc {
-	return passthrough
+func RateLimit(h *holder.Holder, stack *admission.Stack) gin.HandlerFunc {
+	if stack == nil {
+		return passthrough
+	}
+	return func(c *gin.Context) {
+		rid := gwctx.RequestID(c)
+		raw := peekBody(c)
+		dims := admission.Dims{
+			TenantID: gwctx.TenantID(c),
+			TokenID:  gwctx.TokenID(c),
+			Tokens:   estimateTokens(raw, stack.TPMFallback),
+		}
+		d, err := stack.AllowRate(c.Request.Context(), h.Get(), dims)
+		if err != nil {
+			httperr.RateLimited(c, rid, 1)
+			return
+		}
+		if !d.Allow {
+			httperr.RateLimited(c, rid, d.RetryAfter)
+			return
+		}
+		if len(d.AcquiredConcurrency) > 0 {
+			keys := d.AcquiredConcurrency
+			defer stack.ReleaseConcurrency(context.Background(), keys)
+		}
+		c.Next()
+	}
 }
 
-func Quota() gin.HandlerFunc {
-	return passthrough
+func Quota(h *holder.Holder, stack *admission.Stack) gin.HandlerFunc {
+	if stack == nil {
+		return passthrough
+	}
+	return func(c *gin.Context) {
+		rid := gwctx.RequestID(c)
+		dims := admission.Dims{
+			TenantID: gwctx.TenantID(c),
+			TokenID:  gwctx.TokenID(c),
+		}
+		res, d, err := stack.ReserveQuota(c.Request.Context(), h.Get(), dims)
+		if err != nil {
+			httperr.QuotaExceeded(c, rid)
+			return
+		}
+		if !d.Allow {
+			if d.RedisUnavailable {
+				httperr.RateLimited(c, rid, d.RetryAfter)
+				return
+			}
+			httperr.QuotaExceeded(c, rid)
+			return
+		}
+		c.Next()
+		if len(res.Keys) > 0 && c.Writer.Status() >= 400 {
+			_ = stack.RefundQuota(context.Background(), res)
+		}
+	}
 }
 
 func Freeze() gin.HandlerFunc {
@@ -52,20 +105,48 @@ func passthrough(c *gin.Context) {
 }
 
 type chatRequest struct {
-	Model string `json:"model"`
+	Model     string `json:"model"`
+	MaxTokens int64  `json:"max_tokens"`
+}
+
+func peekBody(c *gin.Context) []byte {
+	if raw := gwctx.RawBody(c); len(raw) > 0 {
+		return raw
+	}
+	raw, err := io.ReadAll(c.Request.Body)
+	if err != nil {
+		return nil
+	}
+	_ = c.Request.Body.Close()
+	c.Request.Body = io.NopCloser(bytes.NewReader(raw))
+	c.Set(gwctx.RawBodyKey, raw)
+	return raw
+}
+
+func estimateTokens(raw []byte, fallback int64) int64 {
+	if fallback <= 0 {
+		fallback = 256
+	}
+	if len(raw) == 0 {
+		return fallback
+	}
+	var req chatRequest
+	if err := json.Unmarshal(raw, &req); err != nil {
+		return fallback
+	}
+	if req.MaxTokens > 0 {
+		return req.MaxTokens
+	}
+	return fallback
 }
 
 func Validate(h *holder.Holder) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		raw, err := io.ReadAll(c.Request.Body)
-		if err != nil {
+		raw := peekBody(c)
+		if raw == nil && c.Request.Body != nil {
 			httperr.ModelNotFound(c, gwctx.RequestID(c))
 			return
 		}
-		_ = c.Request.Body.Close()
-		c.Request.Body = io.NopCloser(bytes.NewReader(raw))
-		c.Set(gwctx.RawBodyKey, raw)
-
 		var req chatRequest
 		_ = json.Unmarshal(raw, &req)
 		list := h.Get().Enabled(req.Model)
@@ -97,7 +178,7 @@ func CORS() gin.HandlerFunc {
 		c.Header("Access-Control-Allow-Origin", "*")
 		c.Header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Request-Id")
 		c.Header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-		c.Header("Access-Control-Expose-Headers", "X-Request-Id, X-Target-Channel")
+		c.Header("Access-Control-Expose-Headers", "X-Request-Id, X-Target-Channel, Retry-After")
 		if c.Request.Method == http.MethodOptions {
 			c.AbortWithStatus(http.StatusNoContent)
 			return

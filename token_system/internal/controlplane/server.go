@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"token_system/internal/admission"
 	"token_system/internal/auth"
 	"token_system/internal/secret"
 	"token_system/internal/snapshot"
@@ -15,15 +16,18 @@ import (
 	"token_system/internal/tokenstore"
 
 	"github.com/gin-gonic/gin"
+	"github.com/redis/go-redis/v9"
 )
 
 type Server struct {
-	Store    *store.Store
-	Sealer   secret.Sealer
-	WebDist  string
-	Tokens   *tokenstore.Invalidator
-	Auth     auth.Provider
-	Sessions auth.SessionStore
+	Store        *store.Store
+	Sealer       secret.Sealer
+	WebDist      string
+	Tokens       *tokenstore.Invalidator
+	Auth         auth.Provider
+	Sessions     auth.SessionStore
+	Redis        *redis.Client
+	LimitCombine string
 }
 
 func (s *Server) Engine() *gin.Engine {
@@ -77,6 +81,19 @@ func (s *Server) Engine() *gin.Engine {
 		priv.GET("/iam/capabilities", s.requireAny("iam.read", "iam.write"), s.listCapabilities)
 		priv.GET("/iam/roles/:id/capabilities", s.requireAny("iam.read", "iam.write"), s.getRoleCapabilities)
 		priv.PUT("/iam/roles/:id/capabilities", s.requireCap("iam.write"), s.putRoleCapabilities)
+
+		priv.GET("/admission/meta", s.requireAny("ratelimit.read", "quota.read"), s.admissionMeta)
+		priv.GET("/counters", s.requireAny("ratelimit.read", "quota.read"), s.getCounters)
+
+		priv.GET("/rate-limits", s.requireCap("ratelimit.read"), s.listRateLimits)
+		priv.POST("/rate-limits", s.requireCap("ratelimit.write"), s.createRateLimit)
+		priv.PUT("/rate-limits/:id", s.requireCap("ratelimit.write"), s.updateRateLimit)
+		priv.DELETE("/rate-limits/:id", s.requireCap("ratelimit.write"), s.deleteRateLimit)
+
+		priv.GET("/quotas", s.requireCap("quota.read"), s.listQuotas)
+		priv.POST("/quotas", s.requireCap("quota.write"), s.createQuota)
+		priv.PUT("/quotas/:id", s.requireCap("quota.write"), s.updateQuota)
+		priv.DELETE("/quotas/:id", s.requireCap("quota.write"), s.deleteQuota)
 	}
 
 	if s.WebDist != "" {
@@ -394,9 +411,22 @@ func (s *Server) getSnapshot(c *gin.Context) {
 		fail(c, http.StatusInternalServerError, err.Error())
 		return
 	}
+	rates, err := s.Store.ListEnabledRateLimits()
+	if err != nil {
+		fail(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	quotas, err := s.Store.ListEnabledQuotas()
+	if err != nil {
+		fail(c, http.StatusInternalServerError, err.Error())
+		return
+	}
 	snap := snapshot.Snapshot{
-		Version: version,
-		Routes:  map[string][]snapshot.RouteTarget{},
+		Version:      version,
+		Routes:       map[string][]snapshot.RouteTarget{},
+		RateLimits:   make([]snapshot.RateLimitRule, 0, len(rates)),
+		Quotas:       make([]snapshot.QuotaRule, 0, len(quotas)),
+		LimitCombine: admission.NormalizeCombine(s.LimitCombine),
 	}
 	for _, row := range rows {
 		snap.Routes[row.PublicModel] = append(snap.Routes[row.PublicModel], snapshot.RouteTarget{
@@ -406,6 +436,22 @@ func (s *Server) getSnapshot(c *gin.Context) {
 			CredentialRef: row.CredentialRef,
 			ExtraHeaders:  row.ExtraHeaders,
 			ChannelType:   row.ChannelType,
+		})
+	}
+	for _, p := range rates {
+		snap.RateLimits = append(snap.RateLimits, snapshot.RateLimitRule{
+			Scope:     p.Scope,
+			ScopeID:   p.ScopeID,
+			Metric:    p.Metric,
+			Threshold: p.Threshold,
+		})
+	}
+	for _, p := range quotas {
+		snap.Quotas = append(snap.Quotas, snapshot.QuotaRule{
+			Scope:      p.Scope,
+			ScopeID:    p.ScopeID,
+			Period:     p.Period,
+			LimitValue: p.LimitValue,
 		})
 	}
 	c.JSON(http.StatusOK, snap)

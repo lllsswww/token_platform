@@ -28,7 +28,7 @@ body {
 #app { min-height: 100vh; }
 
 .shell {
-  max-width: 980px;
+  max-width: 1080px;
   margin: 0 auto;
   padding: 28px 24px 72px;
 }
@@ -102,6 +102,64 @@ body {
   color: var(--accent);
   background: var(--accent-soft);
 }
+
+.hint-row {
+  font-size: 13px;
+  color: var(--muted);
+  margin-bottom: 12px;
+}
+
+.section-label {
+  margin: 22px 4px 12px;
+  font-size: 13px;
+  color: var(--muted);
+  font-weight: 650;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.stat-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 8px;
+}
+.stat-card {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 14px 16px;
+  background: #fafbfd;
+}
+.stat-kicker {
+  font-size: 12px;
+  color: var(--muted);
+  font-weight: 650;
+  margin-bottom: 6px;
+}
+.stat-value {
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+}
+.stat-den { font-size: 14px; color: var(--muted); font-weight: 550; }
+.stat-sub { font-size: 12px; color: var(--muted); margin: 6px 0 10px; }
+.meter {
+  height: 8px;
+  background: #e8edf3;
+  border-radius: 99px;
+  overflow: hidden;
+}
+.meter > span {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  border-radius: inherit;
+}
+.meter.warn > span { background: #d97706; }
+.meter.danger > span { background: var(--danger); }
 
 .userchip {
   display: flex;
@@ -294,7 +352,7 @@ pre.result {
 .cap-group .check { margin-bottom: 6px; }
 
 @media (max-width: 800px) {
-  .grid2, .check-grid, .bind-row { grid-template-columns: 1fr; }
+  .grid2, .check-grid, .bind-row, .stat-grid { grid-template-columns: 1fr; }
   .topbar { align-items: flex-start; }
   .userchip { width: 100%; }
 }

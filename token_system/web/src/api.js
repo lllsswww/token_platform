@@ -54,6 +54,16 @@ export const api = {
     method: 'PUT',
     body: JSON.stringify({ codes }),
   }),
+  listRateLimits: () => request('/api/v1/rate-limits'),
+  createRateLimit: (body) => request('/api/v1/rate-limits', { method: 'POST', body: JSON.stringify(body) }),
+  updateRateLimit: (id, body) => request(`/api/v1/rate-limits/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
+  deleteRateLimit: (id) => request(`/api/v1/rate-limits/${id}`, { method: 'DELETE' }),
+  listQuotas: () => request('/api/v1/quotas'),
+  createQuota: (body) => request('/api/v1/quotas', { method: 'POST', body: JSON.stringify(body) }),
+  updateQuota: (id, body) => request(`/api/v1/quotas/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
+  deleteQuota: (id) => request(`/api/v1/quotas/${id}`, { method: 'DELETE' }),
+  admissionMeta: () => request('/api/v1/admission/meta'),
+  getCounters: (qs) => request(`/api/v1/counters${qs ? '?' + qs : ''}`),
 }
 
 export const gatewayURL = import.meta.env.VITE_GATEWAY_URL || 'http://127.0.0.1:8080'

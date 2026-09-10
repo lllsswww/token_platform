@@ -9,6 +9,7 @@ import (
 	"syscall"
 	"time"
 
+	"token_system/internal/admission"
 	"token_system/internal/appconf"
 	"token_system/internal/gateway"
 	"token_system/internal/gateway/configloader"
@@ -43,7 +44,18 @@ func main() {
 	h := holder.New()
 	loader := configloader.NewHTTP(cfg.SnapshotURL, resolver)
 	fwd := forward.New(cfg.UpstreamTimeout)
-	engine := gateway.NewEngine(h, routepicker.FirstEnabled{}, fwd, tokens, tokens)
+	var stack *admission.Stack
+	if cache != nil {
+		if rc, ok := cache.(*tokenstore.RedisCache); ok && rc.RDB != nil {
+			stack = admission.NewStack(admission.NewRedisCounter(rc.RDB), cfg.RedisFailPolicy, cfg.LimitCombine, cfg.TPMFallback)
+			log.Printf("admission: redis counters fail_policy=%s combine=%s", cfg.RedisFailPolicy, cfg.LimitCombine)
+		}
+	}
+	if stack == nil {
+		stack = admission.NewStack(nil, cfg.RedisFailPolicy, cfg.LimitCombine, cfg.TPMFallback)
+		log.Printf("admission: redis unavailable, fail_policy=%s", cfg.RedisFailPolicy)
+	}
+	engine := gateway.NewEngine(h, routepicker.FirstEnabled{}, fwd, tokens, tokens, stack)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

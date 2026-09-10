@@ -100,3 +100,28 @@ CREATE TABLE IF NOT EXISTS user_tenant_binding (
   CONSTRAINT fk_utb_user FOREIGN KEY (user_id) REFERENCES admin_user (id),
   CONSTRAINT fk_utb_tenant FOREIGN KEY (tenant_id) REFERENCES tenant (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- Phase 04: thresholds only. scope_id=0 means global. Quota limit_value is monthly request count, not money.
+CREATE TABLE IF NOT EXISTS rate_limit_policy (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  scope VARCHAR(16) NOT NULL,
+  scope_id BIGINT NOT NULL DEFAULT 0,
+  metric VARCHAR(16) NOT NULL,
+  threshold INT NOT NULL,
+  status VARCHAR(16) NOT NULL DEFAULT 'enabled',
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  UNIQUE KEY uk_rate_limit_scope_metric (scope, scope_id, metric)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS quota_policy (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  scope VARCHAR(16) NOT NULL,
+  scope_id BIGINT NOT NULL,
+  period VARCHAR(16) NOT NULL DEFAULT 'monthly',
+  limit_value BIGINT NOT NULL,
+  status VARCHAR(16) NOT NULL DEFAULT 'enabled',
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  UNIQUE KEY uk_quota_scope_period (scope, scope_id, period)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
