@@ -6,6 +6,9 @@ CREATE TABLE IF NOT EXISTS channel (
   status VARCHAR(16) NOT NULL DEFAULT 'enabled',
   extra_headers JSON NULL,
   channel_type VARCHAR(32) NOT NULL DEFAULT 'openai_compat',
+  health_path VARCHAR(256) NULL,
+  timeout_ms INT NULL,
+  breaker_policy JSON NULL,
   created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
@@ -16,6 +19,8 @@ CREATE TABLE IF NOT EXISTS model_route (
   channel_id BIGINT NOT NULL,
   upstream_model VARCHAR(128) NOT NULL,
   status VARCHAR(16) NOT NULL DEFAULT 'enabled',
+  weight INT NOT NULL DEFAULT 1,
+  priority INT NULL,
   created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
   INDEX idx_model_route_public (public_model),

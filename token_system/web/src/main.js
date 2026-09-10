@@ -3,6 +3,7 @@ import { createRouter, createWebHistory } from 'vue-router'
 import App from './App.vue'
 import Channels from './pages/Channels.vue'
 import Routes from './pages/Routes.vue'
+import RouteObserve from './pages/RouteObserve.vue'
 import Tenants from './pages/Tenants.vue'
 import Tokens from './pages/Tokens.vue'
 import Playground from './pages/Playground.vue'
@@ -29,6 +30,7 @@ const router = createRouter({
     { path: '/forbidden', component: Forbidden, meta: { caps: [] } },
     { path: '/channels', component: Channels, meta: { caps: ['channel.read'] } },
     { path: '/routes', component: Routes, meta: { caps: ['route.read'] } },
+    { path: '/routing', component: RouteObserve, meta: { caps: ['channel.health.read'] } },
     { path: '/tenants', component: Tenants, meta: { caps: ['tenant.read'] } },
     { path: '/tokens', component: Tokens, meta: { caps: ['token.read'] } },
     { path: '/playground', component: Playground, meta: { caps: ['playground.execute'] } },

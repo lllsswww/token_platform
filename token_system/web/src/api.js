@@ -33,6 +33,7 @@ export const api = {
   createRoute: (body) => request('/api/v1/routes', { method: 'POST', body: JSON.stringify(body) }),
   updateRoute: (id, body) => request(`/api/v1/routes/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
   deleteRoute: (id) => request(`/api/v1/routes/${id}`, { method: 'DELETE' }),
+  observeRouting: () => request('/api/v1/routing/observe'),
   listTenants: () => request('/api/v1/tenants'),
   createTenant: (body) => request('/api/v1/tenants', { method: 'POST', body: JSON.stringify(body) }),
   updateTenant: (id, body) => request(`/api/v1/tenants/${id}`, { method: 'PUT', body: JSON.stringify(body) }),

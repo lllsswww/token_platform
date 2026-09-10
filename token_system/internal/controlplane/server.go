@@ -2,6 +2,7 @@ package controlplane
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 
 	"token_system/internal/admission"
 	"token_system/internal/auth"
+	"token_system/internal/routing"
 	"token_system/internal/secret"
 	"token_system/internal/snapshot"
 	"token_system/internal/store"
@@ -20,14 +22,16 @@ import (
 )
 
 type Server struct {
-	Store        *store.Store
-	Sealer       secret.Sealer
-	WebDist      string
-	Tokens       *tokenstore.Invalidator
-	Auth         auth.Provider
-	Sessions     auth.SessionStore
-	Redis        *redis.Client
-	LimitCombine string
+	Store         *store.Store
+	Sealer        secret.Sealer
+	WebDist       string
+	Tokens        *tokenstore.Invalidator
+	Auth          auth.Provider
+	Sessions      auth.SessionStore
+	Redis         *redis.Client
+	LimitCombine  string
+	Routing       routing.Book
+	RouteSelector string
 }
 
 func (s *Server) Engine() *gin.Engine {
@@ -60,8 +64,10 @@ func (s *Server) Engine() *gin.Engine {
 		priv.GET("/routes", s.requireCap("route.read"), s.listRoutes)
 		priv.POST("/routes", s.requireCap("route.write"), s.createRoute)
 		priv.GET("/routes/:id", s.requireCap("route.read"), s.getRoute)
-		priv.PUT("/routes/:id", s.requireCap("route.write"), s.updateRoute)
+		priv.PUT("/routes/:id", s.requireAny("route.write", "route.weight.write"), s.updateRoute)
 		priv.DELETE("/routes/:id", s.requireCap("route.write"), s.deleteRoute)
+
+		priv.GET("/routing/observe", s.requireCap("channel.health.read"), s.observeRouting)
 
 		priv.GET("/tenants", s.requireCap("tenant.read"), s.listTenants)
 		priv.POST("/tenants", s.requireCap("tenant.write"), s.createTenant)
@@ -131,25 +137,32 @@ func cors(c *gin.Context) {
 }
 
 type channelDTO struct {
-	ID             int64             `json:"id"`
-	Name           string            `json:"name"`
-	BaseURL        string            `json:"base_url"`
-	Status         string            `json:"status"`
-	ExtraHeaders   map[string]string `json:"extra_headers,omitempty"`
-	ChannelType    string            `json:"channel_type"`
-	HasCredential  bool              `json:"has_credential"`
-	CredentialMask string            `json:"credential_mask"`
-	CreatedAt      string            `json:"created_at"`
-	UpdatedAt      string            `json:"updated_at"`
+	ID             int64                 `json:"id"`
+	Name           string                `json:"name"`
+	BaseURL        string                `json:"base_url"`
+	Status         string                `json:"status"`
+	ExtraHeaders   map[string]string     `json:"extra_headers,omitempty"`
+	ChannelType    string                `json:"channel_type"`
+	HealthPath     string                `json:"health_path,omitempty"`
+	TimeoutMs      int                   `json:"timeout_ms,omitempty"`
+	BreakerPolicy  json.RawMessage       `json:"breaker_policy,omitempty"`
+	Health         routing.ChannelHealth `json:"health"`
+	HasCredential  bool                  `json:"has_credential"`
+	CredentialMask string                `json:"credential_mask"`
+	CreatedAt      string                `json:"created_at"`
+	UpdatedAt      string                `json:"updated_at"`
 }
 
 type channelWrite struct {
-	Name         string            `json:"name"`
-	BaseURL      string            `json:"base_url"`
-	Credential   string            `json:"credential"`
-	Status       string            `json:"status"`
-	ExtraHeaders map[string]string `json:"extra_headers"`
-	ChannelType  string            `json:"channel_type"`
+	Name          string            `json:"name"`
+	BaseURL       string            `json:"base_url"`
+	Credential    string            `json:"credential"`
+	Status        string            `json:"status"`
+	ExtraHeaders  map[string]string `json:"extra_headers"`
+	ChannelType   string            `json:"channel_type"`
+	HealthPath    string            `json:"health_path"`
+	TimeoutMs     int               `json:"timeout_ms"`
+	BreakerPolicy json.RawMessage   `json:"breaker_policy"`
 }
 
 type routeWrite struct {
@@ -157,9 +170,10 @@ type routeWrite struct {
 	ChannelID     int64  `json:"channel_id"`
 	UpstreamModel string `json:"upstream_model"`
 	Status        string `json:"status"`
+	Weight        int    `json:"weight"`
 }
 
-func toChannelDTO(ch store.Channel) channelDTO {
+func (s *Server) toChannelDTO(ch store.Channel) channelDTO {
 	return channelDTO{
 		ID:             ch.ID,
 		Name:           ch.Name,
@@ -167,6 +181,10 @@ func toChannelDTO(ch store.Channel) channelDTO {
 		Status:         ch.Status,
 		ExtraHeaders:   ch.ExtraHeaders,
 		ChannelType:    ch.ChannelType,
+		HealthPath:     ch.HealthPath,
+		TimeoutMs:      ch.TimeoutMs,
+		BreakerPolicy:  ch.BreakerPolicy,
+		Health:         s.channelHealth(ch),
 		HasCredential:  ch.CredentialRef != "",
 		CredentialMask: "••••••••",
 		CreatedAt:      ch.CreatedAt.Format("2006-01-02 15:04:05"),
@@ -182,7 +200,7 @@ func (s *Server) listChannels(c *gin.Context) {
 	}
 	out := make([]channelDTO, 0, len(items))
 	for _, ch := range items {
-		out = append(out, toChannelDTO(ch))
+		out = append(out, s.toChannelDTO(ch))
 	}
 	c.JSON(http.StatusOK, gin.H{"items": out})
 }
@@ -197,7 +215,7 @@ func (s *Server) getChannel(c *gin.Context) {
 		notFoundOr500(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, toChannelDTO(ch))
+	c.JSON(http.StatusOK, s.toChannelDTO(ch))
 }
 
 func (s *Server) createChannel(c *gin.Context) {
@@ -222,6 +240,9 @@ func (s *Server) createChannel(c *gin.Context) {
 		Status:        normalizeStatus(in.Status),
 		ExtraHeaders:  in.ExtraHeaders,
 		ChannelType:   normalizeType(in.ChannelType),
+		HealthPath:    strings.TrimSpace(in.HealthPath),
+		TimeoutMs:     in.TimeoutMs,
+		BreakerPolicy: in.BreakerPolicy,
 	})
 	if err != nil {
 		fail(c, http.StatusInternalServerError, err.Error())
@@ -232,7 +253,7 @@ func (s *Server) createChannel(c *gin.Context) {
 		fail(c, http.StatusInternalServerError, err.Error())
 		return
 	}
-	c.JSON(http.StatusCreated, toChannelDTO(ch))
+	c.JSON(http.StatusCreated, s.toChannelDTO(ch))
 }
 
 func (s *Server) updateChannel(c *gin.Context) {
@@ -254,12 +275,15 @@ func (s *Server) updateChannel(c *gin.Context) {
 		return
 	}
 	ch := store.Channel{
-		ID:           id,
-		Name:         strings.TrimSpace(in.Name),
-		BaseURL:      strings.TrimRight(strings.TrimSpace(in.BaseURL), "/"),
-		Status:       normalizeStatus(in.Status),
-		ExtraHeaders: in.ExtraHeaders,
-		ChannelType:  normalizeType(in.ChannelType),
+		ID:            id,
+		Name:          strings.TrimSpace(in.Name),
+		BaseURL:       strings.TrimRight(strings.TrimSpace(in.BaseURL), "/"),
+		Status:        normalizeStatus(in.Status),
+		ExtraHeaders:  in.ExtraHeaders,
+		ChannelType:   normalizeType(in.ChannelType),
+		HealthPath:    strings.TrimSpace(in.HealthPath),
+		TimeoutMs:     in.TimeoutMs,
+		BreakerPolicy: in.BreakerPolicy,
 	}
 	updateCred := strings.TrimSpace(in.Credential) != ""
 	if updateCred {
@@ -279,7 +303,7 @@ func (s *Server) updateChannel(c *gin.Context) {
 		fail(c, http.StatusInternalServerError, err.Error())
 		return
 	}
-	c.JSON(http.StatusOK, toChannelDTO(out))
+	c.JSON(http.StatusOK, s.toChannelDTO(out))
 }
 
 func (s *Server) deleteChannel(c *gin.Context) {
@@ -339,8 +363,13 @@ func (s *Server) createRoute(c *gin.Context) {
 		ChannelID:     in.ChannelID,
 		UpstreamModel: strings.TrimSpace(in.UpstreamModel),
 		Status:        normalizeStatus(in.Status),
+		Weight:        in.Weight,
 	})
 	if err != nil {
+		if strings.Contains(err.Error(), "already maps") {
+			fail(c, http.StatusConflict, err.Error())
+			return
+		}
 		fail(c, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -380,8 +409,13 @@ func (s *Server) updateRoute(c *gin.Context) {
 		ChannelID:     in.ChannelID,
 		UpstreamModel: strings.TrimSpace(in.UpstreamModel),
 		Status:        normalizeStatus(in.Status),
+		Weight:        in.Weight,
 	})
 	if err != nil {
+		if strings.Contains(err.Error(), "already maps") {
+			fail(c, http.StatusConflict, err.Error())
+			return
+		}
 		notFoundOr500(c, err)
 		return
 	}
@@ -422,20 +456,44 @@ func (s *Server) getSnapshot(c *gin.Context) {
 		return
 	}
 	snap := snapshot.Snapshot{
-		Version:      version,
-		Routes:       map[string][]snapshot.RouteTarget{},
-		RateLimits:   make([]snapshot.RateLimitRule, 0, len(rates)),
-		Quotas:       make([]snapshot.QuotaRule, 0, len(quotas)),
-		LimitCombine: admission.NormalizeCombine(s.LimitCombine),
+		Version:       version,
+		Routes:        map[string][]snapshot.RouteTarget{},
+		RateLimits:    make([]snapshot.RateLimitRule, 0, len(rates)),
+		Quotas:        make([]snapshot.QuotaRule, 0, len(quotas)),
+		LimitCombine:  admission.NormalizeCombine(s.LimitCombine),
+		RouteSelector: routing.NormalizeSelector(s.RouteSelector),
+		Channels:      []snapshot.ChannelMeta{},
 	}
 	for _, row := range rows {
 		snap.Routes[row.PublicModel] = append(snap.Routes[row.PublicModel], snapshot.RouteTarget{
 			ChannelID:     row.ChannelID,
+			ChannelName:   row.ChannelName,
 			UpstreamModel: row.UpstreamModel,
 			BaseURL:       row.BaseURL,
 			CredentialRef: row.CredentialRef,
 			ExtraHeaders:  row.ExtraHeaders,
 			ChannelType:   row.ChannelType,
+			Weight:        row.Weight,
+			TimeoutMs:     row.TimeoutMs,
+			BreakerPolicy: row.BreakerPolicy,
+		})
+	}
+	chs, err := s.Store.ListChannels()
+	if err != nil {
+		fail(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	for _, ch := range chs {
+		if ch.Status != "enabled" {
+			continue
+		}
+		snap.Channels = append(snap.Channels, snapshot.ChannelMeta{
+			ID:            ch.ID,
+			Name:          ch.Name,
+			BaseURL:       ch.BaseURL,
+			HealthPath:    ch.HealthPath,
+			TimeoutMs:     ch.TimeoutMs,
+			BreakerPolicy: ch.BreakerPolicy,
 		})
 	}
 	for _, p := range rates {
@@ -498,6 +556,16 @@ func validateChannel(in channelWrite, requireCred bool) error {
 	if in.ChannelType != "" && in.ChannelType != "openai_compat" && in.ChannelType != "self_hosted" && in.ChannelType != "custom" {
 		return errors.New("channel_type must be openai_compat, self_hosted or custom")
 	}
+	hp := strings.TrimSpace(in.HealthPath)
+	if hp != "" && !strings.HasPrefix(hp, "/") && !strings.HasPrefix(hp, "http://") && !strings.HasPrefix(hp, "https://") {
+		return errors.New("health_path must start with / or http")
+	}
+	if in.TimeoutMs < 0 || in.TimeoutMs > 300000 {
+		return errors.New("timeout_ms must be between 0 and 300000")
+	}
+	if len(in.BreakerPolicy) > 0 && string(in.BreakerPolicy) != "null" && !json.Valid(in.BreakerPolicy) {
+		return errors.New("breaker_policy must be JSON")
+	}
 	return nil
 }
 
@@ -513,6 +581,9 @@ func validateRoute(in routeWrite) error {
 	}
 	if in.Status != "" && in.Status != "enabled" && in.Status != "disabled" {
 		return errors.New("status must be enabled or disabled")
+	}
+	if in.Weight < 0 || in.Weight > 1000 {
+		return errors.New("weight must be between 1 and 1000")
 	}
 	return nil
 }

@@ -52,6 +52,7 @@
   <section v-if="meta.requestId || result" class="card">
     <div class="meta">
       <span>X-Request-Id：<span class="mono">{{ meta.requestId || '-' }}</span></span>
+      <span>X-Target-Channel：<span class="mono">{{ meta.channel || '-' }}</span></span>
       <span>耗时：{{ meta.latencyMs != null ? meta.latencyMs + ' ms' : '-' }}</span>
       <span>HTTP：{{ meta.status || '-' }}</span>
     </div>
@@ -71,7 +72,7 @@ const stream = ref(false)
 const loading = ref(false)
 const error = ref('')
 const result = ref('')
-const meta = ref({ requestId: '', latencyMs: null, status: null })
+const meta = ref({ requestId: '', channel: '', latencyMs: null, status: null })
 const modelsLoading = ref(false)
 let lastLoadedKey = ''
 
@@ -86,7 +87,7 @@ onMounted(() => {
   model.value = ''
   result.value = ''
   error.value = ''
-  meta.value = { requestId: '', latencyMs: null, status: null }
+  meta.value = { requestId: '', channel: '', latencyMs: null, status: null }
   const saved = sessionStorage.getItem('playground_key')
   if (saved) {
     apiKey.value = saved
@@ -136,7 +137,7 @@ async function send() {
   loading.value = true
   error.value = ''
   result.value = ''
-  meta.value = { requestId: '', latencyMs: null, status: null }
+  meta.value = { requestId: '', channel: '', latencyMs: null, status: null }
   const t0 = performance.now()
   try {
     const key = apiKey.value.trim()
@@ -155,6 +156,7 @@ async function send() {
     })
     meta.value.status = res.status
     meta.value.requestId = res.headers.get('X-Request-Id') || ''
+    meta.value.channel = res.headers.get('X-Target-Channel') || ''
     if (stream.value) {
       const reader = res.body.getReader()
       const dec = new TextDecoder()

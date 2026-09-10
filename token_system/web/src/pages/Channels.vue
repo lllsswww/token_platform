@@ -18,8 +18,8 @@
         <div>
           <label>状态</label>
           <select v-model="form.status">
-            <option value="enabled">enabled</option>
-            <option value="disabled">disabled</option>
+            <option value="enabled">启用</option>
+            <option value="disabled">停用</option>
           </select>
         </div>
         <div style="grid-column: 1 / -1;">
@@ -38,9 +38,21 @@
             <option value="custom">custom</option>
           </select>
         </div>
+        <div>
+          <label>探活路径</label>
+          <input v-model="form.health_path" placeholder="/healthz ，留空则探活站点根路径" />
+        </div>
+        <div>
+          <label>转发超时（毫秒，0 用全局默认）</label>
+          <input v-model.number="form.timeout_ms" type="number" min="0" max="300000" step="100" />
+        </div>
         <div style="grid-column: 1 / -1;">
           <label>额外请求头 JSON（可选）</label>
           <input v-model="form.extra_headers_text" placeholder='{"X-Foo":"bar"}' />
+        </div>
+        <div style="grid-column: 1 / -1;">
+          <label>熔断策略 JSON（可选，留空用全局默认）</label>
+          <input v-model="form.breaker_text" placeholder='{"fail_rate":0.5,"min_requests":5,"open_seconds":30}' />
         </div>
       </div>
       <div class="actions" style="margin-top: 14px;">
@@ -52,22 +64,34 @@
     <table>
       <thead>
         <tr>
-          <th>名称</th>
+          <th>渠道</th>
           <th>Base URL</th>
+          <th>探活</th>
           <th>状态</th>
-          <th>密钥</th>
+          <th>健康</th>
           <th v-if="canWrite">操作</th>
         </tr>
       </thead>
       <tbody>
         <tr v-if="items.length === 0">
-          <td :colspan="canWrite ? 5 : 4" class="muted">还没有渠道</td>
+          <td :colspan="canWrite ? 6 : 5" class="muted">还没有渠道</td>
         </tr>
         <tr v-for="item in items" :key="item.id">
-          <td>{{ item.name }}</td>
+          <td>
+            <span class="name-with-dot">
+              <span class="dot" :class="item.health?.color || 'gray'" :title="healthTitle(item)"></span>
+              {{ item.name }}
+            </span>
+          </td>
           <td class="mono">{{ item.base_url }}</td>
-          <td><span class="badge" :class="item.status === 'enabled' ? 'on' : 'off'">{{ item.status }}</span></td>
-          <td class="mono">{{ item.credential_mask }}</td>
+          <td class="mono muted">{{ item.health_path || '/' }}</td>
+          <td><span class="badge" :class="item.status === 'enabled' ? 'on' : 'off'">{{ item.status === 'enabled' ? '启用' : '停用' }}</span></td>
+          <td>
+            <span class="health-label">
+              <span class="dot" :class="item.health?.color || 'gray'"></span>
+              {{ healthText(item) }}
+            </span>
+          </td>
           <td v-if="canWrite">
             <button class="btn link" type="button" @click="startEdit(item)">编辑</button>
             <button class="btn link" type="button" @click="remove(item)">删除</button>
@@ -101,11 +125,32 @@ function emptyForm() {
     status: 'enabled',
     channel_type: 'openai_compat',
     extra_headers_text: '',
+    health_path: '/healthz',
+    timeout_ms: 0,
+    breaker_text: '',
   }
 }
 
 function resetForm(src) {
   Object.assign(form, emptyForm(), src || {})
+}
+
+function healthText(item) {
+  const h = item.health || {}
+  if (item.status === 'disabled') return '已停用'
+  if (h.breaker === 'open') return '熔断中'
+  if (h.breaker === 'half') return '半开'
+  if (h.status === 'healthy') return '健康'
+  if (h.status === 'unhealthy') return '不健康'
+  return '未探活'
+}
+
+function healthTitle(item) {
+  const h = item.health || {}
+  const parts = [healthText(item)]
+  if (h.last_probe_at) parts.push('最近 ' + h.last_probe_at)
+  if (h.last_error) parts.push(h.last_error)
+  return parts.join(' · ')
 }
 
 async function load() {
@@ -132,6 +177,9 @@ function startEdit(item) {
     extra_headers_text: item.extra_headers && Object.keys(item.extra_headers).length
       ? JSON.stringify(item.extra_headers)
       : '',
+    health_path: item.health_path || '',
+    timeout_ms: item.timeout_ms || 0,
+    breaker_text: item.breaker_policy ? JSON.stringify(item.breaker_policy) : '',
   })
   editing.value = true
 }
@@ -142,6 +190,16 @@ function parseHeaders(text) {
   const obj = JSON.parse(t)
   if (typeof obj !== 'object' || Array.isArray(obj) || obj == null) {
     throw new Error('额外请求头必须是 JSON 对象')
+  }
+  return obj
+}
+
+function parseBreaker(text) {
+  const t = (text || '').trim()
+  if (!t) return null
+  const obj = JSON.parse(t)
+  if (typeof obj !== 'object' || Array.isArray(obj) || obj == null) {
+    throw new Error('熔断策略必须是 JSON 对象')
   }
   return obj
 }
@@ -158,6 +216,9 @@ async function save() {
       status: form.status,
       channel_type: form.channel_type,
       extra_headers: parseHeaders(form.extra_headers_text),
+      health_path: form.health_path,
+      timeout_ms: Number(form.timeout_ms) || 0,
+      breaker_policy: parseBreaker(form.breaker_text),
     }
     if (form.id) await api.updateChannel(form.id, body)
     else await api.createChannel(body)

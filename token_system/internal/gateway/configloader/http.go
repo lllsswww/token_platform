@@ -45,8 +45,8 @@ func (l *HTTPLoader) LoadSnapshot() (snapshot.Snapshot, error) {
 	if wire.RateLimits == nil {
 		wire.RateLimits = []snapshot.RateLimitRule{}
 	}
-	if wire.Quotas == nil {
-		wire.Quotas = []snapshot.QuotaRule{}
+	if wire.Channels == nil {
+		wire.Channels = []snapshot.ChannelMeta{}
 	}
 	for model, routes := range wire.Routes {
 		for i := range routes {

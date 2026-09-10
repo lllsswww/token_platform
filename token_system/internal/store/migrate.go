@@ -1,0 +1,39 @@
+package store
+
+import "fmt"
+
+func (s *Store) migrateColumns() error {
+	adds := []struct {
+		table  string
+		column string
+		ddl    string
+	}{
+		{"channel", "health_path", "ALTER TABLE channel ADD COLUMN health_path VARCHAR(256) NULL"},
+		{"channel", "timeout_ms", "ALTER TABLE channel ADD COLUMN timeout_ms INT NULL"},
+		{"channel", "breaker_policy", "ALTER TABLE channel ADD COLUMN breaker_policy JSON NULL"},
+		{"model_route", "weight", "ALTER TABLE model_route ADD COLUMN weight INT NOT NULL DEFAULT 1"},
+		{"model_route", "priority", "ALTER TABLE model_route ADD COLUMN priority INT NULL"},
+	}
+	for _, a := range adds {
+		ok, err := s.hasColumn(a.table, a.column)
+		if err != nil {
+			return err
+		}
+		if ok {
+			continue
+		}
+		if _, err := s.DB.Exec(a.ddl); err != nil {
+			return fmt.Errorf("migrate %s.%s: %w", a.table, a.column, err)
+		}
+	}
+	return nil
+}
+
+func (s *Store) hasColumn(table, column string) (bool, error) {
+	var n int
+	err := s.DB.QueryRow(`
+		SELECT COUNT(*) FROM information_schema.COLUMNS
+		WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?`,
+		table, column).Scan(&n)
+	return n > 0, err
+}

@@ -7,6 +7,7 @@ import (
 	"token_system/internal/appconf"
 	"token_system/internal/auth"
 	"token_system/internal/controlplane"
+	"token_system/internal/routing"
 	"token_system/internal/secret"
 	"token_system/internal/store"
 	"token_system/internal/tokenstore"
@@ -59,17 +60,24 @@ func main() {
 		defer rdb.Close()
 	}
 
-	srv := &controlplane.Server{
-		Store:        st,
-		Sealer:       sealer,
-		WebDist:      cfg.WebDist,
-		Tokens:       tokenstore.NewInvalidator(cache),
-		Auth:         auth.NewLocal(st),
-		Sessions:     sessions,
-		Redis:        rdb,
-		LimitCombine: cfg.LimitCombine,
+	var routeBook routing.Book
+	if rdb != nil {
+		routeBook = routing.NewRedisBook(rdb)
 	}
-	log.Printf("control plane listening on %s combine=%s", cfg.ControlPlaneAddr, cfg.LimitCombine)
+
+	srv := &controlplane.Server{
+		Store:         st,
+		Sealer:        sealer,
+		WebDist:       cfg.WebDist,
+		Tokens:        tokenstore.NewInvalidator(cache),
+		Auth:          auth.NewLocal(st),
+		Sessions:      sessions,
+		Redis:         rdb,
+		LimitCombine:  cfg.LimitCombine,
+		Routing:       routeBook,
+		RouteSelector: cfg.RouteSelector,
+	}
+	log.Printf("control plane listening on %s combine=%s selector=%s", cfg.ControlPlaneAddr, cfg.LimitCombine, cfg.RouteSelector)
 	if err := http.ListenAndServe(cfg.ControlPlaneAddr, srv.Engine()); err != nil {
 		log.Fatal(err)
 	}

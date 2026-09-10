@@ -55,8 +55,12 @@ func (f *Forwarder) Handle(c *gin.Context) {
 		}
 	}
 
+	timeout := f.Timeout
+	if target.TimeoutMs > 0 {
+		timeout = time.Duration(target.TimeoutMs) * time.Millisecond
+	}
 	url := strings.TrimRight(target.BaseURL, "/") + "/chat/completions"
-	ctx, cancel := context.WithTimeout(c.Request.Context(), f.Timeout)
+	ctx, cancel := context.WithTimeout(c.Request.Context(), timeout)
 	defer cancel()
 
 	upReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))

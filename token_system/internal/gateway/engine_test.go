@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"token_system/internal/gateway/holder"
 	"token_system/internal/gateway/routepicker"
 	"token_system/internal/httperr"
+	"token_system/internal/routing"
 	"token_system/internal/snapshot"
 	"token_system/internal/tokenhash"
 	"token_system/internal/tokenstore"
@@ -304,5 +306,47 @@ func TestChatCompletionsNoPerUserMemoryCounter(t *testing.T) {
 	_ = r
 	if stack.Counter == nil {
 		t.Fatal("counter should be injected, not stored per user on the engine")
+	}
+}
+
+func TestChatCompletionsServiceUnavailableWhenUnhealthy(t *testing.T) {
+	book := routing.NewMemoryBook()
+	_ = book.SetProbe(context.Background(), routing.Probe{ChannelID: 1, OK: false, ConsecutiveFails: 5})
+	h := holder.New()
+	h.Swap(snapshot.Snapshot{
+		Version: "u1",
+		Routes: map[string][]snapshot.RouteTarget{
+			"demo-model": {{
+				ChannelID:     1,
+				UpstreamModel: "inner",
+				BaseURL:       "http://127.0.0.1:1/v1",
+				Credential:    "x",
+				Weight:        1,
+			}},
+		},
+	})
+	mem := tokenstore.NewMemory()
+	mem.Put(tokenhash.SumHex(testKey), tokenstore.Record{
+		TokenID: 1, TenantID: 2, Status: tokenstore.StatusActive, TenantStatus: tokenstore.TenantActive,
+	})
+	picker := routing.NewPicker(book, routing.SelectorWeightedRR, 3, routing.DefaultBreaker())
+	r := NewEngine(h, picker, forward.New(5*time.Second), mem, mem, nil)
+	w := authedPost(r, "/v1/chat/completions", `{"model":"demo-model","messages":[]}`, testKey)
+	if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), httperr.CodeServiceUnavailable) {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+}
+
+func TestChatCompletionsMissingModelNotTurnedInto503(t *testing.T) {
+	book := routing.NewMemoryBook()
+	picker := routing.NewPicker(book, routing.SelectorWeightedRR, 3, routing.DefaultBreaker())
+	mem := tokenstore.NewMemory()
+	mem.Put(tokenhash.SumHex(testKey), tokenstore.Record{
+		TokenID: 1, TenantID: 2, Status: tokenstore.StatusActive, TenantStatus: tokenstore.TenantActive,
+	})
+	r := NewEngine(holder.New(), picker, forward.New(5*time.Second), mem, mem, nil)
+	w := authedPost(r, "/v1/chat/completions", `{"model":"missing","messages":[]}`, testKey)
+	if w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), httperr.CodeModelNotFound) {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
 	}
 }

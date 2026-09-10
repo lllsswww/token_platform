@@ -26,6 +26,16 @@ type Conf struct {
 	RedisFailPolicy        string
 	LimitCombine           string
 	TPMFallback            int64
+	RouteSelector          string
+	HealthProbeInterval    time.Duration
+	HealthProbeTimeout     time.Duration
+	HealthFailThreshold    int
+	HealthTTL              time.Duration
+	BreakerFailRate        float64
+	BreakerMinRequests     int
+	BreakerOpen            time.Duration
+	BreakerHalfOpenMax     int
+	BreakerWindow          time.Duration
 }
 
 func Load() Conf {
@@ -49,6 +59,16 @@ func Load() Conf {
 		RedisFailPolicy:        oneOf(env("REDIS_FAIL_POLICY", "allow"), "allow", "deny"),
 		LimitCombine:           oneOf(env("LIMIT_COMBINE", "inherit"), "inherit", "stricter"),
 		TPMFallback:            int64Env("TPM_FALLBACK_TOKENS", 256),
+		RouteSelector:          oneOf(env("ROUTE_SELECTOR", "weighted_rr"), "weighted_rr"),
+		HealthProbeInterval:    duration("HEALTH_PROBE_INTERVAL", 10*time.Second),
+		HealthProbeTimeout:     duration("HEALTH_PROBE_TIMEOUT", 2*time.Second),
+		HealthFailThreshold:    intEnv("HEALTH_FAIL_THRESHOLD", 3),
+		HealthTTL:              duration("HEALTH_TTL", 15*time.Second),
+		BreakerFailRate:        floatEnv("BREAKER_FAIL_RATE", 0.5),
+		BreakerMinRequests:     intEnv("BREAKER_MIN_REQUESTS", 5),
+		BreakerOpen:            duration("BREAKER_OPEN", 30*time.Second),
+		BreakerHalfOpenMax:     intEnv("BREAKER_HALF_OPEN_MAX", 1),
+		BreakerWindow:          duration("BREAKER_WINDOW", 30*time.Second),
 	}
 }
 
@@ -63,6 +83,23 @@ func oneOf(v string, allowed ...string) string {
 		return allowed[0]
 	}
 	return v
+}
+
+func intEnv(key string, fallback int) int {
+	n := int64Env(key, int64(fallback))
+	return int(n)
+}
+
+func floatEnv(key string, fallback float64) float64 {
+	v := strings.TrimSpace(os.Getenv(key))
+	if v == "" {
+		return fallback
+	}
+	n, err := strconv.ParseFloat(v, 64)
+	if err != nil || n <= 0 {
+		return fallback
+	}
+	return n
 }
 
 func int64Env(key string, fallback int64) int64 {

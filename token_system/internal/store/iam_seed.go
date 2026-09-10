@@ -25,6 +25,8 @@ var capabilityCatalog = []capSeed{
 	{"ratelimit.write", "编辑限流", "ratelimit"},
 	{"quota.read", "查看配额", "quota"},
 	{"quota.write", "编辑配额", "quota"},
+	{"channel.health.read", "查看渠道探活", "channel"},
+	{"route.weight.write", "调整映射权重", "route"},
 }
 
 func allCapabilityCodes() []string {

@@ -8,15 +8,16 @@ import (
 )
 
 const (
-	CodeModelNotFound  = "MODEL_NOT_FOUND"
-	CodeBadGateway     = "BAD_GATEWAY"
-	CodeGatewayTimeout = "GATEWAY_TIMEOUT"
-	CodeTokenInvalid   = "TOKEN_INVALID"
-	CodeTokenExpired   = "TOKEN_EXPIRED"
-	CodeTokenRevoked   = "TOKEN_REVOKED"
-	CodeTenantInactive = "TENANT_INACTIVE"
-	CodeRateLimited    = "RATE_LIMITED"
-	CodeQuotaExceeded  = "QUOTA_EXCEEDED"
+	CodeModelNotFound      = "MODEL_NOT_FOUND"
+	CodeBadGateway         = "BAD_GATEWAY"
+	CodeGatewayTimeout     = "GATEWAY_TIMEOUT"
+	CodeServiceUnavailable = "SERVICE_UNAVAILABLE"
+	CodeTokenInvalid       = "TOKEN_INVALID"
+	CodeTokenExpired       = "TOKEN_EXPIRED"
+	CodeTokenRevoked       = "TOKEN_REVOKED"
+	CodeTenantInactive     = "TENANT_INACTIVE"
+	CodeRateLimited        = "RATE_LIMITED"
+	CodeQuotaExceeded      = "QUOTA_EXCEEDED"
 )
 
 type Body struct {
@@ -76,4 +77,8 @@ func RateLimited(c *gin.Context, requestID string, retryAfter int) {
 
 func QuotaExceeded(c *gin.Context, requestID string) {
 	Abort(c, http.StatusForbidden, CodeQuotaExceeded, "quota exceeded for this period", requestID)
+}
+
+func ServiceUnavailable(c *gin.Context, requestID string) {
+	Abort(c, http.StatusServiceUnavailable, CodeServiceUnavailable, "no healthy upstream channel", requestID)
 }

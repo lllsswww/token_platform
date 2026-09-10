@@ -9,15 +9,22 @@ export const registry = [
   {
     path: '/channels',
     name: '渠道',
-    blurb: '上游地址与密钥全部来自配置，网关代码里没有写死的模型 URL。',
+    blurb: '上游地址、探活路径与密钥全部来自配置。绿点表示探活通过，红点表示不健康或熔断。',
     caps: ['channel.read'],
     menu: true,
   },
   {
     path: '/routes',
     name: '映射',
-    blurb: '对外模型名绑定到某条渠道；查找路径始终是 model → mapping → channel。',
+    blurb: '一个对外模型可以勾选多条渠道，按权重分流。查找路径始终是 model → mapping → channel。',
     caps: ['route.read'],
+    menu: true,
+  },
+  {
+    path: '/routing',
+    name: '路由观察',
+    blurb: '最近一次探活与熔断中的渠道。不是全量日志。',
+    caps: ['channel.health.read'],
     menu: true,
   },
   {

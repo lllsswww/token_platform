@@ -15,7 +15,7 @@ import (
 	"token_system/internal/gateway/configloader"
 	"token_system/internal/gateway/forward"
 	"token_system/internal/gateway/holder"
-	"token_system/internal/gateway/routepicker"
+	"token_system/internal/routing"
 	"token_system/internal/secret"
 	"token_system/internal/tokenstore"
 
@@ -55,11 +55,35 @@ func main() {
 		stack = admission.NewStack(nil, cfg.RedisFailPolicy, cfg.LimitCombine, cfg.TPMFallback)
 		log.Printf("admission: redis unavailable, fail_policy=%s", cfg.RedisFailPolicy)
 	}
-	engine := gateway.NewEngine(h, routepicker.FirstEnabled{}, fwd, tokens, tokens, stack)
+	var book routing.Book
+	if cache != nil {
+		if rc, ok := cache.(*tokenstore.RedisCache); ok && rc.RDB != nil {
+			book = routing.NewRedisBook(rc.RDB)
+			log.Printf("routing health: redis %s", cfg.RedisAddr)
+		}
+	}
+	if book == nil {
+		book = routing.NewMemoryBook()
+		log.Printf("routing health: in-memory (instances will not share probe/breaker state)")
+	}
+	picker := routing.NewPicker(book, cfg.RouteSelector, cfg.HealthFailThreshold, routing.BreakerPolicy{
+		FailRate:      cfg.BreakerFailRate,
+		MinRequests:   cfg.BreakerMinRequests,
+		OpenSeconds:   int(cfg.BreakerOpen / time.Second),
+		HalfOpenMax:   cfg.BreakerHalfOpenMax,
+		WindowSeconds: int(cfg.BreakerWindow / time.Second),
+	})
+	engine := gateway.NewEngine(h, picker, fwd, tokens, tokens, stack)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	go gateway.PollSnapshot(ctx, loader, h, cfg.SnapshotPoll)
+	go routing.RunProber(ctx, h, book, routing.ProbeConfig{
+		Interval:      cfg.HealthProbeInterval,
+		Timeout:       cfg.HealthProbeTimeout,
+		FailThreshold: cfg.HealthFailThreshold,
+		HealthyTTL:    cfg.HealthTTL,
+	})
 
 	srv := &http.Server{
 		Addr:              cfg.GatewayAddr,
@@ -73,7 +97,7 @@ func main() {
 		_ = srv.Shutdown(shCtx)
 	}()
 
-	log.Printf("gateway listening on %s snapshot=%s tokens=%s", cfg.GatewayAddr, cfg.SnapshotURL, cfg.CPInternalURL)
+	log.Printf("gateway listening on %s snapshot=%s tokens=%s selector=%s", cfg.GatewayAddr, cfg.SnapshotURL, cfg.CPInternalURL, cfg.RouteSelector)
 	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		log.Fatal(err)
 	}

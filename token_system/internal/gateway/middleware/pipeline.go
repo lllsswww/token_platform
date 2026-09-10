@@ -14,6 +14,7 @@ import (
 	"token_system/internal/gateway/holder"
 	"token_system/internal/gateway/routepicker"
 	"token_system/internal/httperr"
+	"token_system/internal/routing"
 	"token_system/internal/tokenstore"
 
 	"github.com/gin-gonic/gin"
@@ -161,8 +162,12 @@ func Validate(h *holder.Holder) gin.HandlerFunc {
 
 func Route(h *holder.Holder, picker routepicker.Picker) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		target, err := picker.Pick(h.Get(), gwctx.PublicModel(c))
+		target, err := picker.Pick(c.Request.Context(), h.Get(), gwctx.PublicModel(c))
 		if err != nil {
+			if routing.IsNoHealthy(err) {
+				httperr.ServiceUnavailable(c, gwctx.RequestID(c))
+				return
+			}
 			// Mapping absence is Validate's job (404). Do not emit 503 here.
 			httperr.ModelNotFound(c, gwctx.RequestID(c))
 			return
@@ -170,6 +175,9 @@ func Route(h *holder.Holder, picker routepicker.Picker) gin.HandlerFunc {
 		c.Set(gwctx.TargetKey, target)
 		c.Header("X-Target-Channel", strconv.FormatInt(target.ChannelID, 10))
 		c.Next()
+		if obs, ok := picker.(routepicker.Observer); ok {
+			obs.Observe(context.Background(), target, c.Writer.Status())
+		}
 	}
 }
 

@@ -1,13 +1,17 @@
 package snapshot
 
+import "encoding/json"
+
 // Snapshot is the in-memory config the gateway reads on the hot path.
 // Gateway never queries business SQL; it only swaps this structure.
 type Snapshot struct {
-	Version      string                   `json:"version"`
-	Routes       map[string][]RouteTarget `json:"routes"`
-	RateLimits   []RateLimitRule          `json:"rate_limits"`
-	Quotas       []QuotaRule              `json:"quotas"`
-	LimitCombine string                   `json:"limit_combine,omitempty"`
+	Version       string                   `json:"version"`
+	Routes        map[string][]RouteTarget `json:"routes"`
+	RateLimits    []RateLimitRule          `json:"rate_limits"`
+	Quotas        []QuotaRule              `json:"quotas"`
+	LimitCombine  string                   `json:"limit_combine,omitempty"`
+	RouteSelector string                   `json:"route_selector,omitempty"`
+	Channels      []ChannelMeta            `json:"channels,omitempty"`
 }
 
 // RateLimitRule is an enabled threshold. ScopeID is 0 for global.
@@ -26,16 +30,31 @@ type QuotaRule struct {
 	LimitValue int64  `json:"limit_value"`
 }
 
+// ChannelMeta is an enabled channel used by the health prober.
+// It does not carry credentials.
+type ChannelMeta struct {
+	ID            int64           `json:"id"`
+	Name          string          `json:"name"`
+	BaseURL       string          `json:"base_url"`
+	HealthPath    string          `json:"health_path,omitempty"`
+	TimeoutMs     int             `json:"timeout_ms,omitempty"`
+	BreakerPolicy json.RawMessage `json:"breaker_policy,omitempty"`
+}
+
 // RouteTarget is one enabled mapping row joined with its channel.
 // Credential is filled by SecretResolver when the snapshot is loaded into memory.
 type RouteTarget struct {
 	ChannelID     int64             `json:"channel_id"`
+	ChannelName   string            `json:"channel_name,omitempty"`
 	UpstreamModel string            `json:"upstream_model"`
 	BaseURL       string            `json:"base_url"`
 	CredentialRef string            `json:"credential_ref,omitempty"`
 	Credential    string            `json:"-"`
 	ExtraHeaders  map[string]string `json:"extra_headers,omitempty"`
 	ChannelType   string            `json:"channel_type"`
+	Weight        int               `json:"weight"`
+	TimeoutMs     int               `json:"timeout_ms,omitempty"`
+	BreakerPolicy json.RawMessage   `json:"breaker_policy,omitempty"`
 }
 
 func (s *Snapshot) Enabled(publicModel string) []RouteTarget {
