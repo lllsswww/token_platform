@@ -130,3 +130,26 @@ CREATE TABLE IF NOT EXISTS quota_policy (
   updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
   UNIQUE KEY uk_quota_scope_period (scope, scope_id, period)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- Phase 06: request-level usage facts. No cost_amount. Extra metrics go in extra_usage JSON.
+CREATE TABLE IF NOT EXISTS usage_event (
+  request_id VARCHAR(64) NOT NULL,
+  tenant_id BIGINT NOT NULL,
+  token_id BIGINT NOT NULL,
+  model VARCHAR(128) NOT NULL,
+  channel_id BIGINT NULL,
+  prompt_tokens INT NOT NULL DEFAULT 0,
+  completion_tokens INT NOT NULL DEFAULT 0,
+  total_tokens INT NOT NULL DEFAULT 0,
+  extra_usage JSON NULL,
+  status_code INT NOT NULL,
+  latency_ms INT NOT NULL DEFAULT 0,
+  is_retry TINYINT(1) NOT NULL DEFAULT 0,
+  source_ip VARCHAR(64) NULL,
+  usage_incomplete TINYINT(1) NOT NULL DEFAULT 0,
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (request_id),
+  INDEX idx_usage_event_created (created_at),
+  INDEX idx_usage_event_tenant_created (tenant_id, created_at),
+  INDEX idx_usage_event_model_created (model, created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

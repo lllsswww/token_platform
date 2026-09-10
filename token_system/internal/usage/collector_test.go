@@ -1,0 +1,106 @@
+package usage
+
+import (
+	"errors"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestCollectorRecordsSuccess(t *testing.T) {
+	mem := NewMemoryEmitter()
+	col := NewCollector(mem)
+	col.Now = func() time.Time { return time.Date(2026, 9, 10, 8, 0, 0, 0, time.UTC) }
+	col.OnComplete(CompleteInfo{
+		RequestID:  "req-1",
+		TenantID:   2,
+		TokenID:    3,
+		Model:      "demo-model",
+		ChannelID:  7,
+		StatusCode: 200,
+		LatencyMs:  42,
+		Body:       []byte(`{"usage":{"prompt_tokens":5,"completion_tokens":9,"total_tokens":14}}`),
+		CreatedAt:  time.Date(2026, 9, 10, 8, 0, 0, 0, time.UTC),
+	})
+	ev, ok := mem.Last()
+	if !ok {
+		t.Fatal("expected event")
+	}
+	if ev.RequestID != "req-1" || ev.TenantID != 2 || ev.TokenID != 3 || ev.ChannelID != 7 {
+		t.Fatalf("%+v", ev)
+	}
+	if ev.Model != "demo-model" || ev.PromptTokens != 5 || ev.TotalTokens != 14 || ev.UsageIncomplete {
+		t.Fatalf("%+v", ev)
+	}
+	if ev.CreatedAt.Location() != time.UTC {
+		t.Fatalf("want UTC, got %s", ev.CreatedAt.Location())
+	}
+}
+
+func TestCollectorSkipsNon200AndRetry(t *testing.T) {
+	mem := NewMemoryEmitter()
+	col := NewCollector(mem)
+	col.OnComplete(CompleteInfo{RequestID: "a", StatusCode: 502, Body: []byte(`{"usage":{"total_tokens":1}}`)})
+	col.OnComplete(CompleteInfo{RequestID: "b", StatusCode: 200, IsRetry: true, Body: []byte(`{"usage":{"total_tokens":1}}`)})
+	if mem.Len() != 0 {
+		t.Fatalf("len=%d", mem.Len())
+	}
+}
+
+func TestCollectorMissingUsageMarkedIncomplete(t *testing.T) {
+	mem := NewMemoryEmitter()
+	col := NewCollector(mem)
+	col.OnComplete(CompleteInfo{
+		RequestID:  "req-2",
+		StatusCode: 200,
+		Body:       []byte(`{"id":"chatcmpl-1"}`),
+	})
+	ev, ok := mem.Last()
+	if !ok {
+		t.Fatal("expected event")
+	}
+	if !ev.UsageIncomplete || ev.TotalTokens != 0 || ev.PromptTokens != 0 {
+		t.Fatalf("%+v", ev)
+	}
+}
+
+func TestCollectorSSEUsesFinalUsage(t *testing.T) {
+	mem := NewMemoryEmitter()
+	col := NewCollector(mem)
+	col.OnComplete(CompleteInfo{
+		RequestID:   "sse-1",
+		StatusCode:  200,
+		Stream:      true,
+		ContentType: "text/event-stream",
+		Body:        []byte("data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\ndata: {\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":1,\"total_tokens\":4}}\n\ndata: [DONE]\n"),
+	})
+	ev, ok := mem.Last()
+	if !ok || ev.TotalTokens != 4 || ev.UsageIncomplete {
+		t.Fatalf("%+v ok=%v", ev, ok)
+	}
+}
+
+func TestCollectorDuplicateRequestIDIgnored(t *testing.T) {
+	mem := NewMemoryEmitter()
+	col := NewCollector(mem)
+	info := CompleteInfo{RequestID: "dup", StatusCode: 200, Body: []byte(`{"usage":{"total_tokens":1}}`)}
+	col.OnComplete(info)
+	col.OnComplete(info)
+	if mem.Len() != 1 {
+		t.Fatalf("len=%d", mem.Len())
+	}
+}
+
+func TestCollectorEmitErrorDoesNotPanic(t *testing.T) {
+	mem := NewMemoryEmitter()
+	mem.Err = errors.New("db down")
+	col := NewCollector(mem)
+	col.OnComplete(CompleteInfo{RequestID: "x", StatusCode: 200, Body: []byte(`{"usage":{"total_tokens":1}}`)})
+}
+
+func TestEventHasNoCostAmountJSON(t *testing.T) {
+	raw := ReservedExtra(nil)
+	if strings.Contains(string(raw), "cost") {
+		t.Fatalf("extra_usage must not contain cost fields: %s", raw)
+	}
+}

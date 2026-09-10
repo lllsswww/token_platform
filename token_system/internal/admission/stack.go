@@ -187,6 +187,38 @@ func (s *Stack) ReserveQuota(ctx context.Context, snap *snapshot.Snapshot, dims 
 	return res, Decision{Allow: true}, nil
 }
 
+// ReconcileTPM applies the difference between estimated TPM (phase 04) and
+// real total_tokens. This is quantity, not money. Window must be the one used at admission.
+func (s *Stack) ReconcileTPM(ctx context.Context, snap *snapshot.Snapshot, dims Dims, estimated, actual int64, window string) {
+	if s == nil || s.Counter == nil {
+		return
+	}
+	delta := actual - estimated
+	if delta == 0 {
+		return
+	}
+	if snap == nil {
+		empty := snapshot.Empty()
+		snap = &empty
+	}
+	if window == "" {
+		window = WindowMinute(s.now())
+	}
+	checks := ResolveRate(snap.RateLimits, dims, MetricTPM, s.combine(snap))
+	for _, chk := range checks {
+		key := RateKey(chk.Scope, chk.ScopeID, MetricTPM, window)
+		if delta > 0 {
+			if _, _, err := s.Counter.IncrAllow(ctx, key, delta, 0, 90, false); err != nil {
+				log.Printf("admission tpm reconcile incr: %v", err)
+			}
+			continue
+		}
+		if err := s.Counter.Decr(ctx, key, -delta); err != nil {
+			log.Printf("admission tpm reconcile decr: %v", err)
+		}
+	}
+}
+
 func (s *Stack) RefundQuota(ctx context.Context, res Reservation) error {
 	if s == nil || s.Counter == nil || res.Amount == 0 {
 		return nil

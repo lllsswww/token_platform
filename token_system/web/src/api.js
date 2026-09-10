@@ -65,6 +65,8 @@ export const api = {
   deleteQuota: (id) => request(`/api/v1/quotas/${id}`, { method: 'DELETE' }),
   admissionMeta: () => request('/api/v1/admission/meta'),
   getCounters: (qs) => request(`/api/v1/counters${qs ? '?' + qs : ''}`),
+  listUsage: (qs) => request(`/api/v1/usage${qs ? '?' + qs : ''}`),
+  getUsage: (id) => request(`/api/v1/usage/${encodeURIComponent(id)}`),
 }
 
 export const gatewayURL = import.meta.env.VITE_GATEWAY_URL || 'http://127.0.0.1:8080'

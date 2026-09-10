@@ -119,3 +119,33 @@ func TestNilCounterFailPolicy(t *testing.T) {
 		t.Fatal("allow policy should pass without redis")
 	}
 }
+
+func TestReconcileTPMAdjustsDelta(t *testing.T) {
+	mem := NewMemoryCounter()
+	s := NewStack(mem, FailDeny, CombineInherit, 8)
+	snap := &snapshot.Snapshot{
+		RateLimits: []snapshot.RateLimitRule{
+			{Scope: ScopeGlobal, Metric: MetricTPM, Threshold: 10000},
+		},
+	}
+	dims := Dims{TenantID: 2, TokenID: 1, Tokens: 256}
+	if _, err := s.AllowRate(nil, snap, dims); err != nil {
+		t.Fatal(err)
+	}
+	window := WindowMinute(s.now())
+	key := RateKey(ScopeGlobal, 0, MetricTPM, window)
+	before, _ := mem.Get(nil, key)
+	if before != 256 {
+		t.Fatalf("before=%d", before)
+	}
+	s.ReconcileTPM(nil, snap, dims, 256, 20, window)
+	after, _ := mem.Get(nil, key)
+	if after != 20 {
+		t.Fatalf("after=%d", after)
+	}
+	s.ReconcileTPM(nil, snap, dims, 20, 80, window)
+	up, _ := mem.Get(nil, key)
+	if up != 80 {
+		t.Fatalf("up=%d", up)
+	}
+}

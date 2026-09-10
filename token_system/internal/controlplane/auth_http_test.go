@@ -136,6 +136,10 @@ func TestMeAndForbiddenWrite(t *testing.T) {
 	if quota.Code != http.StatusForbidden || !strings.Contains(quota.Body.String(), "quota.write") {
 		t.Fatalf("quota status=%d body=%s", quota.Code, quota.Body.String())
 	}
+	usage := doJSON(r, http.MethodGet, "/api/v1/usage", "", cks)
+	if usage.Code != http.StatusForbidden || !strings.Contains(usage.Body.String(), "usage.read") {
+		t.Fatalf("usage status=%d body=%s", usage.Code, usage.Body.String())
+	}
 }
 
 func TestLoginSuccessSetsHttpOnlyCookie(t *testing.T) {

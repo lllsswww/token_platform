@@ -35,7 +35,7 @@
           <label>模式</label>
           <label class="check" style="margin-top: 8px;">
             <input v-model="stream" type="checkbox" />
-            SSE 透传（不解析 usage）
+            SSE 流式（结束帧再取 usage）
           </label>
         </div>
       </div>
@@ -47,6 +47,37 @@
         <button class="btn" type="submit" :disabled="loading || !model">{{ loading ? '请求中…' : '发送' }}</button>
       </div>
     </form>
+  </section>
+
+  <section v-if="usage" class="card">
+    <div class="usage-head">
+      <h2 class="section-label" style="margin:0;">本次用量</h2>
+      <span v-if="usage.incomplete" class="badge warn">usage 缺失，记 0</span>
+      <span v-else-if="usage.recorded === true" class="badge on">已写入列表</span>
+      <span v-else-if="usage.recorded === false" class="badge warn">列表尚未看到</span>
+    </div>
+    <div class="usage-strip">
+      <div>
+        <span class="muted">prompt</span>
+        <strong class="mono">{{ usage.prompt_tokens }}</strong>
+      </div>
+      <div>
+        <span class="muted">completion</span>
+        <strong class="mono">{{ usage.completion_tokens }}</strong>
+      </div>
+      <div>
+        <span class="muted">total</span>
+        <strong class="mono">{{ usage.total_tokens }}</strong>
+      </div>
+      <div>
+        <span class="muted">耗时</span>
+        <strong class="mono">{{ meta.latencyMs != null ? meta.latencyMs + ' ms' : '—' }}</strong>
+      </div>
+    </div>
+    <p class="muted tiny" style="margin:10px 0 0;">
+      request_id <span class="mono">{{ meta.requestId || '—' }}</span>
+      <a v-if="canReadUsage && meta.requestId" class="usage-link" href="#" @click.prevent="goUsage">在用量中查看</a>
+    </p>
   </section>
 
   <section v-if="meta.requestId || result" class="card">
@@ -62,7 +93,12 @@
 
 <script setup>
 import { computed, onMounted, ref } from 'vue'
-import { gatewayURL } from '../api'
+import { useRouter } from 'vue-router'
+import { api, gatewayURL } from '../api'
+import { hasCap } from '../auth'
+
+const router = useRouter()
+const canReadUsage = computed(() => hasCap('usage.read'))
 
 const models = ref([])
 const model = ref('')
@@ -73,6 +109,7 @@ const loading = ref(false)
 const error = ref('')
 const result = ref('')
 const meta = ref({ requestId: '', channel: '', latencyMs: null, status: null })
+const usage = ref(null)
 const modelsLoading = ref(false)
 let lastLoadedKey = ''
 
@@ -88,6 +125,7 @@ onMounted(() => {
   result.value = ''
   error.value = ''
   meta.value = { requestId: '', channel: '', latencyMs: null, status: null }
+  usage.value = null
   const saved = sessionStorage.getItem('playground_key')
   if (saved) {
     apiKey.value = saved
@@ -137,6 +175,7 @@ async function send() {
   loading.value = true
   error.value = ''
   result.value = ''
+  usage.value = null
   meta.value = { requestId: '', channel: '', latencyMs: null, status: null }
   const t0 = performance.now()
   try {
@@ -167,6 +206,7 @@ async function send() {
         text += dec.decode(value, { stream: true })
         result.value = text
       }
+      if (res.ok) usage.value = extractUsage(text, true)
     } else {
       const raw = await res.text()
       let data
@@ -178,6 +218,7 @@ async function send() {
         result.value = raw || '(empty body)'
       }
       if (!res.ok && data?.error?.code) error.value = data.error.code
+      if (res.ok) usage.value = extractUsage(data, false)
     }
   } catch (e) {
     error.value = e.message
@@ -185,5 +226,63 @@ async function send() {
     meta.value.latencyMs = Math.round(performance.now() - t0)
     loading.value = false
   }
+  if (usage.value && canReadUsage.value && meta.value.requestId) {
+    const recorded = await waitRecorded(meta.value.requestId)
+    if (usage.value) usage.value = { ...usage.value, recorded }
+  }
+}
+
+function extractUsage(payload, isStream) {
+  const empty = { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0, incomplete: true, recorded: null }
+  try {
+    if (isStream) {
+      const text = String(payload || '')
+      let last = null
+      for (const line of text.split('\n')) {
+        const trimmed = line.trim()
+        if (!trimmed.startsWith('data:')) continue
+        const data = trimmed.slice(5).trim()
+        if (!data || data === '[DONE]') continue
+        const obj = JSON.parse(data)
+        if (obj?.usage) last = obj.usage
+      }
+      if (!last) return empty
+      return {
+        prompt_tokens: last.prompt_tokens || 0,
+        completion_tokens: last.completion_tokens || 0,
+        total_tokens: last.total_tokens || (last.prompt_tokens || 0) + (last.completion_tokens || 0),
+        incomplete: false,
+        recorded: null,
+      }
+    }
+    const usageObj = payload?.usage
+    if (!usageObj) return empty
+    return {
+      prompt_tokens: usageObj.prompt_tokens || 0,
+      completion_tokens: usageObj.completion_tokens || 0,
+      total_tokens: usageObj.total_tokens || (usageObj.prompt_tokens || 0) + (usageObj.completion_tokens || 0),
+      incomplete: false,
+      recorded: null,
+    }
+  } catch {
+    return empty
+  }
+}
+
+async function waitRecorded(requestId) {
+  for (let i = 0; i < 8; i++) {
+    try {
+      const row = await api.getUsage(requestId)
+      if (row?.request_id === requestId) return true
+    } catch {
+      await new Promise((r) => setTimeout(r, 220))
+    }
+  }
+  return false
+}
+
+function goUsage() {
+  if (!meta.value.requestId) return
+  router.push({ path: '/usage', query: { request_id: meta.value.requestId } })
 }
 </script>

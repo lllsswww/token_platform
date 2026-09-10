@@ -13,13 +13,17 @@ import (
 
 	"token_system/internal/gateway/gwctx"
 	"token_system/internal/httperr"
+	"token_system/internal/usage"
 
 	"github.com/gin-gonic/gin"
 )
 
+const captureLimit = 8 << 20
+
 type Forwarder struct {
-	Client  *http.Client
-	Timeout time.Duration
+	Client     *http.Client
+	Timeout    time.Duration
+	OnComplete func(usage.CompleteInfo)
 }
 
 func New(timeout time.Duration) *Forwarder {
@@ -109,22 +113,84 @@ func (f *Forwarder) Handle(c *gin.Context) {
 	c.Header("X-Target-Channel", strconv.FormatInt(target.ChannelID, 10))
 	c.Status(resp.StatusCode)
 
+	capture := &limitedBuffer{limit: captureLimit}
+	src := io.TeeReader(resp.Body, capture)
 	buf := make([]byte, 32*1024)
+	copyOK := true
 	for {
-		n, readErr := resp.Body.Read(buf)
+		n, readErr := src.Read(buf)
 		if n > 0 {
-			_, _ = c.Writer.Write(buf[:n])
+			if _, werr := c.Writer.Write(buf[:n]); werr != nil {
+				copyOK = false
+				break
+			}
 			if flusher, ok := c.Writer.(http.Flusher); ok {
 				flusher.Flush()
 			}
 		}
 		if readErr != nil {
 			if !errors.Is(readErr, io.EOF) {
-				return
+				copyOK = false
 			}
 			break
 		}
 	}
+	if copyOK && f.OnComplete != nil {
+		latency := int64(0)
+		if start := gwctx.StartAt(c); !start.IsZero() {
+			latency = time.Since(start).Milliseconds()
+		}
+		stream := strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream")
+		f.OnComplete(usage.CompleteInfo{
+			RequestID:       rid,
+			TenantID:        gwctx.TenantID(c),
+			TokenID:         gwctx.TokenID(c),
+			Model:           gwctx.PublicModel(c),
+			ChannelID:       target.ChannelID,
+			StatusCode:      resp.StatusCode,
+			LatencyMs:       latency,
+			IsRetry:         gwctx.IsRetry(c),
+			SourceIP:        c.ClientIP(),
+			Body:            capture.bytes(),
+			ContentType:     resp.Header.Get("Content-Type"),
+			Stream:          stream,
+			EstimatedTokens: gwctx.EstimatedTokens(c),
+			RateWindow:      gwctx.RateWindow(c),
+			CreatedAt:       time.Now().UTC(),
+		})
+	}
+}
+
+type limitedBuffer struct {
+	buf       bytes.Buffer
+	limit     int
+	truncated bool
+}
+
+func (l *limitedBuffer) Write(p []byte) (int, error) {
+	if l.truncated {
+		return len(p), nil
+	}
+	remain := l.limit - l.buf.Len()
+	if remain <= 0 {
+		l.truncated = true
+		return len(p), nil
+	}
+	if len(p) > remain {
+		_, _ = l.buf.Write(p[:remain])
+		l.truncated = true
+		return len(p), nil
+	}
+	return l.buf.Write(p)
+}
+
+func (l *limitedBuffer) bytes() []byte {
+	if l == nil {
+		return nil
+	}
+	out := make([]byte, l.buf.Len())
+	copy(out, l.buf.Bytes())
+	return out
 }
 
 func rewriteModel(raw []byte, upstreamModel string) ([]byte, error) {

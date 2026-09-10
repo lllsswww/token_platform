@@ -44,8 +44,15 @@ export const registry = [
   {
     path: '/playground',
     name: '试调用',
-    blurb: '必须携带平台签发的完整 Key，走与真实客户端相同的网关路径。',
+    blurb: '必须携带平台签发的完整 Key，走与真实客户端相同的网关路径。成功后可对照用量列表。',
     caps: ['playground.execute'],
+    menu: true,
+  },
+  {
+    path: '/usage',
+    name: '用量',
+    blurb: '成功请求的 tokens、耗时与 request_id。不是账单，也没有金额。',
+    caps: ['usage.read'],
     menu: true,
   },
   {

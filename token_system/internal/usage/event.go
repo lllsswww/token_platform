@@ -1,0 +1,53 @@
+package usage
+
+import (
+	"encoding/json"
+	"time"
+)
+
+// Event is the single request-level usage contract (phase 06).
+// Extra metrics belong in ExtraUsage JSON. Do not add cost_amount.
+type Event struct {
+	RequestID        string          `json:"request_id"`
+	TenantID         int64           `json:"tenant_id"`
+	TokenID          int64           `json:"token_id"`
+	Model            string          `json:"model"`
+	ChannelID        int64           `json:"channel_id"`
+	PromptTokens     int64           `json:"prompt_tokens"`
+	CompletionTokens int64           `json:"completion_tokens"`
+	TotalTokens      int64           `json:"total_tokens"`
+	ExtraUsage       json.RawMessage `json:"extra_usage,omitempty"`
+	StatusCode       int             `json:"status_code"`
+	LatencyMs        int64           `json:"latency_ms"`
+	IsRetry          bool            `json:"is_retry"`
+	SourceIP         string          `json:"source_ip,omitempty"`
+	UsageIncomplete  bool            `json:"usage_incomplete"`
+	CreatedAt        time.Time       `json:"created_at"`
+}
+
+// ExtraUsage is the reserved JSON shape. Cache / compute / storage / network
+// keys exist but are left empty this phase.
+type ExtraUsage struct {
+	ReasoningTokens  *int64  `json:"reasoning_tokens"`
+	ToolCallTokens   *int64  `json:"tool_call_tokens"`
+	StepCount        *int64  `json:"step_count"`
+	ToolCallCount    *int64  `json:"tool_call_count"`
+	CacheWriteTokens *int64  `json:"cache_write_tokens"`
+	CacheReadTokens  *int64  `json:"cache_read_tokens"`
+	ComputeUsage     any     `json:"compute_usage"`
+	StorageUsage     any     `json:"storage_usage"`
+	NetworkUsage     any     `json:"network_usage"`
+	BillingMode      *string `json:"billing_mode"`
+}
+
+func MarshalExtra(extra ExtraUsage) json.RawMessage {
+	b, err := json.Marshal(extra)
+	if err != nil {
+		return json.RawMessage(`{}`)
+	}
+	return b
+}
+
+func ReservedExtra(reasoning *int64) json.RawMessage {
+	return MarshalExtra(ExtraUsage{ReasoningTokens: reasoning})
+}

@@ -7,6 +7,7 @@ import RouteObserve from './pages/RouteObserve.vue'
 import Tenants from './pages/Tenants.vue'
 import Tokens from './pages/Tokens.vue'
 import Playground from './pages/Playground.vue'
+import Usage from './pages/Usage.vue'
 import Login from './pages/Login.vue'
 import Home from './pages/Home.vue'
 import Forbidden from './pages/Forbidden.vue'
@@ -34,6 +35,7 @@ const router = createRouter({
     { path: '/tenants', component: Tenants, meta: { caps: ['tenant.read'] } },
     { path: '/tokens', component: Tokens, meta: { caps: ['token.read'] } },
     { path: '/playground', component: Playground, meta: { caps: ['playground.execute'] } },
+    { path: '/usage', component: Usage, meta: { caps: ['usage.read'] } },
     { path: '/users', component: Users, meta: { caps: ['iam.read'] } },
     { path: '/roles', component: Roles, meta: { caps: ['iam.read'] } },
     { path: '/capabilities', component: CapabilityMap, meta: { caps: ['iam.write'] } },

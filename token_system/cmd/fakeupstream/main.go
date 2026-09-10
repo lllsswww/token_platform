@@ -7,9 +7,10 @@ import (
 	"net/http"
 	"os"
 	"time"
+	"unicode/utf8"
 )
 
-// Local OpenAI-compatible echo endpoint for phase-01 acceptance.
+// Local OpenAI-compatible echo endpoint for development.
 // This is not an inference engine and must not contain platform business logic.
 func main() {
 	addr := "127.0.0.1:18080"
@@ -27,10 +28,37 @@ func main() {
 		if model != "" {
 			text = "fake-upstream ok model=" + model
 		}
+		promptTokens := tokensOf(raw)
+		if promptTokens < 1 {
+			promptTokens = 1
+		}
+		completionTokens := tokensOf([]byte(text))
+		if completionTokens < 1 {
+			completionTokens = 1
+		}
+		total := promptTokens + completionTokens
+		usage := map[string]int{
+			"prompt_tokens":     promptTokens,
+			"completion_tokens": completionTokens,
+			"total_tokens":      total,
+		}
 		if stream {
 			w.Header().Set("Content-Type", "text/event-stream")
 			fl := w.(http.Flusher)
-			_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\""+text+"\"}}]}\n\n")
+			chunk, _ := json.Marshal(map[string]any{
+				"id":      "chatcmpl-fake",
+				"object":  "chat.completion.chunk",
+				"choices": []map[string]any{{"index": 0, "delta": map[string]any{"content": text}}},
+			})
+			_, _ = io.WriteString(w, "data: "+string(chunk)+"\n\n")
+			fl.Flush()
+			end, _ := json.Marshal(map[string]any{
+				"id":      "chatcmpl-fake",
+				"object":  "chat.completion.chunk",
+				"choices": []map[string]any{{"index": 0, "delta": map[string]any{}, "finish_reason": "stop"}},
+				"usage":   usage,
+			})
+			_, _ = io.WriteString(w, "data: "+string(end)+"\n\n")
 			fl.Flush()
 			_, _ = io.WriteString(w, "data: [DONE]\n\n")
 			return
@@ -49,7 +77,7 @@ func main() {
 				},
 				"finish_reason": "stop",
 			}},
-			"usage": map[string]int{"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+			"usage": usage,
 		})
 	})
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -66,4 +94,12 @@ func main() {
 	})
 	log.Printf("fake upstream listening on %s", addr)
 	log.Fatal(http.ListenAndServe(addr, mux))
+}
+
+func tokensOf(b []byte) int {
+	n := utf8.RuneCount(b)
+	if n <= 0 {
+		return 0
+	}
+	return (n + 3) / 4
 }

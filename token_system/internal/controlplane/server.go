@@ -100,6 +100,9 @@ func (s *Server) Engine() *gin.Engine {
 		priv.POST("/quotas", s.requireCap("quota.write"), s.createQuota)
 		priv.PUT("/quotas/:id", s.requireCap("quota.write"), s.updateQuota)
 		priv.DELETE("/quotas/:id", s.requireCap("quota.write"), s.deleteQuota)
+
+		priv.GET("/usage", s.requireCap("usage.read"), s.listUsage)
+		priv.GET("/usage/:request_id", s.requireCap("usage.read"), s.getUsage)
 	}
 
 	if s.WebDist != "" {

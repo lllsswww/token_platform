@@ -8,7 +8,7 @@
         <div class="brand-mark" aria-hidden="true">T</div>
         <div>
           <div class="brand">Token 运营</div>
-          <div class="brand-sub">控制面 · 路由与多渠道</div>
+          <div class="brand-sub">控制面 · 计量采集</div>
         </div>
       </div>
       <nav class="nav" v-if="menuItems.length">

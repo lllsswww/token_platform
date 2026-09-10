@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -17,9 +18,12 @@ import (
 	"token_system/internal/gateway/holder"
 	"token_system/internal/routing"
 	"token_system/internal/secret"
+	"token_system/internal/store"
 	"token_system/internal/tokenstore"
+	"token_system/internal/usage"
 
 	"github.com/gin-gonic/gin"
+	"github.com/redis/go-redis/v9"
 )
 
 func main() {
@@ -32,9 +36,11 @@ func main() {
 
 	src := tokenstore.NewHTTP(cfg.CPInternalURL)
 	var cache tokenstore.Cache
-	if rdb, err := tokenstore.TryRedis(cfg.RedisAddr); err != nil {
+	var rdb *redis.Client
+	if client, err := tokenstore.TryRedis(cfg.RedisAddr); err != nil {
 		log.Printf("token cache: redis unavailable (%v); lookups go to control plane", err)
 	} else {
+		rdb = client
 		cache = tokenstore.NewRedisCache(rdb, cfg.TokenCacheTTL, cfg.TokenRevokedTTL)
 		log.Printf("token cache: redis %s", cfg.RedisAddr)
 		defer rdb.Close()
@@ -45,22 +51,26 @@ func main() {
 	loader := configloader.NewHTTP(cfg.SnapshotURL, resolver)
 	fwd := forward.New(cfg.UpstreamTimeout)
 	var stack *admission.Stack
-	if cache != nil {
-		if rc, ok := cache.(*tokenstore.RedisCache); ok && rc.RDB != nil {
-			stack = admission.NewStack(admission.NewRedisCounter(rc.RDB), cfg.RedisFailPolicy, cfg.LimitCombine, cfg.TPMFallback)
-			log.Printf("admission: redis counters fail_policy=%s combine=%s", cfg.RedisFailPolicy, cfg.LimitCombine)
-		}
+	if rdb != nil {
+		stack = admission.NewStack(admission.NewRedisCounter(rdb), cfg.RedisFailPolicy, cfg.LimitCombine, cfg.TPMFallback)
+		log.Printf("admission: redis counters fail_policy=%s combine=%s", cfg.RedisFailPolicy, cfg.LimitCombine)
 	}
 	if stack == nil {
 		stack = admission.NewStack(nil, cfg.RedisFailPolicy, cfg.LimitCombine, cfg.TPMFallback)
 		log.Printf("admission: redis unavailable, fail_policy=%s", cfg.RedisFailPolicy)
 	}
+
+	emitter, stopUsage := buildUsageEmitter(cfg.MySQLDSN, rdb)
+	defer stopUsage()
+	col := usage.NewCollector(emitter)
+	col.Stack = stack
+	col.Snapshot = h.Get
+	fwd.OnComplete = col.OnComplete
+
 	var book routing.Book
-	if cache != nil {
-		if rc, ok := cache.(*tokenstore.RedisCache); ok && rc.RDB != nil {
-			book = routing.NewRedisBook(rc.RDB)
-			log.Printf("routing health: redis %s", cfg.RedisAddr)
-		}
+	if rdb != nil {
+		book = routing.NewRedisBook(rdb)
+		log.Printf("routing health: redis %s", cfg.RedisAddr)
 	}
 	if book == nil {
 		book = routing.NewMemoryBook()
@@ -100,5 +110,25 @@ func main() {
 	log.Printf("gateway listening on %s snapshot=%s tokens=%s selector=%s", cfg.GatewayAddr, cfg.SnapshotURL, cfg.CPInternalURL, cfg.RouteSelector)
 	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		log.Fatal(err)
+	}
+}
+
+func buildUsageEmitter(dsn string, rdb *redis.Client) (usage.Emitter, func()) {
+	noop := func() {}
+	if strings.TrimSpace(dsn) == "" {
+		log.Printf("usage emitter: disabled (empty MYSQL_DSN)")
+		return usage.DropEmitter{}, noop
+	}
+	st, err := store.Open(dsn)
+	if err != nil {
+		log.Printf("usage mysql: %v; events dropped", err)
+		return usage.DropEmitter{}, noop
+	}
+	mysqlE := usage.NewMySQLEmitter(st.DB, rdb)
+	async := usage.NewAsync(mysqlE, 4096, 2, 3)
+	log.Printf("usage emitter: mysql (async queue)")
+	return async, func() {
+		async.Close(2 * time.Second)
+		_ = st.Close()
 	}
 }

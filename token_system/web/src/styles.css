@@ -405,8 +405,89 @@ pre.result {
 }
 .cap-group .check { margin-bottom: 6px; }
 
+.tiny { font-size: 12px; }
+.filter-board {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 18px;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #fafbfd;
+}
+.filter-board label { margin: 0; }
+.filter-span { grid-column: span 2; }
+.filter-actions {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+.usage-stats { margin: 4px 0 16px; }
+.table-wrap { overflow-x: auto; }
+table .num { text-align: right; font-variant-numeric: tabular-nums; }
+tr.highlight td { background: #eef3ff; }
+tr.detail-row td { background: #f8fafc; }
+.token-bar {
+  height: 4px;
+  background: #e8edf3;
+  border-radius: 99px;
+  overflow: hidden;
+  margin: 4px 0;
+  min-width: 72px;
+}
+.token-bar > span {
+  display: block;
+  height: 100%;
+  background: #93c5fd;
+}
+.rid { padding: 0; font-size: 12px; }
+.usage-detail {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px 16px;
+  margin-bottom: 10px;
+}
+.usage-detail .span2 { grid-column: span 2; }
+.extra-json { max-height: 180px; font-size: 12px; }
+.pager {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-top: 14px;
+}
+.usage-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.usage-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+.usage-strip > div {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 12px 14px;
+  background: #fafbfd;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.usage-strip strong { font-size: 20px; font-weight: 700; letter-spacing: -0.03em; }
+.usage-link {
+  margin-left: 10px;
+  color: var(--accent);
+  text-decoration: none;
+  font-weight: 650;
+}
+.usage-link:hover { text-decoration: underline; }
+
 @media (max-width: 800px) {
-  .grid2, .check-grid, .bind-row, .stat-grid { grid-template-columns: 1fr; }
+  .grid2, .check-grid, .bind-row, .stat-grid, .filter-board, .usage-strip, .usage-detail { grid-template-columns: 1fr; }
+  .filter-span, .usage-detail .span2 { grid-column: auto; }
   .topbar { align-items: flex-start; }
   .userchip { width: 100%; }
 }

@@ -19,6 +19,7 @@ import (
 	"token_system/internal/snapshot"
 	"token_system/internal/tokenhash"
 	"token_system/internal/tokenstore"
+	"token_system/internal/usage"
 
 	"github.com/gin-gonic/gin"
 )
@@ -348,5 +349,176 @@ func TestChatCompletionsMissingModelNotTurnedInto503(t *testing.T) {
 	w := authedPost(r, "/v1/chat/completions", `{"model":"missing","messages":[]}`, testKey)
 	if w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), httperr.CodeModelNotFound) {
 		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+}
+
+func usageEngine(h *holder.Holder, fwd *forward.Forwarder) *gin.Engine {
+	mem := tokenstore.NewMemory()
+	mem.Put(tokenhash.SumHex(testKey), tokenstore.Record{
+		TokenID: 1, TenantID: 2, Status: tokenstore.StatusActive, TenantStatus: tokenstore.TenantActive,
+	})
+	return NewEngine(h, routepicker.FirstEnabled{}, fwd, mem, mem, nil)
+}
+
+func TestUsageRecordedOnSuccessAndUnique(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"ok","usage":{"prompt_tokens":4,"completion_tokens":6,"total_tokens":10}}`))
+	}))
+	defer up.Close()
+	h := holder.New()
+	h.Swap(snapshot.Snapshot{
+		Version: "u1",
+		Routes: map[string][]snapshot.RouteTarget{
+			"demo-model": {{ChannelID: 9, UpstreamModel: "demo-model", BaseURL: up.URL + "/v1", Credential: "x"}},
+		},
+	})
+	emitter := usage.NewMemoryEmitter()
+	col := usage.NewCollector(emitter)
+	fwd := forward.New(5 * time.Second)
+	fwd.OnComplete = col.OnComplete
+	r := usageEngine(h, fwd)
+	w := authedPost(r, "/v1/chat/completions", `{"model":"demo-model","messages":[]}`, testKey)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	if emitter.Len() != 1 {
+		t.Fatalf("events=%d", emitter.Len())
+	}
+	ev, _ := emitter.Last()
+	if ev.RequestID == "" || ev.RequestID != w.Header().Get("X-Request-Id") {
+		t.Fatalf("request_id ev=%s hdr=%s", ev.RequestID, w.Header().Get("X-Request-Id"))
+	}
+	if ev.TenantID != 2 || ev.TokenID != 1 || ev.ChannelID != 9 || ev.TotalTokens != 10 || ev.UsageIncomplete {
+		t.Fatalf("%+v", ev)
+	}
+	if strings.Contains(string(ev.ExtraUsage), "cost_amount") {
+		t.Fatalf("cost leaked: %s", ev.ExtraUsage)
+	}
+}
+
+func TestUsageNotRecordedOnUpstreamFailure(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "boom", http.StatusBadGateway)
+	}))
+	defer up.Close()
+	h := holder.New()
+	h.Swap(snapshot.Snapshot{
+		Version: "u2",
+		Routes: map[string][]snapshot.RouteTarget{
+			"demo-model": {{ChannelID: 1, UpstreamModel: "demo-model", BaseURL: up.URL + "/v1", Credential: "x"}},
+		},
+	})
+	emitter := usage.NewMemoryEmitter()
+	col := usage.NewCollector(emitter)
+	fwd := forward.New(5 * time.Second)
+	fwd.OnComplete = col.OnComplete
+	r := usageEngine(h, fwd)
+	w := authedPost(r, "/v1/chat/completions", `{"model":"demo-model","messages":[]}`, testKey)
+	if w.Code != http.StatusBadGateway {
+		t.Fatalf("status=%d", w.Code)
+	}
+	if emitter.Len() != 0 {
+		t.Fatalf("failure must not record usage, got %d", emitter.Len())
+	}
+}
+
+func TestUsageIncompleteWhenMissingField(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"ok","choices":[]}`))
+	}))
+	defer up.Close()
+	h := holder.New()
+	h.Swap(snapshot.Snapshot{
+		Version: "u3",
+		Routes: map[string][]snapshot.RouteTarget{
+			"demo-model": {{ChannelID: 1, UpstreamModel: "demo-model", BaseURL: up.URL + "/v1", Credential: "x"}},
+		},
+	})
+	emitter := usage.NewMemoryEmitter()
+	fwd := forward.New(5 * time.Second)
+	fwd.OnComplete = usage.NewCollector(emitter).OnComplete
+	r := usageEngine(h, fwd)
+	w := authedPost(r, "/v1/chat/completions", `{"model":"demo-model","messages":[]}`, testKey)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status=%d", w.Code)
+	}
+	ev, ok := emitter.Last()
+	if !ok || !ev.UsageIncomplete || ev.TotalTokens != 0 {
+		t.Fatalf("%+v ok=%v", ev, ok)
+	}
+}
+
+func TestUsageEmitFailureKeepsClientSuccess(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"ok","usage":{"total_tokens":1}}`))
+	}))
+	defer up.Close()
+	h := holder.New()
+	h.Swap(snapshot.Snapshot{
+		Version: "u4",
+		Routes: map[string][]snapshot.RouteTarget{
+			"demo-model": {{ChannelID: 1, UpstreamModel: "demo-model", BaseURL: up.URL + "/v1", Credential: "x"}},
+		},
+	})
+	emitter := usage.NewMemoryEmitter()
+	emitter.Err = io.EOF
+	fwd := forward.New(5 * time.Second)
+	fwd.OnComplete = usage.NewCollector(emitter).OnComplete
+	r := usageEngine(h, fwd)
+	w := authedPost(r, "/v1/chat/completions", `{"model":"demo-model","messages":[]}`, testKey)
+	if w.Code != http.StatusOK {
+		t.Fatalf("client success must not change, status=%d body=%s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), `"id":"ok"`) {
+		t.Fatalf("body=%s", w.Body.String())
+	}
+}
+
+func TestUsageSSEExtractsFinalFrame(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fl := w.(http.Flusher)
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n\n")
+		fl.Flush()
+		_, _ = io.WriteString(w, "data: {\"usage\":{\"prompt_tokens\":2,\"completion_tokens\":1,\"total_tokens\":3}}\n\n")
+		fl.Flush()
+		_, _ = io.WriteString(w, "data: [DONE]\n\n")
+	}))
+	defer up.Close()
+	h := holder.New()
+	h.Swap(snapshot.Snapshot{
+		Version: "u5",
+		Routes: map[string][]snapshot.RouteTarget{
+			"sse": {{ChannelID: 4, UpstreamModel: "sse", BaseURL: up.URL + "/v1", Credential: "x"}},
+		},
+	})
+	emitter := usage.NewMemoryEmitter()
+	fwd := forward.New(5 * time.Second)
+	fwd.OnComplete = usage.NewCollector(emitter).OnComplete
+	r := usageEngine(h, fwd)
+	w := authedPost(r, "/v1/chat/completions", `{"model":"sse","stream":true}`, testKey)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status=%d", w.Code)
+	}
+	ev, ok := emitter.Last()
+	if !ok || ev.TotalTokens != 3 || ev.ChannelID != 4 || ev.UsageIncomplete {
+		t.Fatalf("%+v ok=%v", ev, ok)
+	}
+}
+
+func TestUsageNotRecordedOnRetryFlag(t *testing.T) {
+	col := usage.NewCollector(usage.NewMemoryEmitter())
+	mem := col.Emitter.(*usage.MemoryEmitter)
+	col.OnComplete(usage.CompleteInfo{
+		RequestID:  "retry-1",
+		StatusCode: 200,
+		IsRetry:    true,
+		Body:       []byte(`{"usage":{"total_tokens":9}}`),
+	})
+	if mem.Len() != 0 {
+		t.Fatal("retry must not record usage")
 	}
 }

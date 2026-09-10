@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"time"
 
 	"token_system/internal/admission"
 	"token_system/internal/gateway/auth"
@@ -29,6 +30,7 @@ func RequestID() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		id := uuid.NewString()
 		c.Set(gwctx.RequestIDKey, id)
+		c.Set(gwctx.StartAtKey, time.Now())
 		c.Header("X-Request-Id", id)
 		c.Next()
 	}
@@ -59,6 +61,8 @@ func RateLimit(h *holder.Holder, stack *admission.Stack) gin.HandlerFunc {
 			httperr.RateLimited(c, rid, d.RetryAfter)
 			return
 		}
+		c.Set(gwctx.EstimatedTokensKey, dims.Tokens)
+		c.Set(gwctx.RateWindowKey, admission.WindowMinute(time.Now()))
 		if len(d.AcquiredConcurrency) > 0 {
 			keys := d.AcquiredConcurrency
 			defer stack.ReleaseConcurrency(context.Background(), keys)
