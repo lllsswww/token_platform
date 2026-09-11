@@ -13,6 +13,9 @@ func (s *Store) migrateColumns() error {
 		{"channel", "breaker_policy", "ALTER TABLE channel ADD COLUMN breaker_policy JSON NULL"},
 		{"model_route", "weight", "ALTER TABLE model_route ADD COLUMN weight INT NOT NULL DEFAULT 1"},
 		{"model_route", "priority", "ALTER TABLE model_route ADD COLUMN priority INT NULL"},
+		{"usage_event", "status", "ALTER TABLE usage_event ADD COLUMN status VARCHAR(16) NOT NULL DEFAULT 'collected'"},
+		{"usage_event", "sku_code", "ALTER TABLE usage_event ADD COLUMN sku_code VARCHAR(64) NULL"},
+		{"usage_event", "resource_id", "ALTER TABLE usage_event ADD COLUMN resource_id VARCHAR(64) NULL"},
 	}
 	for _, a := range adds {
 		ok, err := s.hasColumn(a.table, a.column)

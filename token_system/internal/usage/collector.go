@@ -63,6 +63,7 @@ func (c *Collector) OnComplete(info CompleteInfo) {
 	got := parseUsage(info.Body, stream)
 
 	ev := Event{
+		SchemaVersion:   SchemaVersion,
 		RequestID:       info.RequestID,
 		TenantID:        info.TenantID,
 		TokenID:         info.TokenID,

@@ -67,6 +67,14 @@ export const api = {
   getCounters: (qs) => request(`/api/v1/counters${qs ? '?' + qs : ''}`),
   listUsage: (qs) => request(`/api/v1/usage${qs ? '?' + qs : ''}`),
   getUsage: (id) => request(`/api/v1/usage/${encodeURIComponent(id)}`),
+  meteringPipeline: () => request('/api/v1/metering/pipeline'),
+  listMeteringRecords: (qs) => request(`/api/v1/metering/records${qs ? '?' + qs : ''}`),
+  listMeteringRecordEvents: (id, qs) => request(`/api/v1/metering/records/${id}/events${qs ? '?' + qs : ''}`),
+  listDeadLetters: (qs) => request(`/api/v1/metering/dead-letters${qs ? '?' + qs : ''}`),
+  replayDeadLetter: (requestId) => request('/api/v1/metering/replay', {
+    method: 'POST',
+    body: JSON.stringify({ request_id: requestId }),
+  }),
 }
 
 export const gatewayURL = import.meta.env.VITE_GATEWAY_URL || 'http://127.0.0.1:8080'

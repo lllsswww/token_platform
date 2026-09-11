@@ -32,6 +32,9 @@ func TestCollectorRecordsSuccess(t *testing.T) {
 	if ev.Model != "demo-model" || ev.PromptTokens != 5 || ev.TotalTokens != 14 || ev.UsageIncomplete {
 		t.Fatalf("%+v", ev)
 	}
+	if ev.SchemaVersion != SchemaVersion {
+		t.Fatalf("schema_version=%d", ev.SchemaVersion)
+	}
 	if ev.CreatedAt.Location() != time.UTC {
 		t.Fatalf("want UTC, got %s", ev.CreatedAt.Location())
 	}

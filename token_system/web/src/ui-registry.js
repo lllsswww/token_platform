@@ -51,8 +51,22 @@ export const registry = [
   {
     path: '/usage',
     name: '用量',
-    blurb: '成功请求的 tokens、耗时与 request_id。不是账单，也没有金额。',
+    blurb: '请求级明细。由计量服务写入，不是网关直写库。没有金额。',
     caps: ['usage.read'],
+    menu: true,
+  },
+  {
+    path: '/metering',
+    name: '计量流水',
+    blurb: '按小时聚合的用量，可下钻到 request_id。给报表用，不是扣款指令。',
+    caps: ['metering.read'],
+    menu: true,
+  },
+  {
+    path: '/pipeline',
+    name: '管道',
+    blurb: 'Kafka 积压、最近一次消费、死信。三个数字看健康，不要当成 Kafka 控制台。',
+    caps: ['metering.read'],
     menu: true,
   },
   {

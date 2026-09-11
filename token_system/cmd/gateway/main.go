@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"strings"
 	"syscall"
 	"time"
 
@@ -18,7 +17,6 @@ import (
 	"token_system/internal/gateway/holder"
 	"token_system/internal/routing"
 	"token_system/internal/secret"
-	"token_system/internal/store"
 	"token_system/internal/tokenstore"
 	"token_system/internal/usage"
 
@@ -60,7 +58,7 @@ func main() {
 		log.Printf("admission: redis unavailable, fail_policy=%s", cfg.RedisFailPolicy)
 	}
 
-	emitter, stopUsage := buildUsageEmitter(cfg.MySQLDSN, rdb)
+	emitter, stopUsage := buildUsageEmitter(cfg)
 	defer stopUsage()
 	col := usage.NewCollector(emitter)
 	col.Stack = stack
@@ -113,22 +111,25 @@ func main() {
 	}
 }
 
-func buildUsageEmitter(dsn string, rdb *redis.Client) (usage.Emitter, func()) {
+func buildUsageEmitter(cfg appconf.Conf) (usage.Emitter, func()) {
 	noop := func() {}
-	if strings.TrimSpace(dsn) == "" {
-		log.Printf("usage emitter: disabled (empty MYSQL_DSN)")
+	brokers := usage.ParseBrokers(cfg.KafkaBrokers)
+	if len(brokers) == 0 {
+		log.Printf("usage emitter: disabled (KAFKA_BROKERS empty/off); forwarding still works")
 		return usage.DropEmitter{}, noop
 	}
-	st, err := store.Open(dsn)
+	if err := usage.EnsureTopics(context.Background(), brokers, cfg.KafkaTopic); err != nil {
+		log.Printf("usage kafka topics: %v (writer will retry)", err)
+	}
+	ke, err := usage.NewKafkaEmitter(brokers, cfg.KafkaTopic)
 	if err != nil {
-		log.Printf("usage mysql: %v; events dropped", err)
+		log.Printf("usage kafka: %v; events dropped", err)
 		return usage.DropEmitter{}, noop
 	}
-	mysqlE := usage.NewMySQLEmitter(st.DB, rdb)
-	async := usage.NewAsync(mysqlE, 4096, 2, 3)
-	log.Printf("usage emitter: mysql (async queue)")
+	async := usage.NewAsync(ke, 4096, 2, 3)
+	log.Printf("usage emitter: kafka %v topic=%s (mysql emitter off)", brokers, cfg.KafkaTopic)
 	return async, func() {
 		async.Close(2 * time.Second)
-		_ = st.Close()
+		_ = ke.Close()
 	}
 }

@@ -131,7 +131,8 @@ CREATE TABLE IF NOT EXISTS quota_policy (
   UNIQUE KEY uk_quota_scope_period (scope, scope_id, period)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
--- Phase 06: request-level usage facts. No cost_amount. Extra metrics go in extra_usage JSON.
+-- Phase 06/07: request-level usage facts. No cost_amount. Extra metrics go in extra_usage JSON.
+-- status is filled by the metering consumer (collected). Unique key stays on request_id.
 CREATE TABLE IF NOT EXISTS usage_event (
   request_id VARCHAR(64) NOT NULL,
   tenant_id BIGINT NOT NULL,
@@ -147,9 +148,42 @@ CREATE TABLE IF NOT EXISTS usage_event (
   is_retry TINYINT(1) NOT NULL DEFAULT 0,
   source_ip VARCHAR(64) NULL,
   usage_incomplete TINYINT(1) NOT NULL DEFAULT 0,
+  status VARCHAR(16) NOT NULL DEFAULT 'collected',
+  sku_code VARCHAR(64) NULL,
+  resource_id VARCHAR(64) NULL,
   created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   PRIMARY KEY (request_id),
   INDEX idx_usage_event_created (created_at),
   INDEX idx_usage_event_tenant_created (tenant_id, created_at),
   INDEX idx_usage_event_model_created (model, created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- Phase 07: hourly aggregation for reports. No request_id, no cost_amount.
+CREATE TABLE IF NOT EXISTS usage_record (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  tenant_id BIGINT NOT NULL,
+  model VARCHAR(128) NOT NULL,
+  channel_id BIGINT NOT NULL DEFAULT 0,
+  period_start DATETIME(3) NOT NULL,
+  period_end DATETIME(3) NOT NULL,
+  request_count BIGINT NOT NULL DEFAULT 0,
+  total_tokens BIGINT NOT NULL DEFAULT 0,
+  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  UNIQUE KEY uk_usage_record_bucket (tenant_id, model, channel_id, period_start),
+  INDEX idx_usage_record_period (period_start)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- Phase 07: consumer dead letters. Payload is the original usage-event JSON.
+CREATE TABLE IF NOT EXISTS usage_event_dlt (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  request_id VARCHAR(64) NOT NULL,
+  tenant_id BIGINT NOT NULL DEFAULT 0,
+  payload JSON NOT NULL,
+  error_message VARCHAR(1024) NOT NULL,
+  retry_count INT NOT NULL DEFAULT 0,
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  replayed_at DATETIME(3) NULL,
+  INDEX idx_dlt_request (request_id),
+  INDEX idx_dlt_created (created_at),
+  INDEX idx_dlt_open (replayed_at, created_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

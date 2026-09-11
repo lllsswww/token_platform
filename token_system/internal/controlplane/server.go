@@ -16,6 +16,7 @@ import (
 	"token_system/internal/snapshot"
 	"token_system/internal/store"
 	"token_system/internal/tokenstore"
+	"token_system/internal/usage"
 
 	"github.com/gin-gonic/gin"
 	"github.com/redis/go-redis/v9"
@@ -32,6 +33,10 @@ type Server struct {
 	LimitCombine  string
 	Routing       routing.Book
 	RouteSelector string
+	KafkaBrokers  []string
+	KafkaTopic    string
+	KafkaGroup    string
+	Producer      usage.Emitter
 }
 
 func (s *Server) Engine() *gin.Engine {
@@ -103,6 +108,12 @@ func (s *Server) Engine() *gin.Engine {
 
 		priv.GET("/usage", s.requireCap("usage.read"), s.listUsage)
 		priv.GET("/usage/:request_id", s.requireCap("usage.read"), s.getUsage)
+
+		priv.GET("/metering/pipeline", s.requireCap("metering.read"), s.getMeteringPipeline)
+		priv.GET("/metering/records", s.requireCap("metering.read"), s.listMeteringRecords)
+		priv.GET("/metering/records/:id/events", s.requireCap("metering.read"), s.listMeteringRecordEvents)
+		priv.GET("/metering/dead-letters", s.requireCap("metering.read"), s.listDeadLetters)
+		priv.POST("/metering/replay", s.requireCap("metering.replay"), s.replayDeadLetter)
 	}
 
 	if s.WebDist != "" {

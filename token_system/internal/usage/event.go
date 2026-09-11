@@ -2,12 +2,16 @@ package usage
 
 import (
 	"encoding/json"
+	"strings"
 	"time"
 )
 
+const SchemaVersion = 1
+
 // Event is the single request-level usage contract (phase 06).
-// Extra metrics belong in ExtraUsage JSON. Do not add cost_amount.
+// Kafka messages reuse these field names. Do not add cost_amount.
 type Event struct {
+	SchemaVersion    int             `json:"schema_version"`
 	RequestID        string          `json:"request_id"`
 	TenantID         int64           `json:"tenant_id"`
 	TokenID          int64           `json:"token_id"`
@@ -22,6 +26,8 @@ type Event struct {
 	IsRetry          bool            `json:"is_retry"`
 	SourceIP         string          `json:"source_ip,omitempty"`
 	UsageIncomplete  bool            `json:"usage_incomplete"`
+	SKUCode          string          `json:"sku_code,omitempty"`
+	ResourceID       string          `json:"resource_id,omitempty"`
 	CreatedAt        time.Time       `json:"created_at"`
 }
 
@@ -50,4 +56,23 @@ func MarshalExtra(extra ExtraUsage) json.RawMessage {
 
 func ReservedExtra(reasoning *int64) json.RawMessage {
 	return MarshalExtra(ExtraUsage{ReasoningTokens: reasoning})
+}
+
+func (e *Event) Normalize() {
+	if e == nil {
+		return
+	}
+	if e.SchemaVersion == 0 {
+		e.SchemaVersion = SchemaVersion
+	}
+	e.RequestID = strings.TrimSpace(e.RequestID)
+	e.Model = strings.TrimSpace(e.Model)
+	e.SKUCode = strings.TrimSpace(e.SKUCode)
+	e.ResourceID = strings.TrimSpace(e.ResourceID)
+	e.SourceIP = strings.TrimSpace(e.SourceIP)
+	if e.CreatedAt.IsZero() {
+		e.CreatedAt = time.Now().UTC()
+	} else {
+		e.CreatedAt = e.CreatedAt.UTC()
+	}
 }

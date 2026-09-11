@@ -484,6 +484,12 @@ tr.detail-row td { background: #f8fafc; }
   font-weight: 650;
 }
 .usage-link:hover { text-decoration: underline; }
+td .usage-link { margin-left: 0; }
+
+.pipeline-stats .tone-warn {
+  border-color: #fde68a;
+  background: #fffbeb;
+}
 
 @media (max-width: 800px) {
   .grid2, .check-grid, .bind-row, .stat-grid, .filter-board, .usage-strip, .usage-detail { grid-template-columns: 1fr; }

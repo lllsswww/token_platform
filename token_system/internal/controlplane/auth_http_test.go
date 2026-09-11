@@ -140,6 +140,14 @@ func TestMeAndForbiddenWrite(t *testing.T) {
 	if usage.Code != http.StatusForbidden || !strings.Contains(usage.Body.String(), "usage.read") {
 		t.Fatalf("usage status=%d body=%s", usage.Code, usage.Body.String())
 	}
+	pipe := doJSON(r, http.MethodGet, "/api/v1/metering/pipeline", "", cks)
+	if pipe.Code != http.StatusForbidden || !strings.Contains(pipe.Body.String(), "metering.read") {
+		t.Fatalf("pipeline status=%d body=%s", pipe.Code, pipe.Body.String())
+	}
+	replay := doJSON(r, http.MethodPost, "/api/v1/metering/replay", `{"request_id":"x"}`, cks)
+	if replay.Code != http.StatusForbidden || !strings.Contains(replay.Body.String(), "metering.replay") {
+		t.Fatalf("replay status=%d body=%s", replay.Code, replay.Body.String())
+	}
 }
 
 func TestLoginSuccessSetsHttpOnlyCookie(t *testing.T) {

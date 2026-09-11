@@ -30,6 +30,9 @@ type usageDTO struct {
 	IsRetry          bool            `json:"is_retry"`
 	SourceIP         string          `json:"source_ip,omitempty"`
 	UsageIncomplete  bool            `json:"usage_incomplete"`
+	Status           string          `json:"status,omitempty"`
+	SKUCode          string          `json:"sku_code,omitempty"`
+	ResourceID       string          `json:"resource_id,omitempty"`
 	CreatedAt        string          `json:"created_at"`
 }
 
@@ -52,6 +55,9 @@ func toUsageDTO(row store.UsageRow) usageDTO {
 		IsRetry:          row.IsRetry,
 		SourceIP:         row.SourceIP,
 		UsageIncomplete:  row.UsageIncomplete,
+		Status:           row.Status,
+		SKUCode:          row.SKUCode,
+		ResourceID:       row.ResourceID,
 		CreatedAt:        row.CreatedAt.UTC().Format(time.RFC3339Nano),
 	}
 }

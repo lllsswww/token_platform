@@ -42,14 +42,15 @@ func (e *MySQLEmitter) Emit(ctx context.Context, ev Event) error {
 		INSERT INTO usage_event (
 			request_id, tenant_id, token_id, model, channel_id,
 			prompt_tokens, completion_tokens, total_tokens, extra_usage,
-			status_code, latency_ms, is_retry, source_ip, usage_incomplete, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			status_code, latency_ms, is_retry, source_ip, usage_incomplete,
+			status, sku_code, resource_id, created_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		ev.RequestID, ev.TenantID, ev.TokenID, ev.Model, nullID(ev.ChannelID),
 		ev.PromptTokens, ev.CompletionTokens, ev.TotalTokens, []byte(extra),
 		ev.StatusCode, ev.LatencyMs, boolToInt(ev.IsRetry), nullStr(ev.SourceIP),
-		boolToInt(ev.UsageIncomplete), created,
+		boolToInt(ev.UsageIncomplete), "collected", nullStr(ev.SKUCode), nullStr(ev.ResourceID), created,
 	)
-	if isDuplicate(err) {
+	if IsDuplicate(err) {
 		e.markSeen(ctx, ev.RequestID)
 		return nil
 	}
@@ -67,7 +68,7 @@ func (e *MySQLEmitter) markSeen(ctx context.Context, requestID string) {
 	_ = e.RDB.Set(ctx, seenKeyPrefix+requestID, 1, seenTTL).Err()
 }
 
-func isDuplicate(err error) bool {
+func IsDuplicate(err error) bool {
 	var me *mysql.MySQLError
 	return errors.As(err, &me) && me.Number == 1062
 }

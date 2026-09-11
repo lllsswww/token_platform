@@ -53,8 +53,8 @@
     <div class="usage-head">
       <h2 class="section-label" style="margin:0;">本次用量</h2>
       <span v-if="usage.incomplete" class="badge warn">usage 缺失，记 0</span>
-      <span v-else-if="usage.recorded === true" class="badge on">已写入列表</span>
-      <span v-else-if="usage.recorded === false" class="badge warn">列表尚未看到</span>
+      <span v-else-if="usage.recorded === true" class="badge on">计量已落库</span>
+      <span v-else-if="usage.recorded === false" class="badge warn">已投递，用量稍后出现</span>
     </div>
     <div class="usage-strip">
       <div>
@@ -77,6 +77,7 @@
     <p class="muted tiny" style="margin:10px 0 0;">
       request_id <span class="mono">{{ meta.requestId || '—' }}</span>
       <a v-if="canReadUsage && meta.requestId" class="usage-link" href="#" @click.prevent="goUsage">在用量中查看</a>
+      <span class="muted">网关只投递 Kafka，落库由计量服务完成。</span>
     </p>
   </section>
 
@@ -270,12 +271,12 @@ function extractUsage(payload, isStream) {
 }
 
 async function waitRecorded(requestId) {
-  for (let i = 0; i < 8; i++) {
+  for (let i = 0; i < 20; i++) {
     try {
       const row = await api.getUsage(requestId)
       if (row?.request_id === requestId) return true
     } catch {
-      await new Promise((r) => setTimeout(r, 220))
+      await new Promise((r) => setTimeout(r, 400))
     }
   }
   return false

@@ -28,6 +28,8 @@ var capabilityCatalog = []capSeed{
 	{"channel.health.read", "查看渠道探活", "channel"},
 	{"route.weight.write", "调整映射权重", "route"},
 	{"usage.read", "查看用量", "usage"},
+	{"metering.read", "查看计量流水与管道", "metering"},
+	{"metering.replay", "重放计量死信", "metering"},
 }
 
 func allCapabilityCodes() []string {

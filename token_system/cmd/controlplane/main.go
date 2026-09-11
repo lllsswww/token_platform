@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"log"
 	"net/http"
 
@@ -11,6 +12,7 @@ import (
 	"token_system/internal/secret"
 	"token_system/internal/store"
 	"token_system/internal/tokenstore"
+	"token_system/internal/usage"
 
 	"github.com/redis/go-redis/v9"
 )
@@ -65,6 +67,21 @@ func main() {
 		routeBook = routing.NewRedisBook(rdb)
 	}
 
+	kafkaBrokers := usage.ParseBrokers(cfg.KafkaBrokers)
+	var producer usage.Emitter
+	if len(kafkaBrokers) > 0 {
+		if err := usage.EnsureTopics(context.Background(), kafkaBrokers, cfg.KafkaTopic, cfg.KafkaDLTTopic); err != nil {
+			log.Printf("kafka topics: %v", err)
+		}
+		ke, err := usage.NewKafkaEmitter(kafkaBrokers, cfg.KafkaTopic)
+		if err != nil {
+			log.Printf("kafka producer: %v", err)
+		} else {
+			producer = ke
+			defer ke.Close()
+		}
+	}
+
 	srv := &controlplane.Server{
 		Store:         st,
 		Sealer:        sealer,
@@ -76,8 +93,12 @@ func main() {
 		LimitCombine:  cfg.LimitCombine,
 		Routing:       routeBook,
 		RouteSelector: cfg.RouteSelector,
+		KafkaBrokers:  kafkaBrokers,
+		KafkaTopic:    cfg.KafkaTopic,
+		KafkaGroup:    cfg.KafkaGroup,
+		Producer:      producer,
 	}
-	log.Printf("control plane listening on %s combine=%s selector=%s", cfg.ControlPlaneAddr, cfg.LimitCombine, cfg.RouteSelector)
+	log.Printf("control plane listening on %s combine=%s selector=%s kafka=%v", cfg.ControlPlaneAddr, cfg.LimitCombine, cfg.RouteSelector, kafkaBrokers)
 	if err := http.ListenAndServe(cfg.ControlPlaneAddr, srv.Engine()); err != nil {
 		log.Fatal(err)
 	}

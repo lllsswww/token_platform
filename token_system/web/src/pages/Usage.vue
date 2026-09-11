@@ -1,6 +1,6 @@
 <template>
   <section class="card">
-    <p class="lead tight">每一次成功请求留下一条用量事实。这里只有 tokens 与耗时，没有费用。</p>
+    <p class="lead tight">每一次成功请求留下一条用量事实。明细由计量服务写入，这里只有 tokens 与耗时，没有费用。</p>
     <div v-if="error" class="alert err">{{ error }}</div>
 
     <form class="filter-board" @submit.prevent="applyFilters">

@@ -27,6 +27,9 @@ type UsageRow struct {
 	IsRetry          bool
 	SourceIP         string
 	UsageIncomplete  bool
+	Status           string
+	SKUCode          string
+	ResourceID       string
 	CreatedAt        time.Time
 }
 
@@ -87,7 +90,8 @@ const usageSelect = `
 	SELECT e.request_id, e.tenant_id, IFNULL(t.name, ''), e.token_id, IFNULL(tk.token_prefix, ''),
 	       e.model, IFNULL(e.channel_id, 0), IFNULL(c.name, ''),
 	       e.prompt_tokens, e.completion_tokens, e.total_tokens, e.extra_usage,
-	       e.status_code, e.latency_ms, e.is_retry, IFNULL(e.source_ip, ''), e.usage_incomplete, e.created_at
+	       e.status_code, e.latency_ms, e.is_retry, IFNULL(e.source_ip, ''), e.usage_incomplete,
+	       IFNULL(e.status, 'collected'), IFNULL(e.sku_code, ''), IFNULL(e.resource_id, ''), e.created_at
 	FROM usage_event e
 	LEFT JOIN tenant t ON t.id = e.tenant_id
 	LEFT JOIN token tk ON tk.id = e.token_id
@@ -138,7 +142,8 @@ func scanUsage(sc scanner) (UsageRow, error) {
 		&row.RequestID, &row.TenantID, &row.TenantName, &row.TokenID, &row.TokenPrefix,
 		&row.Model, &row.ChannelID, &row.ChannelName,
 		&row.PromptTokens, &row.CompletionTokens, &row.TotalTokens, &extra,
-		&row.StatusCode, &row.LatencyMs, &retry, &row.SourceIP, &incomplete, &row.CreatedAt,
+		&row.StatusCode, &row.LatencyMs, &retry, &row.SourceIP, &incomplete,
+		&row.Status, &row.SKUCode, &row.ResourceID, &row.CreatedAt,
 	)
 	if err != nil {
 		return UsageRow{}, err

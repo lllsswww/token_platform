@@ -36,6 +36,11 @@ type Conf struct {
 	BreakerOpen            time.Duration
 	BreakerHalfOpenMax     int
 	BreakerWindow          time.Duration
+	KafkaBrokers           string
+	KafkaTopic             string
+	KafkaDLTTopic          string
+	KafkaGroup             string
+	MeteringAddr           string
 }
 
 func Load() Conf {
@@ -69,6 +74,11 @@ func Load() Conf {
 		BreakerOpen:            duration("BREAKER_OPEN", 30*time.Second),
 		BreakerHalfOpenMax:     intEnv("BREAKER_HALF_OPEN_MAX", 1),
 		BreakerWindow:          duration("BREAKER_WINDOW", 30*time.Second),
+		KafkaBrokers:           env("KAFKA_BROKERS", "127.0.0.1:9092"),
+		KafkaTopic:             env("KAFKA_TOPIC", "usage-event"),
+		KafkaDLTTopic:          env("KAFKA_DLT_TOPIC", "usage-event-dlt"),
+		KafkaGroup:             env("KAFKA_GROUP", "metering"),
+		MeteringAddr:           env("METERING_HTTP_ADDR", "127.0.0.1:8082"),
 	}
 }
 
