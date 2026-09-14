@@ -20,6 +20,16 @@
             <option value="disabled">停用</option>
           </select>
         </div>
+        <div>
+          <label>账期</label>
+          <select v-model="form.billing_cycle">
+            <option value="monthly">按月</option>
+          </select>
+        </div>
+        <div>
+          <label>结算币种</label>
+          <input v-model="form.settlement_currency" maxlength="8" placeholder="CNY" />
+        </div>
       </div>
       <div class="actions" style="margin-top: 14px;">
         <button class="btn secondary" type="button" @click="editing = false">取消</button>
@@ -32,16 +42,18 @@
         <tr>
           <th>名称</th>
           <th>状态</th>
+          <th>账期 / 币种</th>
           <th v-if="canWrite">操作</th>
         </tr>
       </thead>
       <tbody>
         <tr v-if="items.length === 0">
-          <td :colspan="canWrite ? 3 : 2" class="muted">还没有租户</td>
+          <td :colspan="canWrite ? 4 : 3" class="muted">还没有租户</td>
         </tr>
         <tr v-for="item in items" :key="item.id">
           <td>{{ item.name }}</td>
           <td><span class="badge" :class="item.status === 'active' ? 'on' : 'off'">{{ item.status === 'active' ? '启用' : '停用' }}</span></td>
+          <td class="muted">{{ item.billing_cycle || 'monthly' }} · {{ item.settlement_currency || 'CNY' }}</td>
           <td v-if="canWrite">
             <button class="btn link" type="button" @click="startEdit(item)">编辑</button>
             <button class="btn link" type="button" @click="toggle(item)">{{ item.status === 'active' ? '停用' : '启用' }}</button>
@@ -64,7 +76,7 @@ const editing = ref(false)
 const saving = ref(false)
 const canWrite = computed(() => hasCap('tenant.write'))
 const canCreate = computed(() => canWrite.value && session.data_scope?.type !== 'tenant')
-const form = reactive({ id: null, name: '', status: 'active' })
+const form = reactive({ id: null, name: '', status: 'active', billing_cycle: 'monthly', settlement_currency: 'CNY' })
 
 async function load() {
   error.value = ''
@@ -74,13 +86,19 @@ async function load() {
 
 function startCreate() {
   notice.value = ''
-  Object.assign(form, { id: null, name: '', status: 'active' })
+  Object.assign(form, { id: null, name: '', status: 'active', billing_cycle: 'monthly', settlement_currency: 'CNY' })
   editing.value = true
 }
 
 function startEdit(item) {
   notice.value = ''
-  Object.assign(form, { id: item.id, name: item.name, status: item.status })
+  Object.assign(form, {
+    id: item.id,
+    name: item.name,
+    status: item.status,
+    billing_cycle: item.billing_cycle || 'monthly',
+    settlement_currency: item.settlement_currency || 'CNY',
+  })
   editing.value = true
 }
 
@@ -89,7 +107,12 @@ async function save() {
   error.value = ''
   notice.value = ''
   try {
-    const body = { name: form.name, status: form.status }
+    const body = {
+      name: form.name,
+      status: form.status,
+      billing_cycle: form.billing_cycle,
+      settlement_currency: form.settlement_currency,
+    }
     if (form.id) await api.updateTenant(form.id, body)
     else await api.createTenant(body)
     editing.value = false
@@ -109,7 +132,12 @@ async function toggle(item) {
   error.value = ''
   notice.value = ''
   try {
-    await api.updateTenant(item.id, { name: item.name, status: next })
+    await api.updateTenant(item.id, {
+      name: item.name,
+      status: next,
+      billing_cycle: item.billing_cycle,
+      settlement_currency: item.settlement_currency,
+    })
     notice.value = next === 'disabled' ? '已停用' : '已启用'
     await load()
   } catch (e) {

@@ -1,0 +1,301 @@
+<template>
+  <section class="card">
+    <p class="lead tight">对外模型名与映射页的 <span class="mono">public_model</span> 是同一个字段。Freeze / Charge 用请求里的 model 来对已发布价格。单价是每 1000 tokens。发布后不能改价，只能追加新版本。</p>
+    <div v-if="error" class="alert err">{{ error }}</div>
+    <div v-if="notice" class="alert ok">{{ notice }}</div>
+
+    <div class="toolbar">
+      <button v-if="canPublish" class="btn" type="button" @click="startCreate">新建草稿</button>
+      <label class="inline-filter">
+        映射模型
+        <select v-model="modelPick" @change="onPickModel">
+          <option value="">全部</option>
+          <option v-for="m in mappedModels" :key="m" :value="m">{{ m }}</option>
+        </select>
+      </label>
+      <label class="inline-filter grow">
+        关键词
+        <input v-model="modelKeyword" list="price-filter-models" placeholder="输入过滤模型名" autocomplete="off" />
+        <datalist id="price-filter-models">
+          <option v-for="m in mappedModels" :key="'f-' + m" :value="m" />
+        </datalist>
+      </label>
+    </div>
+    <p v-if="!mappedModels.length" class="muted tiny">还没有映射模型。先到映射页登记对外名，这里的下拉才会有选项；也可以先手填一个名字。</p>
+
+    <form v-if="editing" class="inset-form" @submit.prevent="save">
+      <div class="grid2">
+        <div>
+          <label>对外模型</label>
+          <input
+            v-model="form.public_model"
+            list="price-form-models"
+            required
+            :disabled="!!form.id"
+            placeholder="从映射里点选，或输入关键词"
+            autocomplete="off"
+          />
+          <datalist id="price-form-models">
+            <option v-for="m in formModelHints" :key="'form-' + m" :value="m" />
+          </datalist>
+          <p class="muted tiny" v-if="form.public_model && !isMapped(form.public_model)">
+            这个名字还不在映射里。能存草稿，但客户端请求必须用同一个 model，否则对不上价。
+          </p>
+          <p class="muted tiny" v-else-if="isMapped(form.public_model)">已与映射中的对外模型对齐。</p>
+        </div>
+        <div>
+          <label>币种</label>
+          <select v-model="form.currency">
+            <option v-for="c in currencies" :key="c.code" :value="c.code">{{ c.code }} · {{ c.name }}</option>
+          </select>
+          <p class="muted tiny">账户本阶段默认 CNY，也没有汇率表。选其他币种不会换算，金额会按原数字入账，请与账户币种一致。</p>
+        </div>
+        <div>
+          <label>输入价 / 1K tokens</label>
+          <input v-model="form.input_price" required inputmode="decimal" placeholder="0.0020" />
+        </div>
+        <div>
+          <label>输出价 / 1K tokens</label>
+          <input v-model="form.output_price" required inputmode="decimal" placeholder="0.0080" />
+        </div>
+      </div>
+      <div class="actions" style="margin-top: 14px;">
+        <button class="btn secondary" type="button" @click="editing = false">取消</button>
+        <button class="btn" type="submit" :disabled="saving">保存草稿</button>
+      </div>
+    </form>
+
+    <h2 class="section-label">当前生效</h2>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>模型</th>
+            <th class="num">输入价</th>
+            <th class="num">输出价</th>
+            <th>币种</th>
+            <th>版本</th>
+            <th>状态</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-if="filteredCurrent.length === 0">
+            <td colspan="6" class="muted">没有匹配的生效价。网关 Freeze 找不到已发布价时会拒绝请求。</td>
+          </tr>
+          <tr v-for="item in filteredCurrent" :key="'cur-' + item.id">
+            <td class="mono">{{ item.public_model }}</td>
+            <td class="num money">{{ formatMoney(item.input_price) }}</td>
+            <td class="num money">{{ formatMoney(item.output_price) }}</td>
+            <td class="muted">{{ item.currency }}</td>
+            <td class="mono">v{{ item.version }}</td>
+            <td><span class="badge tone-available">生效</span></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2 class="section-label" style="margin-top:0;">全部版本</h2>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>模型</th>
+            <th class="num">输入价</th>
+            <th class="num">输出价</th>
+            <th>币种</th>
+            <th>版本</th>
+            <th>状态</th>
+            <th v-if="canPublish">操作</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-if="filteredItems.length === 0">
+            <td :colspan="canPublish ? 7 : 6" class="muted">没有匹配的价格版本。</td>
+          </tr>
+          <tr v-for="item in filteredItems" :key="item.id">
+            <td class="mono">{{ item.public_model }}</td>
+            <td class="num money">{{ formatMoney(item.input_price) }}</td>
+            <td class="num money">{{ formatMoney(item.output_price) }}</td>
+            <td class="muted">{{ item.currency }}</td>
+            <td class="mono">v{{ item.version }}</td>
+            <td>
+              <span class="badge" :class="item.status === 'published' ? 'tone-available' : 'off'">{{ item.status === 'published' ? '已发布' : '草稿' }}</span>
+              <div class="muted tiny" v-if="item.effective_from">{{ formatTime(item.effective_from) }} 起</div>
+            </td>
+            <td v-if="canPublish">
+              <button v-if="item.status === 'draft'" class="btn link" type="button" @click="startEdit(item)">编辑</button>
+              <Can cap="price.publish">
+                <button v-if="item.status === 'draft'" class="btn link" type="button" @click="publish(item)">发布</button>
+              </Can>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+</template>
+
+<script setup>
+import { computed, onMounted, reactive, ref } from 'vue'
+import { api } from '../api'
+import { hasCap } from '../auth'
+import Can from '../components/Can.vue'
+
+const currencies = [
+  { code: 'CNY', name: '人民币（本阶段账户默认）' },
+  { code: 'USD', name: '美元（不换算）' },
+  { code: 'EUR', name: '欧元（不换算）' },
+  { code: 'HKD', name: '港币（不换算）' },
+]
+
+const items = ref([])
+const current = ref([])
+const mappedModels = ref([])
+const error = ref('')
+const notice = ref('')
+const editing = ref(false)
+const saving = ref(false)
+const modelPick = ref('')
+const modelKeyword = ref('')
+const canPublish = computed(() => hasCap('price.publish'))
+const form = reactive({ id: null, public_model: '', currency: 'CNY', input_price: '', output_price: '' })
+
+const formModelHints = computed(() => {
+  const q = form.public_model.trim().toLowerCase()
+  if (!q) return mappedModels.value
+  return mappedModels.value.filter((m) => m.toLowerCase().includes(q))
+})
+
+function matchModel(name) {
+  const pick = modelPick.value.trim().toLowerCase()
+  const key = modelKeyword.value.trim().toLowerCase()
+  const n = String(name || '').toLowerCase()
+  if (pick && n !== pick) return false
+  if (key && !n.includes(key)) return false
+  return true
+}
+
+const filteredCurrent = computed(() => current.value.filter((it) => matchModel(it.public_model)))
+const filteredItems = computed(() => items.value.filter((it) => matchModel(it.public_model)))
+
+function isMapped(name) {
+  return mappedModels.value.includes(String(name || '').trim())
+}
+
+function formatMoney(v) {
+  const n = Number(v)
+  if (Number.isFinite(n)) return n.toFixed(4)
+  return String(v || '0.0000')
+}
+
+function formatTime(iso) {
+  if (!iso) return ''
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return iso
+  const pad = (n) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
+function onPickModel() {
+  if (modelPick.value) modelKeyword.value = ''
+}
+
+async function loadLookups() {
+  const names = new Set()
+  try {
+    const data = await api.listRoutes()
+    for (const row of data.items || []) {
+      const name = String(row.public_model || '').trim()
+      if (name) names.add(name)
+    }
+  } catch {
+    /* price.read 不一定有 route.read，下面用已有价格名兜底 */
+  }
+  mappedModels.value = [...names].sort((a, b) => a.localeCompare(b))
+}
+
+async function load() {
+  error.value = ''
+  const [all, cur] = await Promise.all([
+    api.listPrices(),
+    api.listPrices('current=1'),
+  ])
+  items.value = all.items || []
+  current.value = cur.items || []
+  const extra = new Set(mappedModels.value)
+  for (const row of [...items.value, ...current.value]) {
+    const name = String(row.public_model || '').trim()
+    if (name) extra.add(name)
+  }
+  mappedModels.value = [...extra].sort((a, b) => a.localeCompare(b))
+}
+
+function startCreate() {
+  notice.value = ''
+  Object.assign(form, {
+    id: null,
+    public_model: modelPick.value || '',
+    currency: 'CNY',
+    input_price: '',
+    output_price: '',
+  })
+  editing.value = true
+}
+
+function startEdit(item) {
+  notice.value = ''
+  Object.assign(form, {
+    id: item.id,
+    public_model: item.public_model,
+    currency: item.currency || 'CNY',
+    input_price: formatMoney(item.input_price),
+    output_price: formatMoney(item.output_price),
+  })
+  editing.value = true
+}
+
+async function save() {
+  saving.value = true
+  error.value = ''
+  try {
+    const body = {
+      public_model: form.public_model.trim(),
+      currency: form.currency.trim() || 'CNY',
+      input_price: form.input_price.trim(),
+      output_price: form.output_price.trim(),
+    }
+    if (form.id) await api.updatePrice(form.id, body)
+    else await api.createPrice(body)
+    editing.value = false
+    notice.value = '草稿已保存。发布后 Freeze / Charge 才会用到它。'
+    await load()
+  } catch (e) {
+    error.value = e.message
+  } finally {
+    saving.value = false
+  }
+}
+
+async function publish(item) {
+  error.value = ''
+  notice.value = ''
+  try {
+    await api.publishPrice(item.id, { effective_from: new Date().toISOString() })
+    notice.value = `${item.public_model} v${item.version} 已发布并立即生效。`
+    await load()
+  } catch (e) {
+    error.value = e.message
+  }
+}
+
+onMounted(async () => {
+  try {
+    await loadLookups()
+    await load()
+  } catch (e) {
+    error.value = e.message
+  }
+})
+</script>

@@ -7,6 +7,7 @@ import (
 
 	"token_system/internal/appconf"
 	"token_system/internal/auth"
+	"token_system/internal/billing"
 	"token_system/internal/controlplane"
 	"token_system/internal/routing"
 	"token_system/internal/secret"
@@ -97,6 +98,7 @@ func main() {
 		KafkaTopic:    cfg.KafkaTopic,
 		KafkaGroup:    cfg.KafkaGroup,
 		Producer:      producer,
+		Billing:       billing.NewClient(cfg.BillingRPCURL),
 	}
 	log.Printf("control plane listening on %s combine=%s selector=%s kafka=%v", cfg.ControlPlaneAddr, cfg.LimitCombine, cfg.RouteSelector, kafkaBrokers)
 	if err := http.ListenAndServe(cfg.ControlPlaneAddr, srv.Engine()); err != nil {

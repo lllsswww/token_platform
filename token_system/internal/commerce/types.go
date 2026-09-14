@@ -1,0 +1,405 @@
+package commerce
+
+import (
+	"time"
+
+	"github.com/shopspring/decimal"
+)
+
+const (
+	RechargeCreated   = "created"
+	RechargeConfirmed = "confirmed"
+	RechargeFailed    = "failed"
+
+	OrderCreated   = "created"
+	OrderPaid      = "paid"
+	OrderCompleted = "completed"
+	OrderClosed    = "closed"
+
+	PayCreated = "CREATED"
+	PayPaid    = "PAID"
+	PayFailed  = "FAILED"
+
+	PSPManual    = "manual"
+	SKUBalance   = "BALANCE"
+	OrderTypeNew = "new"
+
+	BillUnbilled = "unbilled"
+	BillBilled   = "billed"
+	BillPaid     = "paid"
+
+	ReconPending    = "pending"
+	ReconMatched    = "matched"
+	ReconMismatched = "mismatched"
+	InvoiceNone     = "none"
+	CycleMonthly    = "monthly"
+
+	IdemRecharge = "recharge"
+	IdemPayment  = "payment"
+	IdemOrder    = "order"
+	IdemBillJob  = "bill_job"
+
+	DefaultCurrency = "CNY"
+)
+
+type Recharge struct {
+	RechargeNo  string
+	TenantID    int64
+	TenantName  string
+	Amount      decimal.Decimal
+	Currency    string
+	Status      string
+	PaymentNo   string
+	ConfirmedAt time.Time
+	HasConfirm  bool
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
+}
+
+type RechargeDTO struct {
+	RechargeNo  string `json:"recharge_no"`
+	TenantID    int64  `json:"tenant_id"`
+	TenantName  string `json:"tenant_name,omitempty"`
+	Amount      string `json:"amount"`
+	Currency    string `json:"currency"`
+	Status      string `json:"status"`
+	PaymentNo   string `json:"payment_no,omitempty"`
+	ConfirmedAt string `json:"confirmed_at,omitempty"`
+	CreatedAt   string `json:"created_at"`
+	UpdatedAt   string `json:"updated_at"`
+}
+
+func (r Recharge) ToDTO() RechargeDTO {
+	dto := RechargeDTO{
+		RechargeNo: r.RechargeNo,
+		TenantID:   r.TenantID,
+		TenantName: r.TenantName,
+		Amount:     moneyString(r.Amount),
+		Currency:   r.Currency,
+		Status:     r.Status,
+		PaymentNo:  r.PaymentNo,
+		CreatedAt:  r.CreatedAt.Format(time.RFC3339Nano),
+		UpdatedAt:  r.UpdatedAt.Format(time.RFC3339Nano),
+	}
+	if r.HasConfirm {
+		dto.ConfirmedAt = r.ConfirmedAt.Format(time.RFC3339Nano)
+	}
+	return dto
+}
+
+type Order struct {
+	OrderNo     string
+	TenantID    int64
+	TenantName  string
+	OrderType   string
+	TotalAmount decimal.Decimal
+	Currency    string
+	Status      string
+	PaidAt      time.Time
+	HasPaid     bool
+	CompletedAt time.Time
+	HasComplete bool
+	ClosedAt    time.Time
+	HasClosed   bool
+	CloseReason string
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
+	Items       []OrderItem
+	Payments    []Payment
+}
+
+type OrderItem struct {
+	ID        int64
+	OrderNo   string
+	SKUCode   string
+	Quantity  decimal.Decimal
+	UnitPrice decimal.Decimal
+	Amount    decimal.Decimal
+}
+
+type OrderDTO struct {
+	OrderNo     string         `json:"order_no"`
+	TenantID    int64          `json:"tenant_id"`
+	TenantName  string         `json:"tenant_name,omitempty"`
+	OrderType   string         `json:"order_type"`
+	TotalAmount string         `json:"total_amount"`
+	Currency    string         `json:"currency"`
+	Status      string         `json:"status"`
+	PaidAt      string         `json:"paid_at,omitempty"`
+	CompletedAt string         `json:"completed_at,omitempty"`
+	ClosedAt    string         `json:"closed_at,omitempty"`
+	CloseReason string         `json:"close_reason,omitempty"`
+	CreatedAt   string         `json:"created_at"`
+	UpdatedAt   string         `json:"updated_at"`
+	Items       []OrderItemDTO `json:"items,omitempty"`
+	Payments    []PaymentDTO   `json:"payments,omitempty"`
+	Timeline    []TimelineStep `json:"timeline,omitempty"`
+}
+
+type OrderItemDTO struct {
+	SKUCode   string `json:"sku_code"`
+	Quantity  string `json:"quantity"`
+	UnitPrice string `json:"unit_price"`
+	Amount    string `json:"amount"`
+}
+
+type TimelineStep struct {
+	Key   string `json:"key"`
+	Label string `json:"label"`
+	At    string `json:"at,omitempty"`
+	Done  bool   `json:"done"`
+}
+
+func (o Order) ToDTO() OrderDTO {
+	dto := OrderDTO{
+		OrderNo:     o.OrderNo,
+		TenantID:    o.TenantID,
+		TenantName:  o.TenantName,
+		OrderType:   o.OrderType,
+		TotalAmount: moneyString(o.TotalAmount),
+		Currency:    o.Currency,
+		Status:      o.Status,
+		CloseReason: o.CloseReason,
+		CreatedAt:   o.CreatedAt.Format(time.RFC3339Nano),
+		UpdatedAt:   o.UpdatedAt.Format(time.RFC3339Nano),
+		Items:       make([]OrderItemDTO, 0, len(o.Items)),
+		Payments:    make([]PaymentDTO, 0, len(o.Payments)),
+	}
+	if o.HasPaid {
+		dto.PaidAt = o.PaidAt.Format(time.RFC3339Nano)
+	}
+	if o.HasComplete {
+		dto.CompletedAt = o.CompletedAt.Format(time.RFC3339Nano)
+	}
+	if o.HasClosed {
+		dto.ClosedAt = o.ClosedAt.Format(time.RFC3339Nano)
+	}
+	for _, it := range o.Items {
+		dto.Items = append(dto.Items, OrderItemDTO{
+			SKUCode:   it.SKUCode,
+			Quantity:  it.Quantity.String(),
+			UnitPrice: moneyString(it.UnitPrice),
+			Amount:    moneyString(it.Amount),
+		})
+	}
+	for _, p := range o.Payments {
+		dto.Payments = append(dto.Payments, p.ToDTO())
+	}
+	dto.Timeline = orderTimeline(o)
+	return dto
+}
+
+func orderTimeline(o Order) []TimelineStep {
+	createdAt := o.CreatedAt.Format(time.RFC3339Nano)
+	paidAt := ""
+	if o.HasPaid {
+		paidAt = o.PaidAt.Format(time.RFC3339Nano)
+	}
+	doneAt := ""
+	if o.HasComplete {
+		doneAt = o.CompletedAt.Format(time.RFC3339Nano)
+	}
+	closedAt := ""
+	if o.HasClosed {
+		closedAt = o.ClosedAt.Format(time.RFC3339Nano)
+	}
+	steps := []TimelineStep{
+		{Key: OrderCreated, Label: "已创建", At: createdAt, Done: true},
+		{Key: OrderPaid, Label: "已支付", At: paidAt, Done: o.HasPaid || o.Status == OrderPaid || o.Status == OrderCompleted},
+		{Key: OrderCompleted, Label: "已完成", At: doneAt, Done: o.HasComplete || o.Status == OrderCompleted},
+	}
+	if o.Status == OrderClosed {
+		steps = append(steps, TimelineStep{Key: OrderClosed, Label: "已关闭", At: closedAt, Done: true})
+	}
+	return steps
+}
+
+type Payment struct {
+	PaymentNo        string
+	RechargeNo       string
+	OrderNo          string
+	TenantID         int64
+	PSP              string
+	Amount           decimal.Decimal
+	Currency         string
+	Status           string
+	CallbackReceived bool
+	Settled          bool
+	PaidAt           time.Time
+	HasPaid          bool
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
+}
+
+type PaymentDTO struct {
+	PaymentNo        string `json:"payment_no"`
+	RechargeNo       string `json:"recharge_no,omitempty"`
+	OrderNo          string `json:"order_no,omitempty"`
+	TenantID         int64  `json:"tenant_id"`
+	PSP              string `json:"psp"`
+	Amount           string `json:"amount"`
+	Currency         string `json:"currency"`
+	Status           string `json:"status"`
+	CallbackReceived bool   `json:"callback_received"`
+	Settled          bool   `json:"settled"`
+	PaidAt           string `json:"paid_at,omitempty"`
+	CreatedAt        string `json:"created_at"`
+	UpdatedAt        string `json:"updated_at"`
+}
+
+func (p Payment) ToDTO() PaymentDTO {
+	dto := PaymentDTO{
+		PaymentNo:        p.PaymentNo,
+		RechargeNo:       p.RechargeNo,
+		OrderNo:          p.OrderNo,
+		TenantID:         p.TenantID,
+		PSP:              p.PSP,
+		Amount:           moneyString(p.Amount),
+		Currency:         p.Currency,
+		Status:           p.Status,
+		CallbackReceived: p.CallbackReceived,
+		Settled:          p.Settled,
+		CreatedAt:        p.CreatedAt.Format(time.RFC3339Nano),
+		UpdatedAt:        p.UpdatedAt.Format(time.RFC3339Nano),
+	}
+	if p.HasPaid {
+		dto.PaidAt = p.PaidAt.Format(time.RFC3339Nano)
+	}
+	return dto
+}
+
+type Bill struct {
+	BillNo               string
+	TenantID             int64
+	TenantName           string
+	BillingCycle         string
+	PeriodStart          time.Time
+	PeriodEnd            time.Time
+	Currency             string
+	TokenCost            decimal.Decimal
+	ComputeCost          decimal.Decimal
+	StorageCost          decimal.Decimal
+	NetworkCost          decimal.Decimal
+	TotalAmount          decimal.Decimal
+	Status               string
+	PaidAt               time.Time
+	HasPaid              bool
+	ReconciliationStatus string
+	InvoiceStatus        string
+	CreatedAt            time.Time
+	UpdatedAt            time.Time
+	Lines                []BillLine
+	Recon                ReconSnapshot
+}
+
+type BillLine struct {
+	Model        string
+	RequestCount int64
+	TotalTokens  int64
+	TokenCost    decimal.Decimal
+}
+
+type ReconSnapshot struct {
+	UsageTokens   int64  `json:"usage_tokens"`
+	UsageRequests int64  `json:"usage_requests"`
+	LedgerTokens  int64  `json:"ledger_tokens"`
+	LedgerAmount  string `json:"ledger_amount"`
+	BillAmount    string `json:"bill_amount"`
+	AmountGap     string `json:"amount_gap"`
+	TokenGap      int64  `json:"token_gap"`
+	Status        string `json:"status"`
+	Matched       bool   `json:"matched"`
+}
+
+type BillDTO struct {
+	BillNo               string         `json:"bill_no"`
+	TenantID             int64          `json:"tenant_id"`
+	TenantName           string         `json:"tenant_name,omitempty"`
+	BillingCycle         string         `json:"billing_cycle"`
+	PeriodStart          string         `json:"period_start"`
+	PeriodEnd            string         `json:"period_end"`
+	PeriodLabel          string         `json:"period_label"`
+	Currency             string         `json:"currency"`
+	TokenCost            string         `json:"token_cost"`
+	ComputeCost          string         `json:"compute_cost"`
+	StorageCost          string         `json:"storage_cost"`
+	NetworkCost          string         `json:"network_cost"`
+	TotalAmount          string         `json:"total_amount"`
+	Status               string         `json:"status"`
+	PaidAt               string         `json:"paid_at,omitempty"`
+	ReconciliationStatus string         `json:"reconciliation_status"`
+	InvoiceStatus        string         `json:"invoice_status"`
+	CreatedAt            string         `json:"created_at"`
+	UpdatedAt            string         `json:"updated_at"`
+	Lines                []BillLineDTO  `json:"lines,omitempty"`
+	Recon                *ReconSnapshot `json:"recon,omitempty"`
+}
+
+type BillLineDTO struct {
+	Model        string `json:"model"`
+	RequestCount int64  `json:"request_count"`
+	TotalTokens  int64  `json:"total_tokens"`
+	TokenCost    string `json:"token_cost"`
+}
+
+func (b Bill) ToDTO() BillDTO {
+	dto := BillDTO{
+		BillNo:               b.BillNo,
+		TenantID:             b.TenantID,
+		TenantName:           b.TenantName,
+		BillingCycle:         b.BillingCycle,
+		PeriodStart:          b.PeriodStart.Format(time.RFC3339Nano),
+		PeriodEnd:            b.PeriodEnd.Format(time.RFC3339Nano),
+		PeriodLabel:          b.PeriodStart.Format("2006-01"),
+		Currency:             b.Currency,
+		TokenCost:            moneyString(b.TokenCost),
+		ComputeCost:          moneyString(b.ComputeCost),
+		StorageCost:          moneyString(b.StorageCost),
+		NetworkCost:          moneyString(b.NetworkCost),
+		TotalAmount:          moneyString(b.TotalAmount),
+		Status:               b.Status,
+		ReconciliationStatus: b.ReconciliationStatus,
+		InvoiceStatus:        b.InvoiceStatus,
+		CreatedAt:            b.CreatedAt.Format(time.RFC3339Nano),
+		UpdatedAt:            b.UpdatedAt.Format(time.RFC3339Nano),
+		Lines:                make([]BillLineDTO, 0, len(b.Lines)),
+	}
+	if b.HasPaid {
+		dto.PaidAt = b.PaidAt.Format(time.RFC3339Nano)
+	}
+	for _, ln := range b.Lines {
+		dto.Lines = append(dto.Lines, BillLineDTO{
+			Model:        ln.Model,
+			RequestCount: ln.RequestCount,
+			TotalTokens:  ln.TotalTokens,
+			TokenCost:    moneyString(ln.TokenCost),
+		})
+	}
+	if b.Recon.Status != "" {
+		recon := b.Recon
+		dto.Recon = &recon
+	}
+	return dto
+}
+
+type ListFilter struct {
+	TenantID int64
+	Status   string
+	Page     int
+	PageSize int
+}
+
+func (f ListFilter) LimitOffset() (int, int) {
+	page := f.Page
+	if page < 1 {
+		page = 1
+	}
+	size := f.PageSize
+	if size < 1 {
+		size = 20
+	}
+	if size > 100 {
+		size = 100
+	}
+	return size, (page - 1) * size
+}

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"token_system/internal/admission"
+	"token_system/internal/billing"
 	"token_system/internal/gateway/configloader"
 	"token_system/internal/gateway/forward"
 	"token_system/internal/gateway/holder"
@@ -16,9 +17,27 @@ import (
 	"token_system/internal/tokenstore"
 
 	"github.com/gin-gonic/gin"
+	"github.com/redis/go-redis/v9"
 )
 
+type Deps struct {
+	Holder    *holder.Holder
+	Picker    routepicker.Picker
+	Forward   *forward.Forwarder
+	Tokens    tokenstore.Store
+	Touch     tokenstore.Toucher
+	Stack     *admission.Stack
+	Billing   billing.RPC
+	Redis     *redis.Client
+	HoldTTL   time.Duration
+	Heartbeat time.Duration
+}
+
 func NewEngine(h *holder.Holder, picker routepicker.Picker, fwd *forward.Forwarder, tokens tokenstore.Store, touch tokenstore.Toucher, stack *admission.Stack) *gin.Engine {
+	return New(Deps{Holder: h, Picker: picker, Forward: fwd, Tokens: tokens, Touch: touch, Stack: stack})
+}
+
+func New(d Deps) *gin.Engine {
 	r := gin.New()
 	r.Use(gin.Recovery())
 	r.Use(middleware.CORS())
@@ -28,16 +47,16 @@ func NewEngine(h *holder.Holder, picker routepicker.Picker, fwd *forward.Forward
 	})
 
 	v1 := r.Group("/v1")
-	v1.Use(middleware.RequestID(), middleware.Auth(tokens, touch))
+	v1.Use(middleware.RequestID(), middleware.Auth(d.Tokens, d.Touch))
 	{
-		v1.GET("/models", listModels(h))
+		v1.GET("/models", listModels(d.Holder))
 		v1.POST("/chat/completions",
-			middleware.RateLimit(h, stack),
-			middleware.Quota(h, stack),
-			middleware.Validate(h),
-			middleware.Route(h, picker),
-			middleware.Freeze(),
-			fwd.Handle,
+			middleware.RateLimit(d.Holder, d.Stack),
+			middleware.Quota(d.Holder, d.Stack),
+			middleware.Validate(d.Holder),
+			middleware.Route(d.Holder, d.Picker),
+			middleware.Freeze(d.Billing, d.Redis, d.HoldTTL, d.Heartbeat),
+			d.Forward.Handle,
 		)
 	}
 

@@ -1,0 +1,198 @@
+package controlplane
+
+import (
+	"net/http"
+	"strconv"
+	"strings"
+
+	"github.com/gin-gonic/gin"
+)
+
+func (s *Server) listRecharges(c *gin.Context) {
+	s.proxyBillingGet(c, "/internal/v1/recharges", true)
+}
+
+func (s *Server) createRecharge(c *gin.Context) {
+	cli := s.requireBilling(c)
+	if cli == nil {
+		return
+	}
+	var in map[string]any
+	if err := c.ShouldBindJSON(&in); err != nil {
+		fail(c, http.StatusBadRequest, "invalid json")
+		return
+	}
+	if id, scoped := s.scopeTenantID(c); scoped {
+		in["tenant_id"] = id
+	}
+	if s.denyCommerceTenant(c, in["tenant_id"]) {
+		return
+	}
+	var out gin.H
+	if err := cli.Post(c.Request.Context(), "/internal/v1/recharges", in, &out); err != nil {
+		failBilling(c, err)
+		return
+	}
+	c.JSON(http.StatusCreated, out)
+}
+
+func (s *Server) getRecharge(c *gin.Context) {
+	s.proxyBillingItem(c, "/internal/v1/recharges/"+c.Param("no"), true)
+}
+
+func (s *Server) confirmRecharge(c *gin.Context) {
+	s.proxyBillingPost(c, "/internal/v1/recharges/"+c.Param("no")+"/confirm", nil)
+}
+
+func (s *Server) listOrders(c *gin.Context) {
+	s.proxyBillingGet(c, "/internal/v1/orders", true)
+}
+
+func (s *Server) createOrder(c *gin.Context) {
+	cli := s.requireBilling(c)
+	if cli == nil {
+		return
+	}
+	var in map[string]any
+	if err := c.ShouldBindJSON(&in); err != nil {
+		fail(c, http.StatusBadRequest, "invalid json")
+		return
+	}
+	if id, scoped := s.scopeTenantID(c); scoped {
+		in["tenant_id"] = id
+	}
+	if s.denyCommerceTenant(c, in["tenant_id"]) {
+		return
+	}
+	var out gin.H
+	if err := cli.Post(c.Request.Context(), "/internal/v1/orders", in, &out); err != nil {
+		failBilling(c, err)
+		return
+	}
+	c.JSON(http.StatusCreated, out)
+}
+
+func (s *Server) getOrder(c *gin.Context) {
+	s.proxyBillingItem(c, "/internal/v1/orders/"+c.Param("no"), true)
+}
+
+func (s *Server) payOrder(c *gin.Context) {
+	s.proxyBillingPost(c, "/internal/v1/orders/"+c.Param("no")+"/pay", map[string]any{})
+}
+
+func (s *Server) confirmOrder(c *gin.Context) {
+	s.proxyBillingPost(c, "/internal/v1/orders/"+c.Param("no")+"/confirm", map[string]any{})
+}
+
+func (s *Server) completeOrder(c *gin.Context) {
+	s.proxyBillingPost(c, "/internal/v1/orders/"+c.Param("no")+"/complete", map[string]any{})
+}
+
+func (s *Server) closeOrder(c *gin.Context) {
+	var in map[string]any
+	_ = c.ShouldBindJSON(&in)
+	s.proxyBillingPost(c, "/internal/v1/orders/"+c.Param("no")+"/close", in)
+}
+
+func (s *Server) listBills(c *gin.Context) {
+	s.proxyBillingGet(c, "/internal/v1/bills", true)
+}
+
+func (s *Server) generateBill(c *gin.Context) {
+	cli := s.requireBilling(c)
+	if cli == nil {
+		return
+	}
+	var in map[string]any
+	if err := c.ShouldBindJSON(&in); err != nil {
+		fail(c, http.StatusBadRequest, "invalid json")
+		return
+	}
+	if id, scoped := s.scopeTenantID(c); scoped {
+		in["tenant_id"] = id
+	}
+	if s.denyCommerceTenant(c, in["tenant_id"]) {
+		return
+	}
+	var out gin.H
+	if err := cli.Post(c.Request.Context(), "/internal/v1/bills", in, &out); err != nil {
+		failBilling(c, err)
+		return
+	}
+	c.JSON(http.StatusCreated, out)
+}
+
+func (s *Server) getBill(c *gin.Context) {
+	s.proxyBillingItem(c, "/internal/v1/bills/"+c.Param("no"), true)
+}
+
+func (s *Server) markBillPaid(c *gin.Context) {
+	s.proxyBillingPost(c, "/internal/v1/bills/"+c.Param("no")+"/pay", map[string]any{})
+}
+
+func (s *Server) reconcileBill(c *gin.Context) {
+	s.proxyBillingPost(c, "/internal/v1/bills/"+c.Param("no")+"/reconcile", map[string]any{})
+}
+
+func (s *Server) proxyBillingItem(c *gin.Context, path string, scoped bool) {
+	cli := s.requireBilling(c)
+	if cli == nil {
+		return
+	}
+	var out gin.H
+	if err := cli.Get(c.Request.Context(), path, nil, &out); err != nil {
+		failBilling(c, err)
+		return
+	}
+	if scoped {
+		if id := jsonTenantID(out); id > 0 && s.denyIfOutsideScope(c, id) {
+			return
+		}
+	}
+	c.JSON(http.StatusOK, out)
+}
+
+func (s *Server) proxyBillingPost(c *gin.Context, path string, body any) {
+	cli := s.requireBilling(c)
+	if cli == nil {
+		return
+	}
+	var out gin.H
+	if err := cli.Post(c.Request.Context(), path, body, &out); err != nil {
+		failBilling(c, err)
+		return
+	}
+	if id := jsonTenantID(out); id > 0 && s.denyIfOutsideScope(c, id) {
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}
+
+func (s *Server) denyCommerceTenant(c *gin.Context, raw any) bool {
+	id := anyTenantID(raw)
+	if id <= 0 {
+		fail(c, http.StatusBadRequest, "tenant_id is required")
+		return true
+	}
+	return s.denyIfOutsideScope(c, id)
+}
+
+func jsonTenantID(out gin.H) int64 {
+	return anyTenantID(out["tenant_id"])
+}
+
+func anyTenantID(raw any) int64 {
+	switch v := raw.(type) {
+	case float64:
+		return int64(v)
+	case int64:
+		return v
+	case int:
+		return int64(v)
+	case string:
+		n, _ := strconv.ParseInt(strings.TrimSpace(v), 10, 64)
+		return n
+	default:
+		return 0
+	}
+}

@@ -1,0 +1,208 @@
+package controlplane
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+
+	"token_system/internal/billing"
+
+	"github.com/gin-gonic/gin"
+)
+
+func (s *Server) billingClient() *billing.Client {
+	if s == nil || s.Billing == nil {
+		return nil
+	}
+	return s.Billing
+}
+
+func (s *Server) requireBilling(c *gin.Context) *billing.Client {
+	cli := s.billingClient()
+	if cli == nil {
+		fail(c, http.StatusServiceUnavailable, "billing service is not configured")
+		return nil
+	}
+	return cli
+}
+
+func (s *Server) listAccounts(c *gin.Context) {
+	cli := s.requireBilling(c)
+	if cli == nil {
+		return
+	}
+	q := url.Values{}
+	if id, scoped := s.scopeTenantID(c); scoped {
+		q.Set("tenant_id", strconv.FormatInt(id, 10))
+	} else if t := strings.TrimSpace(c.Query("tenant_id")); t != "" {
+		q.Set("tenant_id", t)
+	}
+	var out gin.H
+	if err := cli.Get(c.Request.Context(), "/internal/v1/accounts", q, &out); err != nil {
+		failBilling(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}
+
+func (s *Server) getAccount(c *gin.Context) {
+	cli := s.requireBilling(c)
+	if cli == nil {
+		return
+	}
+	id, ok := pathID(c)
+	if !ok {
+		return
+	}
+	var out billing.AccountDTO
+	if err := cli.Get(c.Request.Context(), "/internal/v1/accounts/"+strconv.FormatInt(id, 10), nil, &out); err != nil {
+		failBilling(c, err)
+		return
+	}
+	if s.denyIfOutsideScope(c, out.TenantID) {
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}
+
+func (s *Server) testTopup(c *gin.Context) {
+	fail(c, http.StatusGone, "test topup is disabled; create a recharge and confirm arrival")
+}
+
+func (s *Server) listLedger(c *gin.Context) {
+	s.proxyBillingGet(c, "/internal/v1/ledger", true)
+}
+
+func (s *Server) listHolds(c *gin.Context) {
+	s.proxyBillingGet(c, "/internal/v1/holds", true)
+}
+
+func (s *Server) listAnomalies(c *gin.Context) {
+	s.proxyBillingGet(c, "/internal/v1/anomalies", true)
+}
+
+func (s *Server) listTopups(c *gin.Context) {
+	s.proxyBillingGet(c, "/internal/v1/topups", true)
+}
+
+func (s *Server) listPrices(c *gin.Context) {
+	s.proxyBillingGet(c, "/internal/v1/price-plans", false)
+}
+
+func (s *Server) createPrice(c *gin.Context) {
+	cli := s.requireBilling(c)
+	if cli == nil {
+		return
+	}
+	var in billing.PriceWrite
+	if err := c.ShouldBindJSON(&in); err != nil {
+		fail(c, http.StatusBadRequest, "invalid json")
+		return
+	}
+	var out billing.PricePlanDTO
+	if err := cli.Post(c.Request.Context(), "/internal/v1/price-plans", in, &out); err != nil {
+		failBilling(c, err)
+		return
+	}
+	c.JSON(http.StatusCreated, out)
+}
+
+func (s *Server) updatePrice(c *gin.Context) {
+	cli := s.requireBilling(c)
+	if cli == nil {
+		return
+	}
+	id, ok := pathID(c)
+	if !ok {
+		return
+	}
+	var in billing.PriceWrite
+	if err := c.ShouldBindJSON(&in); err != nil {
+		fail(c, http.StatusBadRequest, "invalid json")
+		return
+	}
+	var out billing.PricePlanDTO
+	if err := cli.Put(c.Request.Context(), "/internal/v1/price-plans/"+strconv.FormatInt(id, 10), in, &out); err != nil {
+		failBilling(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}
+
+func (s *Server) publishPrice(c *gin.Context) {
+	cli := s.requireBilling(c)
+	if cli == nil {
+		return
+	}
+	id, ok := pathID(c)
+	if !ok {
+		return
+	}
+	var in map[string]any
+	_ = c.ShouldBindJSON(&in)
+	var out billing.PricePlanDTO
+	if err := cli.Post(c.Request.Context(), "/internal/v1/price-plans/"+strconv.FormatInt(id, 10)+"/publish", in, &out); err != nil {
+		failBilling(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}
+
+func (s *Server) proxyBillingGet(c *gin.Context, path string, scoped bool) {
+	cli := s.requireBilling(c)
+	if cli == nil {
+		return
+	}
+	q := c.Request.URL.Query()
+	if scoped {
+		if id, ok := s.scopeTenantID(c); ok {
+			q.Set("tenant_id", strconv.FormatInt(id, 10))
+		}
+	}
+	var out gin.H
+	if err := cli.Get(c.Request.Context(), path, q, &out); err != nil {
+		failBilling(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}
+
+func (s *Server) ensureTenantAccount(tenantID int64) {
+	if s.Billing == nil || tenantID <= 0 {
+		return
+	}
+	_ = s.Billing.EnsureAccount(context.Background(), tenantID)
+}
+
+func failBilling(c *gin.Context, err error) {
+	if err == nil {
+		return
+	}
+	var rpc billing.RPCError
+	if errors.As(err, &rpc) {
+		payload := gin.H{"error": rpc.Message}
+		if rpc.Code != "" {
+			payload["code"] = rpc.Code
+		}
+		c.JSON(rpc.Status, payload)
+		return
+	}
+	switch {
+	case errors.Is(err, billing.ErrInsufficientBalance):
+		fail(c, http.StatusPaymentRequired, err.Error())
+	case errors.Is(err, billing.ErrInvalidAmount), errors.Is(err, billing.ErrInvalidModel), errors.Is(err, billing.ErrNotDraft), errors.Is(err, billing.ErrAlreadyPublished):
+		fail(c, http.StatusBadRequest, err.Error())
+	case errors.Is(err, billing.ErrTestTopupDisabled):
+		fail(c, http.StatusGone, err.Error())
+	default:
+		msg := err.Error()
+		if strings.Contains(msg, "not found") {
+			fail(c, http.StatusNotFound, "not found")
+			return
+		}
+		fail(c, http.StatusBadGateway, msg)
+	}
+}

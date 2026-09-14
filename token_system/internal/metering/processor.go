@@ -23,10 +23,11 @@ type Sink interface {
 }
 
 type Processor struct {
-	Sink Sink
-	RDB  *redis.Client
-	DLT  usage.Emitter
-	Now  func() time.Time
+	Sink    Sink
+	RDB     *redis.Client
+	DLT     usage.Emitter
+	Settled usage.Emitter
+	Now     func() time.Time
 }
 
 func (p *Processor) Handle(ctx context.Context, ev usage.Event, attempts int) error {
@@ -49,6 +50,12 @@ func (p *Processor) Handle(ctx context.Context, ev usage.Event, attempts int) er
 	p.touchStats(ctx, ev)
 	if !inserted {
 		log.Printf("metering duplicate request_id=%s", ev.RequestID)
+		return nil
+	}
+	if p.Settled != nil {
+		if err := p.Settled.Emit(ctx, ev); err != nil {
+			log.Printf("metering settled emit: %v request_id=%s", err, ev.RequestID)
+		}
 	}
 	return nil
 }

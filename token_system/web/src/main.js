@@ -19,6 +19,13 @@ import CapabilityMap from './pages/CapabilityMap.vue'
 import RateLimits from './pages/RateLimits.vue'
 import Quotas from './pages/Quotas.vue'
 import Counters from './pages/Counters.vue'
+import Accounts from './pages/Accounts.vue'
+import Ledger from './pages/Ledger.vue'
+import Holds from './pages/Holds.vue'
+import Prices from './pages/Prices.vue'
+import Recharges from './pages/Recharges.vue'
+import Orders from './pages/Orders.vue'
+import Bills from './pages/Bills.vue'
 import { api } from './api'
 import { session, applyIdentity, clearSession, hasAny } from './auth'
 import { firstAllowedPath } from './ui-registry'
@@ -46,6 +53,13 @@ const router = createRouter({
     { path: '/rate-limits', component: RateLimits, meta: { caps: ['ratelimit.read'] } },
     { path: '/quotas', component: Quotas, meta: { caps: ['quota.read'] } },
     { path: '/counters', component: Counters, meta: { caps: ['ratelimit.read', 'quota.read'] } },
+    { path: '/accounts', component: Accounts, meta: { caps: ['account.read'] } },
+    { path: '/ledger', component: Ledger, meta: { caps: ['ledger.read'] } },
+    { path: '/holds', component: Holds, meta: { caps: ['hold.read'] } },
+    { path: '/prices', component: Prices, meta: { caps: ['price.read'] } },
+    { path: '/recharges', component: Recharges, meta: { caps: ['recharge.read'] } },
+    { path: '/orders', component: Orders, meta: { caps: ['order.read'] } },
+    { path: '/bills', component: Bills, meta: { caps: ['bill.read'] } },
   ],
 })
 

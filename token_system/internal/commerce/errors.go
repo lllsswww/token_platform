@@ -1,0 +1,49 @@
+package commerce
+
+import (
+	"errors"
+	"net/http"
+	"strings"
+
+	"token_system/internal/httperr"
+)
+
+var (
+	ErrInvalidAmount         = errors.New("invalid amount")
+	ErrTenantRequired        = errors.New("tenant_id is required")
+	ErrOrderStatusInvalid    = errors.New("order status does not allow this operation")
+	ErrOrderPaymentRequired  = errors.New("order is not paid")
+	ErrRechargeStatusInvalid = errors.New("recharge status does not allow this operation")
+	ErrIdempotencyConflict   = errors.New("idempotency key reused with a different request")
+	ErrNotFound              = errors.New("not found")
+	ErrBillAlreadyBilled     = errors.New("billed amount is immutable")
+	ErrBillNotBilled         = errors.New("bill is not in billed status")
+	ErrCallbackUnsupported   = errors.New("manual psp does not accept callbacks")
+)
+
+func MapError(err error) (int, string, string) {
+	switch {
+	case err == nil:
+		return 200, "", ""
+	case errors.Is(err, ErrOrderPaymentRequired):
+		return http.StatusPaymentRequired, httperr.CodeOrderPaymentRequired, err.Error()
+	case errors.Is(err, ErrOrderStatusInvalid), errors.Is(err, ErrRechargeStatusInvalid):
+		return http.StatusBadRequest, httperr.CodeOrderStatusInvalid, err.Error()
+	case errors.Is(err, ErrInvalidAmount), errors.Is(err, ErrTenantRequired), errors.Is(err, ErrBillNotBilled):
+		return http.StatusBadRequest, "INVALID_REQUEST", err.Error()
+	case errors.Is(err, ErrIdempotencyConflict):
+		return http.StatusConflict, "IDEMPOTENCY_CONFLICT", err.Error()
+	case errors.Is(err, ErrBillAlreadyBilled):
+		return http.StatusConflict, "BILL_IMMUTABLE", err.Error()
+	case errors.Is(err, ErrNotFound):
+		return http.StatusNotFound, "NOT_FOUND", err.Error()
+	case errors.Is(err, ErrCallbackUnsupported):
+		return http.StatusNotImplemented, "CALLBACK_UNSUPPORTED", err.Error()
+	default:
+		msg := err.Error()
+		if strings.Contains(strings.ToLower(msg), "not found") {
+			return http.StatusNotFound, "NOT_FOUND", "not found"
+		}
+		return http.StatusInternalServerError, "INTERNAL", msg
+	}
+}

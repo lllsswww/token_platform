@@ -41,6 +41,15 @@ type Conf struct {
 	KafkaDLTTopic          string
 	KafkaGroup             string
 	MeteringAddr           string
+	BillingAddr            string
+	BillingRPCURL          string
+	KafkaSettledTopic      string
+	KafkaBillingGroup      string
+	HoldTTL                time.Duration
+	HoldHeartbeat          time.Duration
+	AllowTestTopup         bool
+	BillJobInterval        time.Duration
+	ReconThreshold         string
 }
 
 func Load() Conf {
@@ -79,6 +88,15 @@ func Load() Conf {
 		KafkaDLTTopic:          env("KAFKA_DLT_TOPIC", "usage-event-dlt"),
 		KafkaGroup:             env("KAFKA_GROUP", "metering"),
 		MeteringAddr:           env("METERING_HTTP_ADDR", "127.0.0.1:8082"),
+		BillingAddr:            env("BILLING_HTTP_ADDR", "127.0.0.1:8083"),
+		BillingRPCURL:          env("BILLING_RPC_URL", "http://127.0.0.1:8083"),
+		KafkaSettledTopic:      env("KAFKA_SETTLED_TOPIC", "usage-settled"),
+		KafkaBillingGroup:      env("KAFKA_BILLING_GROUP", "billing"),
+		HoldTTL:                duration("HOLD_TTL", 2*time.Minute),
+		HoldHeartbeat:          duration("HOLD_HEARTBEAT", 15*time.Second),
+		AllowTestTopup:         boolEnv("ALLOW_TEST_TOPUP", false),
+		BillJobInterval:        duration("BILL_JOB_INTERVAL", 15*time.Minute),
+		ReconThreshold:         env("RECON_THRESHOLD", "0.00000001"),
 	}
 }
 
@@ -182,6 +200,21 @@ func env(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+func boolEnv(key string, fallback bool) bool {
+	v := strings.TrimSpace(os.Getenv(key))
+	if v == "" {
+		return fallback
+	}
+	switch strings.ToLower(v) {
+	case "1", "true", "yes", "on":
+		return true
+	case "0", "false", "no", "off":
+		return false
+	default:
+		return fallback
+	}
 }
 
 func duration(key string, fallback time.Duration) time.Duration {

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"token_system/internal/admission"
+	"token_system/internal/billing"
 	"token_system/internal/gateway/forward"
 	"token_system/internal/gateway/holder"
 	"token_system/internal/gateway/routepicker"
@@ -506,6 +507,117 @@ func TestUsageSSEExtractsFinalFrame(t *testing.T) {
 	ev, ok := emitter.Last()
 	if !ok || ev.TotalTokens != 3 || ev.ChannelID != 4 || ev.UsageIncomplete {
 		t.Fatalf("%+v ok=%v", ev, ok)
+	}
+}
+
+type stubBilling struct {
+	freezeErr error
+	frozen    int
+	released  []string
+}
+
+func (s *stubBilling) Freeze(_ context.Context, in billing.FreezeReq) (billing.FreezeReply, error) {
+	s.frozen++
+	if s.freezeErr != nil {
+		return billing.FreezeReply{}, s.freezeErr
+	}
+	return billing.FreezeReply{HoldID: "hold-" + in.RequestID, CostEst: "0.01000000", Currency: "CNY"}, nil
+}
+
+func (s *stubBilling) Release(_ context.Context, in billing.ReleaseReq) (bool, error) {
+	s.released = append(s.released, in.RequestID)
+	return true, nil
+}
+
+func (s *stubBilling) EnsureAccount(context.Context, int64) error { return nil }
+
+func TestNoHealthyChannelDoesNotFreeze(t *testing.T) {
+	book := routing.NewMemoryBook()
+	_ = book.SetProbe(context.Background(), routing.Probe{ChannelID: 1, OK: false, ConsecutiveFails: 5})
+	h := holder.New()
+	h.Swap(snapshot.Snapshot{
+		Version: "nf1",
+		Routes: map[string][]snapshot.RouteTarget{
+			"demo-model": {{ChannelID: 1, UpstreamModel: "inner", BaseURL: "http://127.0.0.1:1/v1", Credential: "x", Weight: 1}},
+		},
+	})
+	mem := tokenstore.NewMemory()
+	mem.Put(tokenhash.SumHex(testKey), tokenstore.Record{
+		TokenID: 1, TenantID: 2, Status: tokenstore.StatusActive, TenantStatus: tokenstore.TenantActive,
+	})
+	stub := &stubBilling{}
+	picker := routing.NewPicker(book, routing.SelectorWeightedRR, 3, routing.DefaultBreaker())
+	r := New(Deps{Holder: h, Picker: picker, Forward: forward.New(5 * time.Second), Tokens: mem, Touch: mem, Billing: stub})
+	w := authedPost(r, "/v1/chat/completions", `{"model":"demo-model","messages":[]}`, testKey)
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	if stub.frozen != 0 {
+		t.Fatalf("must not freeze when no healthy channel, froze=%d", stub.frozen)
+	}
+}
+
+func TestFreezeRejectsInsufficientBalance(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Fatal("must not forward when balance is insufficient")
+	}))
+	defer up.Close()
+	h := holder.New()
+	h.Swap(snapshot.Snapshot{
+		Version: "b1",
+		Routes: map[string][]snapshot.RouteTarget{
+			"demo-model": {{ChannelID: 1, UpstreamModel: "demo-model", BaseURL: up.URL + "/v1", Credential: "x"}},
+		},
+	})
+	mem := tokenstore.NewMemory()
+	mem.Put(tokenhash.SumHex(testKey), tokenstore.Record{
+		TokenID: 1, TenantID: 2, Status: tokenstore.StatusActive, TenantStatus: tokenstore.TenantActive,
+	})
+	r := New(Deps{
+		Holder:  h,
+		Picker:  routepicker.FirstEnabled{},
+		Forward: forward.New(5 * time.Second),
+		Tokens:  mem,
+		Touch:   mem,
+		Billing: &stubBilling{freezeErr: billing.ErrInsufficientBalance},
+	})
+	w := authedPost(r, "/v1/chat/completions", `{"model":"demo-model","messages":[]}`, testKey)
+	if w.Code != http.StatusPaymentRequired || !strings.Contains(w.Body.String(), httperr.CodeInsufficientBalance) {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+}
+
+func TestFreezeReleasesOnUpstreamFailure(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "boom", http.StatusBadGateway)
+	}))
+	defer up.Close()
+	h := holder.New()
+	h.Swap(snapshot.Snapshot{
+		Version: "b2",
+		Routes: map[string][]snapshot.RouteTarget{
+			"demo-model": {{ChannelID: 1, UpstreamModel: "demo-model", BaseURL: up.URL + "/v1", Credential: "x"}},
+		},
+	})
+	mem := tokenstore.NewMemory()
+	mem.Put(tokenhash.SumHex(testKey), tokenstore.Record{
+		TokenID: 1, TenantID: 2, Status: tokenstore.StatusActive, TenantStatus: tokenstore.TenantActive,
+	})
+	stub := &stubBilling{}
+	r := New(Deps{
+		Holder:  h,
+		Picker:  routepicker.FirstEnabled{},
+		Forward: forward.New(5 * time.Second),
+		Tokens:  mem,
+		Touch:   mem,
+		Billing: stub,
+	})
+	w := authedPost(r, "/v1/chat/completions", `{"model":"demo-model","messages":[]}`, testKey)
+	if w.Code != http.StatusBadGateway {
+		t.Fatalf("status=%d", w.Code)
+	}
+	if len(stub.released) != 1 {
+		t.Fatalf("expected immediate Release, got %v", stub.released)
 	}
 }
 

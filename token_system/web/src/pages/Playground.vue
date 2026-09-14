@@ -77,7 +77,8 @@
     <p class="muted tiny" style="margin:10px 0 0;">
       request_id <span class="mono">{{ meta.requestId || '—' }}</span>
       <a v-if="canReadUsage && meta.requestId" class="usage-link" href="#" @click.prevent="goUsage">在用量中查看</a>
-      <span class="muted">网关只投递 Kafka，落库由计量服务完成。</span>
+      <a v-if="canReadLedger && meta.requestId" class="usage-link" href="#" @click.prevent="goLedger">在流水中查看</a>
+      <span class="muted">网关只投递 Kafka，落库由计量服务完成；扣费由计费域异步结算。</span>
     </p>
   </section>
 
@@ -100,6 +101,7 @@ import { hasCap } from '../auth'
 
 const router = useRouter()
 const canReadUsage = computed(() => hasCap('usage.read'))
+const canReadLedger = computed(() => hasCap('ledger.read'))
 
 const models = ref([])
 const model = ref('')
@@ -218,7 +220,12 @@ async function send() {
         data = null
         result.value = raw || '(empty body)'
       }
-      if (!res.ok && data?.error?.code) error.value = data.error.code
+      if (!res.ok && data?.error?.code) {
+        const code = data.error.code
+        if (code === 'INSUFFICIENT_BALANCE') error.value = '余额不足，请求未转发。请先到账户页做测试充值。'
+        else if (code === 'PRICE_UNAVAILABLE') error.value = '该模型还没有已发布的价格，请先到价格页发布。'
+        else error.value = code
+      }
       if (res.ok) usage.value = extractUsage(data, false)
     }
   } catch (e) {
@@ -285,5 +292,10 @@ async function waitRecorded(requestId) {
 function goUsage() {
   if (!meta.value.requestId) return
   router.push({ path: '/usage', query: { request_id: meta.value.requestId } })
+}
+
+function goLedger() {
+  if (!meta.value.requestId) return
+  router.push({ path: '/ledger', query: { request_id: meta.value.requestId } })
 }
 </script>

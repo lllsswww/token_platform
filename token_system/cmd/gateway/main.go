@@ -11,6 +11,7 @@ import (
 
 	"token_system/internal/admission"
 	"token_system/internal/appconf"
+	"token_system/internal/billing"
 	"token_system/internal/gateway"
 	"token_system/internal/gateway/configloader"
 	"token_system/internal/gateway/forward"
@@ -81,7 +82,25 @@ func main() {
 		HalfOpenMax:   cfg.BreakerHalfOpenMax,
 		WindowSeconds: int(cfg.BreakerWindow / time.Second),
 	})
-	engine := gateway.NewEngine(h, picker, fwd, tokens, tokens, stack)
+	var bill billing.RPC
+	if cfg.BillingRPCURL != "" && cfg.BillingRPCURL != "off" {
+		bill = billing.NewClient(cfg.BillingRPCURL)
+		log.Printf("billing rpc: %s", cfg.BillingRPCURL)
+	} else {
+		log.Printf("billing rpc: off (Freeze is no-op)")
+	}
+	engine := gateway.New(gateway.Deps{
+		Holder:    h,
+		Picker:    picker,
+		Forward:   fwd,
+		Tokens:    tokens,
+		Touch:     tokens,
+		Stack:     stack,
+		Billing:   bill,
+		Redis:     rdb,
+		HoldTTL:   cfg.HoldTTL,
+		Heartbeat: cfg.HoldHeartbeat,
+	})
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

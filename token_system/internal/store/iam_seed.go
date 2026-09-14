@@ -30,6 +30,17 @@ var capabilityCatalog = []capSeed{
 	{"usage.read", "查看用量", "usage"},
 	{"metering.read", "查看计量流水与管道", "metering"},
 	{"metering.replay", "重放计量死信", "metering"},
+	{"account.read", "查看账户余额", "billing"},
+	{"ledger.read", "查看资金流水", "billing"},
+	{"hold.read", "查看占额", "billing"},
+	{"billing.test_topup", "测试充值", "billing"},
+	{"price.read", "查看价格版本", "billing"},
+	{"price.publish", "发布价格版本", "billing"},
+	{"recharge.read", "查看充值", "commerce"},
+	{"recharge.confirm", "确认充值到账", "commerce"},
+	{"order.read", "查看订单", "commerce"},
+	{"order.write", "创建与关闭订单", "commerce"},
+	{"bill.read", "查看账单", "commerce"},
 }
 
 func allCapabilityCodes() []string {
@@ -51,7 +62,11 @@ func readAndPlaygroundCodes() []string {
 }
 
 func tenantUserCodes() []string {
-	return []string{"token.read", "playground.execute", "ratelimit.read", "quota.read", "usage.read"}
+	return []string{
+		"token.read", "playground.execute", "ratelimit.read", "quota.read", "usage.read",
+		"account.read", "ledger.read",
+		"recharge.read", "order.read", "order.write", "bill.read",
+	}
 }
 
 func tenantAdminCodes() []string {
@@ -62,6 +77,8 @@ func tenantAdminCodes() []string {
 		"ratelimit.read", "ratelimit.write",
 		"quota.read", "quota.write",
 		"usage.read",
+		"account.read", "ledger.read", "hold.read", "price.read",
+		"recharge.read", "order.read", "order.write", "bill.read",
 	}
 }
 

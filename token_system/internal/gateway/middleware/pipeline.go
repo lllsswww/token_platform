@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strconv"
 	"time"
 
 	"token_system/internal/admission"
+	"token_system/internal/billing"
 	"token_system/internal/gateway/auth"
 	"token_system/internal/gateway/gwctx"
 	"token_system/internal/gateway/holder"
@@ -17,6 +19,8 @@ import (
 	"token_system/internal/httperr"
 	"token_system/internal/routing"
 	"token_system/internal/tokenstore"
+
+	"github.com/redis/go-redis/v9"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -101,8 +105,50 @@ func Quota(h *holder.Holder, stack *admission.Stack) gin.HandlerFunc {
 	}
 }
 
-func Freeze() gin.HandlerFunc {
-	return passthrough
+func Freeze(rpc billing.RPC, rdb *redis.Client, ttl, beat time.Duration) gin.HandlerFunc {
+	if rpc == nil {
+		return passthrough
+	}
+	if ttl <= 0 {
+		ttl = 2 * time.Minute
+	}
+	if beat <= 0 {
+		beat = 15 * time.Second
+	}
+	return func(c *gin.Context) {
+		rid := gwctx.RequestID(c)
+		raw := peekBody(c)
+		prompt, completion := estimateFreezeTokens(raw)
+		if fallback := gwctx.EstimatedTokens(c); completion == 0 && fallback > 0 {
+			completion = fallback
+		}
+		reply, err := rpc.Freeze(c.Request.Context(), billing.FreezeReq{
+			TenantID:         gwctx.TenantID(c),
+			RequestID:        rid,
+			Model:            gwctx.PublicModel(c),
+			PromptTokens:     prompt,
+			CompletionTokens: completion,
+			TTLSeconds:       int64(ttl / time.Second),
+		})
+		if err != nil {
+			switch {
+			case errors.Is(err, billing.ErrInsufficientBalance):
+				httperr.InsufficientBalance(c, rid)
+			case errors.Is(err, billing.ErrPriceUnavailable):
+				httperr.PriceUnavailable(c, rid)
+			default:
+				httperr.BillingUnavailable(c, rid)
+			}
+			return
+		}
+		c.Set(gwctx.HoldIDKey, reply.HoldID)
+		stop := startHoldHeartbeat(c.Request.Context(), rdb, reply.HoldID, beat)
+		defer stop()
+		c.Next()
+		if c.Writer.Status() >= 400 && reply.HoldID != "" {
+			_, _ = rpc.Release(context.Background(), billing.ReleaseReq{RequestID: rid, Reason: "forward_failed"})
+		}
+	}
 }
 
 func passthrough(c *gin.Context) {
@@ -126,6 +172,65 @@ func peekBody(c *gin.Context) []byte {
 	c.Request.Body = io.NopCloser(bytes.NewReader(raw))
 	c.Set(gwctx.RawBodyKey, raw)
 	return raw
+}
+
+func estimateFreezeTokens(raw []byte) (prompt, completion int64) {
+	if len(raw) == 0 {
+		return 64, 256
+	}
+	var req struct {
+		Model     string `json:"model"`
+		MaxTokens int64  `json:"max_tokens"`
+		Messages  []any  `json:"messages"`
+		Prompt    any    `json:"prompt"`
+	}
+	_ = json.Unmarshal(raw, &req)
+	if req.MaxTokens > 0 {
+		completion = req.MaxTokens
+	} else {
+		completion = 256
+	}
+	approx := int64(len(raw) / 4)
+	if approx < 1 {
+		approx = 1
+	}
+	if approx > 8000 {
+		approx = 8000
+	}
+	prompt = approx
+	if len(req.Messages) == 0 && req.Prompt == nil {
+		prompt = 64
+	}
+	return prompt, completion
+}
+
+func startHoldHeartbeat(ctx context.Context, rdb *redis.Client, holdID string, every time.Duration) func() {
+	if rdb == nil || holdID == "" {
+		return func() {}
+	}
+	if every <= 0 {
+		every = 15 * time.Second
+	}
+	done := make(chan struct{})
+	write := func() {
+		_ = rdb.Set(context.Background(), billing.HeartbeatKey(holdID), "1", every*3).Err()
+	}
+	write()
+	go func() {
+		t := time.NewTicker(every)
+		defer t.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				write()
+			}
+		}
+	}()
+	return func() { close(done) }
 }
 
 func estimateTokens(raw []byte, fallback int64) int64 {

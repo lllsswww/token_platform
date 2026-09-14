@@ -1,0 +1,213 @@
+<template>
+  <section class="card">
+    <p class="lead tight">冻结、扣费、释放、充值四条等宽金额。同一 request_id 可以跳到用量页对照 tokens；充值单号会出现在 TOPUP 行。</p>
+    <div v-if="error" class="alert err">{{ error }}</div>
+
+    <form class="filter-board" @submit.prevent="applyFilters">
+      <label v-if="canPickTenant">
+        租户
+        <select v-model="filters.tenant_id">
+          <option value="">全部租户</option>
+          <option v-for="t in tenants" :key="t.id" :value="String(t.id)">{{ t.name }}</option>
+        </select>
+      </label>
+      <label>
+        类型
+        <select v-model="filters.type">
+          <option value="">全部</option>
+          <option value="HOLD">HOLD 冻结</option>
+          <option value="CHARGE">CHARGE 扣费</option>
+          <option value="RELEASE">RELEASE 释放</option>
+          <option value="TOPUP">TOPUP 充值</option>
+        </select>
+      </label>
+      <label class="filter-span">
+        Request ID
+        <input v-model="filters.request_id" class="mono" placeholder="精确匹配" />
+      </label>
+      <div class="filter-actions">
+        <button class="btn" type="submit" :disabled="loading">筛选</button>
+        <button class="btn secondary" type="button" :disabled="loading" @click="reset">重置</button>
+      </div>
+    </form>
+
+    <div class="table-wrap">
+      <table class="ledger-table">
+        <thead>
+          <tr>
+            <th>时间</th>
+            <th>类型</th>
+            <th class="num">金额</th>
+            <th>币种</th>
+            <th class="num">tokens</th>
+            <th>版本</th>
+            <th>request_id</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-if="!loading && items.length === 0">
+            <td colspan="7" class="muted">还没有流水。成功请求会先 HOLD，结算后再 CHARGE + RELEASE。</td>
+          </tr>
+          <tr v-for="item in items" :key="item.id">
+            <td>{{ formatTime(item.created_at) }}</td>
+            <td><span class="badge" :class="typeClass(item.type)">{{ item.type }}</span></td>
+            <td class="num money" :class="amountClass(item.type)">{{ formatMoney(item.amount) }}</td>
+            <td class="muted">{{ item.currency }}</td>
+            <td class="num mono">{{ item.input_tokens }} + {{ item.output_tokens }}</td>
+            <td class="mono">{{ item.price_version || '—' }}</td>
+            <td>
+              <router-link
+                v-if="canUsage && item.request_id"
+                class="usage-link mono"
+                :to="{ path: '/usage', query: { request_id: item.request_id } }"
+              >{{ shortId(item.request_id) }}</router-link>
+              <span v-else class="mono">{{ shortId(item.request_id) }}</span>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="pager" v-if="total > 0">
+      <span class="muted">第 {{ page }} / {{ pages }} 页 · {{ total }} 条</span>
+      <div class="actions">
+        <button class="btn secondary btn-sm" type="button" :disabled="page <= 1 || loading" @click="goPage(page - 1)">上一页</button>
+        <button class="btn secondary btn-sm" type="button" :disabled="page >= pages || loading" @click="goPage(page + 1)">下一页</button>
+      </div>
+    </div>
+  </section>
+
+  <section class="card" v-if="anomalies.length">
+    <h2 class="section-label" style="margin-top:0;">待核异常</h2>
+    <p class="muted tiny">真实费用超过冻结估额时，入账封顶为估额，差额记在这里，不会悄悄超冻扣款。</p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>request_id</th>
+            <th class="num">估额</th>
+            <th class="num">真实</th>
+            <th class="num">差额</th>
+            <th>状态</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="a in anomalies" :key="a.id">
+            <td class="mono">{{ a.request_id }}</td>
+            <td class="num money">{{ formatMoney(a.cost_est) }}</td>
+            <td class="num money">{{ formatMoney(a.cost_real) }}</td>
+            <td class="num money amt-frozen">{{ formatMoney(a.gap) }}</td>
+            <td><span class="badge warn">{{ a.status }}</span></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+</template>
+
+<script setup>
+import { computed, onMounted, reactive, ref } from 'vue'
+import { useRoute } from 'vue-router'
+import { api } from '../api'
+import { hasCap, session } from '../auth'
+
+const route = useRoute()
+const items = ref([])
+const anomalies = ref([])
+const tenants = ref([])
+const total = ref(0)
+const page = ref(1)
+const pageSize = 20
+const loading = ref(false)
+const error = ref('')
+const filters = reactive({ tenant_id: '', type: '', request_id: '' })
+
+const canPickTenant = computed(() => hasCap('tenant.read') && session.data_scope?.type !== 'tenant')
+const canUsage = computed(() => hasCap('usage.read'))
+const pages = computed(() => Math.max(1, Math.ceil(total.value / pageSize)))
+
+function formatMoney(v) {
+  const n = Number(v)
+  if (Number.isFinite(n)) return n.toFixed(4)
+  return String(v || '0.0000')
+}
+
+function formatTime(iso) {
+  if (!iso) return '—'
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return iso
+  const pad = (n) => String(n).padStart(2, '0')
+  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
+}
+
+function shortId(id) {
+  if (!id) return '—'
+  return id.length > 12 ? `${id.slice(0, 8)}…` : id
+}
+
+function typeClass(type) {
+  if (type === 'HOLD') return 'tone-frozen'
+  if (type === 'CHARGE' || type === 'TOPUP') return 'tone-available'
+  return 'off'
+}
+
+function amountClass(type) {
+  if (type === 'HOLD') return 'amt-frozen'
+  if (type === 'CHARGE' || type === 'TOPUP') return 'amt-available'
+  return ''
+}
+
+function query() {
+  const q = new URLSearchParams()
+  q.set('page', String(page.value))
+  q.set('page_size', String(pageSize))
+  if (filters.tenant_id) q.set('tenant_id', filters.tenant_id)
+  if (filters.type) q.set('type', filters.type)
+  if (filters.request_id.trim()) q.set('request_id', filters.request_id.trim())
+  return q.toString()
+}
+
+async function refresh() {
+  loading.value = true
+  error.value = ''
+  try {
+    const data = await api.listLedger(query())
+    items.value = data.items || []
+    total.value = data.total || 0
+    page.value = data.page || page.value
+    if (hasCap('ledger.read')) {
+      try { anomalies.value = (await api.listAnomalies()).items || [] } catch { anomalies.value = [] }
+    }
+  } catch (e) {
+    error.value = e.message
+  } finally {
+    loading.value = false
+  }
+}
+
+function applyFilters() {
+  page.value = 1
+  refresh()
+}
+
+function reset() {
+  filters.tenant_id = ''
+  filters.type = ''
+  filters.request_id = ''
+  page.value = 1
+  refresh()
+}
+
+function goPage(p) {
+  page.value = p
+  refresh()
+}
+
+onMounted(async () => {
+  if (route.query.request_id) filters.request_id = String(route.query.request_id)
+  if (hasCap('tenant.read')) {
+    try { tenants.value = (await api.listTenants()).items || [] } catch { tenants.value = [] }
+  }
+  await refresh()
+})
+</script>

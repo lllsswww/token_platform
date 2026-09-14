@@ -1,0 +1,47 @@
+syntax = "proto3";
+
+package billing.v1;
+
+option go_package = "token_system/internal/billing;billing";
+
+// Contract for the billing domain. Gateway only calls Freeze / Release.
+// Charge is an async worker inside the billing process, not a gateway RPC.
+
+service Billing {
+  rpc Freeze(FreezeRequest) returns (FreezeReply);
+  rpc Release(ReleaseRequest) returns (ReleaseReply);
+  rpc EnsureAccount(EnsureAccountRequest) returns (EnsureAccountReply);
+}
+
+message FreezeRequest {
+  int64 tenant_id = 1;
+  string request_id = 2;
+  string model = 3;
+  int64 prompt_tokens = 4;
+  int64 completion_tokens = 5;
+  int64 ttl_seconds = 6;
+}
+
+message FreezeReply {
+  string hold_id = 1;
+  string cost_est = 2;
+  int32 price_version = 3;
+  string currency = 4;
+}
+
+message ReleaseRequest {
+  string request_id = 1;
+  string reason = 2;
+}
+
+message ReleaseReply {
+  bool released = 1;
+}
+
+message EnsureAccountRequest {
+  int64 tenant_id = 1;
+}
+
+message EnsureAccountReply {
+  int64 account_id = 1;
+}

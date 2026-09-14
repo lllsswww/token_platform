@@ -11,6 +11,7 @@ import (
 
 	"token_system/internal/admission"
 	"token_system/internal/auth"
+	"token_system/internal/billing"
 	"token_system/internal/routing"
 	"token_system/internal/secret"
 	"token_system/internal/snapshot"
@@ -37,6 +38,7 @@ type Server struct {
 	KafkaTopic    string
 	KafkaGroup    string
 	Producer      usage.Emitter
+	Billing       *billing.Client
 }
 
 func (s *Server) Engine() *gin.Engine {
@@ -114,6 +116,37 @@ func (s *Server) Engine() *gin.Engine {
 		priv.GET("/metering/records/:id/events", s.requireCap("metering.read"), s.listMeteringRecordEvents)
 		priv.GET("/metering/dead-letters", s.requireCap("metering.read"), s.listDeadLetters)
 		priv.POST("/metering/replay", s.requireCap("metering.replay"), s.replayDeadLetter)
+
+		priv.GET("/accounts", s.requireCap("account.read"), s.listAccounts)
+		priv.GET("/accounts/:id", s.requireCap("account.read"), s.getAccount)
+		priv.POST("/accounts/:id/test-topup", s.requireCap("billing.test_topup"), s.testTopup)
+		priv.GET("/ledger", s.requireCap("ledger.read"), s.listLedger)
+		priv.GET("/holds", s.requireCap("hold.read"), s.listHolds)
+		priv.GET("/billing/anomalies", s.requireCap("ledger.read"), s.listAnomalies)
+		priv.GET("/billing/topups", s.requireCap("account.read"), s.listTopups)
+		priv.GET("/price-plans", s.requireCap("price.read"), s.listPrices)
+		priv.POST("/price-plans", s.requireCap("price.publish"), s.createPrice)
+		priv.PUT("/price-plans/:id", s.requireCap("price.publish"), s.updatePrice)
+		priv.POST("/price-plans/:id/publish", s.requireCap("price.publish"), s.publishPrice)
+
+		priv.GET("/recharges", s.requireCap("recharge.read"), s.listRecharges)
+		priv.POST("/recharges", s.requireCap("recharge.read"), s.createRecharge)
+		priv.GET("/recharges/:no", s.requireCap("recharge.read"), s.getRecharge)
+		priv.POST("/recharges/:no/confirm", s.requireCap("recharge.confirm"), s.confirmRecharge)
+
+		priv.GET("/orders", s.requireCap("order.read"), s.listOrders)
+		priv.POST("/orders", s.requireCap("order.write"), s.createOrder)
+		priv.GET("/orders/:no", s.requireCap("order.read"), s.getOrder)
+		priv.POST("/orders/:no/pay", s.requireCap("order.write"), s.payOrder)
+		priv.POST("/orders/:no/confirm", s.requireCap("recharge.confirm"), s.confirmOrder)
+		priv.POST("/orders/:no/complete", s.requireCap("order.write"), s.completeOrder)
+		priv.POST("/orders/:no/close", s.requireCap("order.write"), s.closeOrder)
+
+		priv.GET("/bills", s.requireCap("bill.read"), s.listBills)
+		priv.POST("/bills", s.requireCap("bill.read"), s.generateBill)
+		priv.GET("/bills/:no", s.requireCap("bill.read"), s.getBill)
+		priv.POST("/bills/:no/pay", s.requireCap("bill.read"), s.markBillPaid)
+		priv.POST("/bills/:no/reconcile", s.requireCap("bill.read"), s.reconcileBill)
 	}
 
 	if s.WebDist != "" {

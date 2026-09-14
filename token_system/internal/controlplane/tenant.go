@@ -12,8 +12,10 @@ import (
 )
 
 type tenantWrite struct {
-	Name   string `json:"name"`
-	Status string `json:"status"`
+	Name               string `json:"name"`
+	Status             string `json:"status"`
+	BillingCycle       string `json:"billing_cycle"`
+	SettlementCurrency string `json:"settlement_currency"`
 }
 
 func (s *Server) listTenants(c *gin.Context) {
@@ -65,7 +67,12 @@ func (s *Server) createTenant(c *gin.Context) {
 		fail(c, http.StatusBadRequest, "name is required")
 		return
 	}
-	id, err := s.Store.CreateTenant(store.Tenant{Name: name, Status: normalizeTenantStatus(in.Status)})
+	id, err := s.Store.CreateTenant(store.Tenant{
+		Name:               name,
+		Status:             normalizeTenantStatus(in.Status),
+		BillingCycle:       normalizeBillingCycle(in.BillingCycle),
+		SettlementCurrency: normalizeCurrency(in.SettlementCurrency),
+	})
 	if err != nil {
 		fail(c, http.StatusInternalServerError, err.Error())
 		return
@@ -75,6 +82,7 @@ func (s *Server) createTenant(c *gin.Context) {
 		fail(c, http.StatusInternalServerError, err.Error())
 		return
 	}
+	s.ensureTenantAccount(id)
 	c.JSON(http.StatusCreated, t)
 }
 
@@ -102,7 +110,13 @@ func (s *Server) updateTenant(c *gin.Context) {
 		return
 	}
 	status := normalizeTenantStatus(in.Status)
-	if err := s.Store.UpdateTenant(store.Tenant{ID: id, Name: name, Status: status}); err != nil {
+	if err := s.Store.UpdateTenant(store.Tenant{
+		ID:                 id,
+		Name:               name,
+		Status:             status,
+		BillingCycle:       normalizeBillingCycle(in.BillingCycle),
+		SettlementCurrency: normalizeCurrency(in.SettlementCurrency),
+	}); err != nil {
 		notFoundOr500(c, err)
 		return
 	}
@@ -163,4 +177,19 @@ func normalizeTenantStatus(s string) string {
 		return "disabled"
 	}
 	return "active"
+}
+
+func normalizeBillingCycle(s string) string {
+	if strings.TrimSpace(s) == "" {
+		return "monthly"
+	}
+	return "monthly"
+}
+
+func normalizeCurrency(s string) string {
+	s = strings.ToUpper(strings.TrimSpace(s))
+	if s == "" {
+		return "CNY"
+	}
+	return s
 }

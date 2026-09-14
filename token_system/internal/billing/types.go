@@ -1,0 +1,355 @@
+package billing
+
+import (
+	"errors"
+	"time"
+
+	"github.com/shopspring/decimal"
+)
+
+const (
+	AccountActive    = "active"
+	AccountSuspended = "suspended"
+
+	HoldActive   = "ACTIVE"
+	HoldReleased = "RELEASED"
+	HoldExpired  = "EXPIRED"
+
+	LedgerHold    = "HOLD"
+	LedgerCharge  = "CHARGE"
+	LedgerRelease = "RELEASE"
+	LedgerTopup   = "TOPUP"
+
+	LedgerConfirmed   = "confirmed"
+	LedgerCompensated = "compensated"
+
+	PriceDraft     = "draft"
+	PricePublished = "published"
+
+	AnomalyPending = "pending"
+
+	DefaultCurrency = "CNY"
+	TestTopupMemo   = "test_topup"
+)
+
+var (
+	ErrInsufficientBalance = errors.New("insufficient balance")
+	ErrPriceUnavailable    = errors.New("price unavailable")
+	ErrAccountSuspended    = errors.New("account suspended")
+	ErrHoldNotFound        = errors.New("hold not found")
+	ErrNotDraft            = errors.New("only draft price plans can be edited")
+	ErrAlreadyPublished    = errors.New("published price plans are append-only")
+	ErrInvalidAmount       = errors.New("invalid amount")
+	ErrInvalidModel        = errors.New("public_model is required")
+	ErrTestTopupDisabled   = errors.New("test topup is disabled; use recharge")
+)
+
+type Account struct {
+	AccountID       int64           `json:"account_id"`
+	TenantID        int64           `json:"tenant_id"`
+	TenantName      string          `json:"tenant_name,omitempty"`
+	Currency        string          `json:"currency"`
+	AvailableCredit decimal.Decimal `json:"-"`
+	FrozenCredit    decimal.Decimal `json:"-"`
+	CreditLimit     decimal.Decimal `json:"-"`
+	HasCreditLimit  bool            `json:"-"`
+	Status          string          `json:"status"`
+	Version         int64           `json:"version"`
+	CreatedAt       time.Time       `json:"created_at"`
+	UpdatedAt       time.Time       `json:"updated_at"`
+}
+
+type AccountDTO struct {
+	AccountID       int64  `json:"account_id"`
+	TenantID        int64  `json:"tenant_id"`
+	TenantName      string `json:"tenant_name,omitempty"`
+	Currency        string `json:"currency"`
+	AvailableCredit string `json:"available_credit"`
+	FrozenCredit    string `json:"frozen_credit"`
+	Spendable       string `json:"spendable"`
+	CreditLimit     string `json:"credit_limit,omitempty"`
+	Status          string `json:"status"`
+	Version         int64  `json:"version"`
+	CreatedAt       string `json:"created_at"`
+	UpdatedAt       string `json:"updated_at"`
+}
+
+func (a Account) Spendable() decimal.Decimal {
+	return a.AvailableCredit.Sub(a.FrozenCredit)
+}
+
+func (a Account) ToDTO() AccountDTO {
+	dto := AccountDTO{
+		AccountID:       a.AccountID,
+		TenantID:        a.TenantID,
+		TenantName:      a.TenantName,
+		Currency:        a.Currency,
+		AvailableCredit: moneyString(a.AvailableCredit),
+		FrozenCredit:    moneyString(a.FrozenCredit),
+		Spendable:       moneyString(a.Spendable()),
+		Status:          a.Status,
+		Version:         a.Version,
+		CreatedAt:       a.CreatedAt.Format(time.RFC3339Nano),
+		UpdatedAt:       a.UpdatedAt.Format(time.RFC3339Nano),
+	}
+	if a.HasCreditLimit {
+		dto.CreditLimit = moneyString(a.CreditLimit)
+	}
+	return dto
+}
+
+type Hold struct {
+	HoldID    string
+	AccountID int64
+	TenantID  int64
+	RequestID string
+	Model     string
+	CostEst   decimal.Decimal
+	CostReal  decimal.Decimal
+	HasReal   bool
+	Status    string
+	ExpireAt  time.Time
+	CreatedAt time.Time
+}
+
+type HoldDTO struct {
+	HoldID     string `json:"hold_id"`
+	AccountID  int64  `json:"account_id"`
+	TenantID   int64  `json:"tenant_id"`
+	TenantName string `json:"tenant_name,omitempty"`
+	RequestID  string `json:"request_id"`
+	Model      string `json:"model,omitempty"`
+	CostEst    string `json:"cost_est"`
+	CostReal   string `json:"cost_real,omitempty"`
+	Status     string `json:"status"`
+	ExpireAt   string `json:"expire_at"`
+	CreatedAt  string `json:"created_at"`
+}
+
+func (h Hold) ToDTO() HoldDTO {
+	dto := HoldDTO{
+		HoldID:    h.HoldID,
+		AccountID: h.AccountID,
+		TenantID:  h.TenantID,
+		RequestID: h.RequestID,
+		Model:     h.Model,
+		CostEst:   moneyString(h.CostEst),
+		Status:    h.Status,
+		ExpireAt:  h.ExpireAt.Format(time.RFC3339Nano),
+		CreatedAt: h.CreatedAt.Format(time.RFC3339Nano),
+	}
+	if h.HasReal {
+		dto.CostReal = moneyString(h.CostReal)
+	}
+	return dto
+}
+
+type Ledger struct {
+	ID           int64
+	AccountID    int64
+	TenantID     int64
+	RequestID    string
+	HoldID       string
+	Type         string
+	Amount       decimal.Decimal
+	Currency     string
+	InputTokens  int64
+	OutputTokens int64
+	PriceVersion int
+	Status       string
+	CreatedAt    time.Time
+}
+
+type LedgerDTO struct {
+	ID           int64  `json:"id"`
+	AccountID    int64  `json:"account_id"`
+	TenantID     int64  `json:"tenant_id"`
+	TenantName   string `json:"tenant_name,omitempty"`
+	RequestID    string `json:"request_id,omitempty"`
+	HoldID       string `json:"hold_id,omitempty"`
+	Type         string `json:"type"`
+	Amount       string `json:"amount"`
+	Currency     string `json:"currency"`
+	InputTokens  int64  `json:"input_tokens"`
+	OutputTokens int64  `json:"output_tokens"`
+	PriceVersion int    `json:"price_version,omitempty"`
+	Status       string `json:"status"`
+	CreatedAt    string `json:"created_at"`
+}
+
+func (l Ledger) ToDTO() LedgerDTO {
+	return LedgerDTO{
+		ID:           l.ID,
+		AccountID:    l.AccountID,
+		TenantID:     l.TenantID,
+		RequestID:    l.RequestID,
+		HoldID:       l.HoldID,
+		Type:         l.Type,
+		Amount:       moneyString(l.Amount),
+		Currency:     l.Currency,
+		InputTokens:  l.InputTokens,
+		OutputTokens: l.OutputTokens,
+		PriceVersion: l.PriceVersion,
+		Status:       l.Status,
+		CreatedAt:    l.CreatedAt.Format(time.RFC3339Nano),
+	}
+}
+
+type PricePlan struct {
+	ID            int64
+	PublicModel   string
+	SKUCode       string
+	Currency      string
+	InputPrice    decimal.Decimal
+	OutputPrice   decimal.Decimal
+	UnitPrice     decimal.Decimal
+	HasUnit       bool
+	Version       int
+	Status        string
+	EffectiveFrom time.Time
+	HasEffective  bool
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
+}
+
+type PricePlanDTO struct {
+	ID            int64  `json:"id"`
+	PublicModel   string `json:"public_model"`
+	SKUCode       string `json:"sku_code,omitempty"`
+	Currency      string `json:"currency"`
+	InputPrice    string `json:"input_price"`
+	OutputPrice   string `json:"output_price"`
+	UnitPrice     string `json:"unit_price,omitempty"`
+	Version       int    `json:"version"`
+	Status        string `json:"status"`
+	EffectiveFrom string `json:"effective_from,omitempty"`
+	CreatedAt     string `json:"created_at"`
+	UpdatedAt     string `json:"updated_at"`
+}
+
+func (p PricePlan) ToDTO() PricePlanDTO {
+	dto := PricePlanDTO{
+		ID:          p.ID,
+		PublicModel: p.PublicModel,
+		SKUCode:     p.SKUCode,
+		Currency:    p.Currency,
+		InputPrice:  moneyString(p.InputPrice),
+		OutputPrice: moneyString(p.OutputPrice),
+		Version:     p.Version,
+		Status:      p.Status,
+		CreatedAt:   p.CreatedAt.Format(time.RFC3339Nano),
+		UpdatedAt:   p.UpdatedAt.Format(time.RFC3339Nano),
+	}
+	if p.HasUnit {
+		dto.UnitPrice = moneyString(p.UnitPrice)
+	}
+	if p.HasEffective {
+		dto.EffectiveFrom = p.EffectiveFrom.Format(time.RFC3339Nano)
+	}
+	return dto
+}
+
+func (p PricePlan) Snapshot() PriceSnapshot {
+	return PriceSnapshot{
+		PublicModel: p.PublicModel,
+		Currency:    p.Currency,
+		InputPrice:  p.InputPrice,
+		OutputPrice: p.OutputPrice,
+		Version:     p.Version,
+	}
+}
+
+type Anomaly struct {
+	ID        int64           `json:"id"`
+	RequestID string          `json:"request_id"`
+	HoldID    string          `json:"hold_id"`
+	TenantID  int64           `json:"tenant_id"`
+	CostEst   decimal.Decimal `json:"-"`
+	CostReal  decimal.Decimal `json:"-"`
+	Gap       decimal.Decimal `json:"-"`
+	Status    string          `json:"status"`
+	CreatedAt time.Time       `json:"created_at"`
+}
+
+type AnomalyDTO struct {
+	ID        int64  `json:"id"`
+	RequestID string `json:"request_id"`
+	HoldID    string `json:"hold_id"`
+	TenantID  int64  `json:"tenant_id"`
+	CostEst   string `json:"cost_est"`
+	CostReal  string `json:"cost_real"`
+	Gap       string `json:"gap"`
+	Status    string `json:"status"`
+	CreatedAt string `json:"created_at"`
+}
+
+func (a Anomaly) ToDTO() AnomalyDTO {
+	return AnomalyDTO{
+		ID:        a.ID,
+		RequestID: a.RequestID,
+		HoldID:    a.HoldID,
+		TenantID:  a.TenantID,
+		CostEst:   moneyString(a.CostEst),
+		CostReal:  moneyString(a.CostReal),
+		Gap:       moneyString(a.Gap),
+		Status:    a.Status,
+		CreatedAt: a.CreatedAt.Format(time.RFC3339Nano),
+	}
+}
+
+type TestTopup struct {
+	ID        int64
+	AccountID int64
+	TenantID  int64
+	Amount    decimal.Decimal
+	Currency  string
+	Memo      string
+	CreatedAt time.Time
+}
+
+type TestTopupDTO struct {
+	ID        int64  `json:"id"`
+	AccountID int64  `json:"account_id"`
+	TenantID  int64  `json:"tenant_id"`
+	Amount    string `json:"amount"`
+	Currency  string `json:"currency"`
+	Memo      string `json:"memo"`
+	CreatedAt string `json:"created_at"`
+}
+
+func (t TestTopup) ToDTO() TestTopupDTO {
+	return TestTopupDTO{
+		ID:        t.ID,
+		AccountID: t.AccountID,
+		TenantID:  t.TenantID,
+		Amount:    moneyString(t.Amount),
+		Currency:  t.Currency,
+		Memo:      t.Memo,
+		CreatedAt: t.CreatedAt.Format(time.RFC3339Nano),
+	}
+}
+
+type ListFilter struct {
+	TenantID  int64
+	RequestID string
+	Type      string
+	Status    string
+	Model     string
+	Page      int
+	PageSize  int
+}
+
+func (f ListFilter) LimitOffset() (int, int) {
+	page := f.Page
+	if page < 1 {
+		page = 1
+	}
+	size := f.PageSize
+	if size < 1 {
+		size = 20
+	}
+	if size > 100 {
+		size = 100
+	}
+	return size, (page - 1) * size
+}

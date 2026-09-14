@@ -19,6 +19,7 @@ const (
 	EstimatedTokensKey = "gw_est_tokens"
 	RateWindowKey      = "gw_rate_window"
 	IsRetryKey         = "gw_is_retry"
+	HoldIDKey          = "gw_hold_id"
 )
 
 func RequestID(c *gin.Context) string {
@@ -78,4 +79,8 @@ func IsRetry(c *gin.Context) bool {
 	v, _ := c.Get(IsRetryKey)
 	b, _ := v.(bool)
 	return b
+}
+
+func HoldID(c *gin.Context) string {
+	return c.GetString(HoldIDKey)
 }

@@ -1,0 +1,637 @@
+package billing
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/shopspring/decimal"
+)
+
+type Store struct {
+	DB *sql.DB
+}
+
+func NewStore(db *sql.DB) *Store {
+	return &Store{DB: db}
+}
+
+func (s *Store) BackfillAccounts(ctx context.Context) error {
+	_, err := s.DB.ExecContext(ctx, `
+		INSERT IGNORE INTO accounts (tenant_id, currency, available_credit, frozen_credit, status, version)
+		SELECT id, ?, 0, 0, ?, 0 FROM tenant`, DefaultCurrency, AccountActive)
+	return err
+}
+
+func (s *Store) EnsureAccount(ctx context.Context, tenantID int64) (Account, error) {
+	if tenantID <= 0 {
+		return Account{}, fmt.Errorf("tenant_id is required")
+	}
+	cur := s.tenantCurrency(ctx, tenantID)
+	_, err := s.DB.ExecContext(ctx, `
+		INSERT IGNORE INTO accounts (tenant_id, currency, available_credit, frozen_credit, status, version)
+		VALUES (?, ?, 0, 0, ?, 0)`, tenantID, cur, AccountActive)
+	if err != nil {
+		return Account{}, err
+	}
+	return s.GetAccountByTenant(ctx, tenantID)
+}
+
+func (s *Store) tenantCurrency(ctx context.Context, tenantID int64) string {
+	var cur sql.NullString
+	err := s.DB.QueryRowContext(ctx, `SELECT settlement_currency FROM tenant WHERE id = ?`, tenantID).Scan(&cur)
+	if err != nil || !cur.Valid || strings.TrimSpace(cur.String) == "" {
+		return DefaultCurrency
+	}
+	return strings.ToUpper(strings.TrimSpace(cur.String))
+}
+
+func (s *Store) GetAccountByTenant(ctx context.Context, tenantID int64) (Account, error) {
+	return scanAccount(s.DB.QueryRowContext(ctx, accountSelect+` WHERE a.tenant_id = ?`, tenantID))
+}
+
+func (s *Store) GetAccount(ctx context.Context, accountID int64) (Account, error) {
+	return scanAccount(s.DB.QueryRowContext(ctx, accountSelect+` WHERE a.account_id = ?`, accountID))
+}
+
+func (s *Store) ListAccounts(ctx context.Context, tenantID int64) ([]Account, error) {
+	q := accountSelect + ` WHERE 1=1`
+	args := []any{}
+	if tenantID > 0 {
+		q += ` AND a.tenant_id = ?`
+		args = append(args, tenantID)
+	}
+	q += ` ORDER BY a.account_id ASC`
+	rows, err := s.DB.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]Account, 0)
+	for rows.Next() {
+		a, err := scanAccount(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) GetHoldByRequest(ctx context.Context, requestID string) (Hold, error) {
+	return scanHold(s.DB.QueryRowContext(ctx, holdSelect+` WHERE h.request_id = ?`, requestID))
+}
+
+func (s *Store) GetHold(ctx context.Context, holdID string) (Hold, error) {
+	return scanHold(s.DB.QueryRowContext(ctx, holdSelect+` WHERE h.hold_id = ?`, holdID))
+}
+
+func (s *Store) ListHolds(ctx context.Context, f ListFilter) ([]Hold, int, error) {
+	where := []string{"1=1"}
+	args := []any{}
+	if f.TenantID > 0 {
+		where = append(where, "h.tenant_id = ?")
+		args = append(args, f.TenantID)
+	}
+	if f.RequestID != "" {
+		where = append(where, "h.request_id = ?")
+		args = append(args, f.RequestID)
+	}
+	if f.Status != "" && !strings.EqualFold(f.Status, "all") {
+		where = append(where, "h.status = ?")
+		args = append(args, f.Status)
+	} else if f.Status == "" {
+		where = append(where, "h.status = ?")
+		args = append(args, HoldActive)
+	}
+	if f.Model != "" {
+		where = append(where, "h.model = ?")
+		args = append(args, f.Model)
+	}
+	clause := strings.Join(where, " AND ")
+	var total int
+	if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM holds h WHERE `+clause, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	limit, offset := f.LimitOffset()
+	qargs := append(append([]any{}, args...), limit, offset)
+	rows, err := s.DB.QueryContext(ctx, holdSelect+` WHERE `+clause+` ORDER BY h.created_at DESC LIMIT ? OFFSET ?`, qargs...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	out := make([]Hold, 0)
+	for rows.Next() {
+		h, err := scanHold(rows)
+		if err != nil {
+			return nil, 0, err
+		}
+		out = append(out, h)
+	}
+	return out, total, rows.Err()
+}
+
+func (s *Store) ListExpiredActive(ctx context.Context, now time.Time, limit int) ([]Hold, error) {
+	if limit < 1 {
+		limit = 100
+	}
+	rows, err := s.DB.QueryContext(ctx, holdSelect+`
+		WHERE h.status = ? AND h.expire_at <= ?
+		ORDER BY h.expire_at ASC LIMIT ?`, HoldActive, now, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]Hold, 0)
+	for rows.Next() {
+		h, err := scanHold(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, h)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) ExtendHold(ctx context.Context, holdID string, expireAt time.Time) error {
+	_, err := s.DB.ExecContext(ctx, `UPDATE holds SET expire_at = ? WHERE hold_id = ? AND status = ?`, expireAt, holdID, HoldActive)
+	return err
+}
+
+func (s *Store) ListSettleable(ctx context.Context, limit int) ([]Hold, error) {
+	if limit < 1 {
+		limit = 50
+	}
+	rows, err := s.DB.QueryContext(ctx, `
+		SELECT h.hold_id, h.account_id, h.tenant_id, h.request_id, IFNULL(h.model, ''),
+		       h.cost_est, h.cost_real, h.status, h.expire_at, h.created_at
+		FROM holds h
+		INNER JOIN usage_event e ON e.request_id = h.request_id
+		WHERE h.status = ?
+		ORDER BY h.created_at ASC
+		LIMIT ?`, HoldActive, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]Hold, 0)
+	for rows.Next() {
+		h, err := scanHold(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, h)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) UsageByRequest(ctx context.Context, requestID string) (prompt, completion int64, model string, err error) {
+	var m sql.NullString
+	err = s.DB.QueryRowContext(ctx, `
+		SELECT prompt_tokens, completion_tokens, model
+		FROM usage_event WHERE request_id = ?`, requestID).Scan(&prompt, &completion, &m)
+	if err != nil {
+		return 0, 0, "", err
+	}
+	if m.Valid {
+		model = m.String
+	}
+	return prompt, completion, model, nil
+}
+
+type ChargeAgg struct {
+	Model        string
+	Amount       decimal.Decimal
+	Tokens       int64
+	RequestCount int64
+}
+
+func (s *Store) SumCharges(ctx context.Context, tenantID int64, start, end time.Time) (decimal.Decimal, int64, error) {
+	var amount sql.NullString
+	var tokens sql.NullInt64
+	err := s.DB.QueryRowContext(ctx, `
+		SELECT COALESCE(SUM(amount), 0), COALESCE(SUM(input_tokens + output_tokens), 0)
+		FROM ledger
+		WHERE tenant_id = ? AND type = ? AND status = ? AND created_at >= ? AND created_at < ?`,
+		tenantID, LedgerCharge, LedgerConfirmed, start, end).Scan(&amount, &tokens)
+	if err != nil {
+		return zero, 0, err
+	}
+	sum := zero
+	if amount.Valid {
+		sum = dec(amount.String)
+	}
+	var tok int64
+	if tokens.Valid {
+		tok = tokens.Int64
+	}
+	return sum, tok, nil
+}
+
+func (s *Store) SumChargesByModel(ctx context.Context, tenantID int64, start, end time.Time) ([]ChargeAgg, error) {
+	rows, err := s.DB.QueryContext(ctx, `
+		SELECT IFNULL(NULLIF(IFNULL(h.model, e.model), ''), '(unknown)') AS model,
+		       COALESCE(SUM(l.amount), 0),
+		       COALESCE(SUM(l.input_tokens + l.output_tokens), 0),
+		       COUNT(*)
+		FROM ledger l
+		LEFT JOIN holds h ON h.request_id = l.request_id
+		LEFT JOIN usage_event e ON e.request_id = l.request_id
+		WHERE l.tenant_id = ? AND l.type = ? AND l.status = ? AND l.created_at >= ? AND l.created_at < ?
+		GROUP BY model
+		ORDER BY SUM(l.amount) DESC`,
+		tenantID, LedgerCharge, LedgerConfirmed, start, end)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]ChargeAgg, 0)
+	for rows.Next() {
+		var a ChargeAgg
+		var amt string
+		if err := rows.Scan(&a.Model, &amt, &a.Tokens, &a.RequestCount); err != nil {
+			return nil, err
+		}
+		a.Amount = dec(amt)
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) SumUsage(ctx context.Context, tenantID int64, start, end time.Time) (tokens, requests int64, err error) {
+	var tok, req sql.NullInt64
+	err = s.DB.QueryRowContext(ctx, `
+		SELECT COALESCE(SUM(total_tokens), 0), COALESCE(SUM(request_count), 0)
+		FROM usage_record
+		WHERE tenant_id = ? AND period_start >= ? AND period_start < ?`,
+		tenantID, start, end).Scan(&tok, &req)
+	if err != nil {
+		return 0, 0, err
+	}
+	if tok.Valid {
+		tokens = tok.Int64
+	}
+	if req.Valid {
+		requests = req.Int64
+	}
+	return tokens, requests, nil
+}
+
+func (s *Store) ListTenantIDs(ctx context.Context) ([]int64, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT id FROM tenant ORDER BY id ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]int64, 0)
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) HasLedgerType(ctx context.Context, requestID, typ string) (bool, error) {
+	var n int
+	err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM ledger WHERE request_id = ? AND type = ?`, requestID, typ).Scan(&n)
+	return n > 0, err
+}
+
+func (s *Store) ListLedger(ctx context.Context, f ListFilter) ([]Ledger, int, error) {
+	where := []string{"1=1"}
+	args := []any{}
+	if f.TenantID > 0 {
+		where = append(where, "l.tenant_id = ?")
+		args = append(args, f.TenantID)
+	}
+	if f.RequestID != "" {
+		where = append(where, "l.request_id = ?")
+		args = append(args, f.RequestID)
+	}
+	if f.Type != "" {
+		where = append(where, "l.type = ?")
+		args = append(args, f.Type)
+	}
+	clause := strings.Join(where, " AND ")
+	var total int
+	if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM ledger l WHERE `+clause, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	limit, offset := f.LimitOffset()
+	qargs := append(append([]any{}, args...), limit, offset)
+	rows, err := s.DB.QueryContext(ctx, ledgerSelect+` WHERE `+clause+` ORDER BY l.id DESC LIMIT ? OFFSET ?`, qargs...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	out := make([]Ledger, 0)
+	for rows.Next() {
+		l, err := scanLedger(rows)
+		if err != nil {
+			return nil, 0, err
+		}
+		out = append(out, l)
+	}
+	return out, total, rows.Err()
+}
+
+func (s *Store) ListAnomalies(ctx context.Context, f ListFilter) ([]Anomaly, error) {
+	q := `SELECT id, request_id, hold_id, tenant_id, cost_est, cost_real, gap, status, created_at
+		FROM billing_anomaly WHERE 1=1`
+	args := []any{}
+	if f.TenantID > 0 {
+		q += ` AND tenant_id = ?`
+		args = append(args, f.TenantID)
+	}
+	if f.Status != "" {
+		q += ` AND status = ?`
+		args = append(args, f.Status)
+	}
+	q += ` ORDER BY id DESC LIMIT 100`
+	rows, err := s.DB.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]Anomaly, 0)
+	for rows.Next() {
+		var a Anomaly
+		if err := rows.Scan(&a.ID, &a.RequestID, &a.HoldID, &a.TenantID, decimalScan(&a.CostEst), decimalScan(&a.CostReal), decimalScan(&a.Gap), &a.Status, &a.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) ListTopups(ctx context.Context, tenantID int64, limit int) ([]TestTopup, error) {
+	if limit < 1 {
+		limit = 20
+	}
+	q := `SELECT id, account_id, tenant_id, amount, currency, memo, created_at FROM billing_test_topup`
+	args := []any{}
+	if tenantID > 0 {
+		q += ` WHERE tenant_id = ?`
+		args = append(args, tenantID)
+	}
+	q += ` ORDER BY id DESC LIMIT ?`
+	args = append(args, limit)
+	rows, err := s.DB.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]TestTopup, 0)
+	for rows.Next() {
+		var t TestTopup
+		if err := rows.Scan(&t.ID, &t.AccountID, &t.TenantID, decimalScan(&t.Amount), &t.Currency, &t.Memo, &t.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) EffectivePrice(ctx context.Context, model string, at time.Time) (PricePlan, error) {
+	return scanPrice(s.DB.QueryRowContext(ctx, `
+		SELECT id, public_model, IFNULL(sku_code, ''), currency, input_price, output_price, unit_price,
+		       version, status, effective_from, created_at, updated_at
+		FROM price_plan
+		WHERE public_model = ? AND status = ? AND effective_from IS NOT NULL AND effective_from <= ?
+		ORDER BY effective_from DESC, version DESC
+		LIMIT 1`, model, PricePublished, at))
+}
+
+func (s *Store) ListPrices(ctx context.Context, model, status string) ([]PricePlan, error) {
+	q := priceSelect + ` WHERE 1=1`
+	args := []any{}
+	if model != "" {
+		q += ` AND public_model = ?`
+		args = append(args, model)
+	}
+	if status != "" {
+		q += ` AND status = ?`
+		args = append(args, status)
+	}
+	q += ` ORDER BY public_model ASC, version DESC`
+	rows, err := s.DB.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]PricePlan, 0)
+	for rows.Next() {
+		p, err := scanPrice(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) GetPrice(ctx context.Context, id int64) (PricePlan, error) {
+	return scanPrice(s.DB.QueryRowContext(ctx, priceSelect+` WHERE id = ?`, id))
+}
+
+func (s *Store) NextPriceVersion(ctx context.Context, model string) (int, error) {
+	var n sql.NullInt64
+	err := s.DB.QueryRowContext(ctx, `SELECT MAX(version) FROM price_plan WHERE public_model = ?`, model).Scan(&n)
+	if err != nil {
+		return 0, err
+	}
+	if !n.Valid {
+		return 1, nil
+	}
+	return int(n.Int64) + 1, nil
+}
+
+func (s *Store) InsertDraft(ctx context.Context, p PricePlan) (int64, error) {
+	res, err := s.DB.ExecContext(ctx, `
+		INSERT INTO price_plan (public_model, sku_code, currency, input_price, output_price, unit_price, version, status)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		p.PublicModel, nullIfEmpty(p.SKUCode), p.Currency, p.InputPrice.StringFixed(8), p.OutputPrice.StringFixed(8),
+		nullDecimal(p.HasUnit, p.UnitPrice), p.Version, PriceDraft)
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
+}
+
+func (s *Store) UpdateDraft(ctx context.Context, p PricePlan) error {
+	res, err := s.DB.ExecContext(ctx, `
+		UPDATE price_plan
+		SET sku_code = ?, currency = ?, input_price = ?, output_price = ?, unit_price = ?
+		WHERE id = ? AND status = ?`,
+		nullIfEmpty(p.SKUCode), p.Currency, p.InputPrice.StringFixed(8), p.OutputPrice.StringFixed(8),
+		nullDecimal(p.HasUnit, p.UnitPrice), p.ID, PriceDraft)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return ErrNotDraft
+	}
+	return nil
+}
+
+func (s *Store) PublishPrice(ctx context.Context, id int64, at time.Time) error {
+	res, err := s.DB.ExecContext(ctx, `
+		UPDATE price_plan SET status = ?, effective_from = ?
+		WHERE id = ? AND status = ?`, PricePublished, at, id, PriceDraft)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return ErrAlreadyPublished
+	}
+	return nil
+}
+
+const accountSelect = `
+	SELECT a.account_id, a.tenant_id, IFNULL(t.name, ''), a.currency,
+	       a.available_credit, a.frozen_credit, a.credit_limit, a.status, a.version,
+	       a.created_at, a.updated_at
+	FROM accounts a
+	LEFT JOIN tenant t ON t.id = a.tenant_id`
+
+const holdSelect = `
+	SELECT h.hold_id, h.account_id, h.tenant_id, h.request_id, IFNULL(h.model, ''),
+	       h.cost_est, h.cost_real, h.status, h.expire_at, h.created_at
+	FROM holds h`
+
+const ledgerSelect = `
+	SELECT l.id, l.account_id, l.tenant_id, IFNULL(l.request_id, ''), IFNULL(l.hold_id, ''),
+	       l.type, l.amount, l.currency, l.input_tokens, l.output_tokens,
+	       IFNULL(l.price_version, 0), l.status, l.created_at
+	FROM ledger l`
+
+const priceSelect = `
+	SELECT id, public_model, IFNULL(sku_code, ''), currency, input_price, output_price, unit_price,
+	       version, status, effective_from, created_at, updated_at
+	FROM price_plan`
+
+type scanner interface {
+	Scan(dest ...any) error
+}
+
+func scanAccount(sc scanner) (Account, error) {
+	var a Account
+	var limit sql.NullString
+	err := sc.Scan(
+		&a.AccountID, &a.TenantID, &a.TenantName, &a.Currency,
+		decimalScan(&a.AvailableCredit), decimalScan(&a.FrozenCredit), &limit,
+		&a.Status, &a.Version, &a.CreatedAt, &a.UpdatedAt,
+	)
+	if err != nil {
+		return Account{}, err
+	}
+	if limit.Valid && strings.TrimSpace(limit.String) != "" {
+		a.CreditLimit = dec(limit.String)
+		a.HasCreditLimit = true
+	}
+	return a, nil
+}
+
+func scanHold(sc scanner) (Hold, error) {
+	var h Hold
+	var real sql.NullString
+	err := sc.Scan(&h.HoldID, &h.AccountID, &h.TenantID, &h.RequestID, &h.Model,
+		decimalScan(&h.CostEst), &real, &h.Status, &h.ExpireAt, &h.CreatedAt)
+	if err != nil {
+		return Hold{}, err
+	}
+	if real.Valid && strings.TrimSpace(real.String) != "" {
+		h.CostReal = dec(real.String)
+		h.HasReal = true
+	}
+	return h, nil
+}
+
+func scanLedger(sc scanner) (Ledger, error) {
+	var l Ledger
+	err := sc.Scan(&l.ID, &l.AccountID, &l.TenantID, &l.RequestID, &l.HoldID,
+		&l.Type, decimalScan(&l.Amount), &l.Currency, &l.InputTokens, &l.OutputTokens,
+		&l.PriceVersion, &l.Status, &l.CreatedAt)
+	return l, err
+}
+
+func scanPrice(sc scanner) (PricePlan, error) {
+	var p PricePlan
+	var unit sql.NullString
+	var eff sql.NullTime
+	err := sc.Scan(&p.ID, &p.PublicModel, &p.SKUCode, &p.Currency,
+		decimalScan(&p.InputPrice), decimalScan(&p.OutputPrice), &unit,
+		&p.Version, &p.Status, &eff, &p.CreatedAt, &p.UpdatedAt)
+	if err != nil {
+		return PricePlan{}, err
+	}
+	if unit.Valid && strings.TrimSpace(unit.String) != "" {
+		p.UnitPrice = dec(unit.String)
+		p.HasUnit = true
+	}
+	if eff.Valid {
+		p.EffectiveFrom = eff.Time
+		p.HasEffective = true
+	}
+	return p, nil
+}
+
+type decDest struct{ d *decimal.Decimal }
+
+func decimalScan(d *decimal.Decimal) sql.Scanner {
+	return decDest{d: d}
+}
+
+func (d decDest) Scan(src any) error {
+	if d.d == nil {
+		return nil
+	}
+	switch v := src.(type) {
+	case nil:
+		*d.d = zero
+		return nil
+	case []byte:
+		*d.d = dec(string(v))
+		return nil
+	case string:
+		*d.d = dec(v)
+		return nil
+	default:
+		return fmt.Errorf("cannot scan %T into decimal", src)
+	}
+}
+
+func nullIfEmpty(s string) any {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return nil
+	}
+	return s
+}
+
+func nullDecimal(ok bool, d decimal.Decimal) any {
+	if !ok {
+		return nil
+	}
+	return d.StringFixed(8)
+}
+
+func isDup(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "duplicate") || strings.Contains(msg, "unique")
+}
+
+func isNoRows(err error) bool {
+	return errors.Is(err, sql.ErrNoRows)
+}

@@ -1,0 +1,567 @@
+package commerce
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"strings"
+	"time"
+
+	"github.com/shopspring/decimal"
+)
+
+type Store struct {
+	DB *sql.DB
+}
+
+func NewStore(db *sql.DB) *Store {
+	return &Store{DB: db}
+}
+
+func (s *Store) TenantCurrency(ctx context.Context, tenantID int64) (string, error) {
+	var cur sql.NullString
+	err := s.DB.QueryRowContext(ctx, `SELECT settlement_currency FROM tenant WHERE id = ?`, tenantID).Scan(&cur)
+	if err != nil {
+		return "", err
+	}
+	if !cur.Valid || strings.TrimSpace(cur.String) == "" {
+		return DefaultCurrency, nil
+	}
+	return strings.ToUpper(strings.TrimSpace(cur.String)), nil
+}
+
+func (s *Store) InsertRecharge(ctx context.Context, tx *sql.Tx, r Recharge) error {
+	_, err := tx.ExecContext(ctx, `
+		INSERT INTO recharge (recharge_no, tenant_id, amount, currency, status, payment_no)
+		VALUES (?, ?, ?, ?, ?, ?)`,
+		r.RechargeNo, r.TenantID, r.Amount.StringFixed(8), r.Currency, r.Status, nullIfEmpty(r.PaymentNo))
+	return err
+}
+
+func (s *Store) GetRecharge(ctx context.Context, no string) (Recharge, error) {
+	return scanRecharge(s.DB.QueryRowContext(ctx, rechargeSelect+` WHERE r.recharge_no = ?`, no))
+}
+
+func (s *Store) GetRechargeTx(ctx context.Context, tx *sql.Tx, no string) (Recharge, error) {
+	return scanRecharge(tx.QueryRowContext(ctx, rechargeSelect+` WHERE r.recharge_no = ? FOR UPDATE`, no))
+}
+
+func (s *Store) ListRecharges(ctx context.Context, f ListFilter) ([]Recharge, int, error) {
+	where := []string{"1=1"}
+	args := []any{}
+	if f.TenantID > 0 {
+		where = append(where, "r.tenant_id = ?")
+		args = append(args, f.TenantID)
+	}
+	if f.Status != "" {
+		where = append(where, "r.status = ?")
+		args = append(args, f.Status)
+	}
+	clause := strings.Join(where, " AND ")
+	var total int
+	if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM recharge r WHERE `+clause, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	limit, offset := f.LimitOffset()
+	qargs := append(append([]any{}, args...), limit, offset)
+	rows, err := s.DB.QueryContext(ctx, rechargeSelect+` WHERE `+clause+` ORDER BY r.created_at DESC LIMIT ? OFFSET ?`, qargs...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	out := make([]Recharge, 0)
+	for rows.Next() {
+		r, err := scanRecharge(rows)
+		if err != nil {
+			return nil, 0, err
+		}
+		out = append(out, r)
+	}
+	return out, total, rows.Err()
+}
+
+func (s *Store) InsertOrder(ctx context.Context, tx *sql.Tx, o Order) error {
+	_, err := tx.ExecContext(ctx, `
+		INSERT INTO `+"`order`"+` (order_no, tenant_id, order_type, total_amount, currency, status)
+		VALUES (?, ?, ?, ?, ?, ?)`,
+		o.OrderNo, o.TenantID, o.OrderType, o.TotalAmount.StringFixed(8), o.Currency, o.Status)
+	if err != nil {
+		return err
+	}
+	for _, it := range o.Items {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO order_item (order_no, sku_code, quantity, unit_price, amount)
+			VALUES (?, ?, ?, ?, ?)`,
+			o.OrderNo, it.SKUCode, it.Quantity.String(), it.UnitPrice.StringFixed(8), it.Amount.StringFixed(8)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Store) GetOrder(ctx context.Context, no string) (Order, error) {
+	o, err := scanOrder(s.DB.QueryRowContext(ctx, orderSelect+` WHERE o.order_no = ?`, no))
+	if err != nil {
+		return Order{}, err
+	}
+	items, err := s.listItems(ctx, s.DB, no)
+	if err != nil {
+		return Order{}, err
+	}
+	o.Items = items
+	pays, err := s.listPaymentsByOrder(ctx, s.DB, no)
+	if err != nil {
+		return Order{}, err
+	}
+	o.Payments = pays
+	return o, nil
+}
+
+func (s *Store) GetOrderTx(ctx context.Context, tx *sql.Tx, no string) (Order, error) {
+	o, err := scanOrder(tx.QueryRowContext(ctx, orderSelect+` WHERE o.order_no = ? FOR UPDATE`, no))
+	if err != nil {
+		return Order{}, err
+	}
+	items, err := s.listItems(ctx, tx, no)
+	if err != nil {
+		return Order{}, err
+	}
+	o.Items = items
+	return o, nil
+}
+
+func (s *Store) ListOrders(ctx context.Context, f ListFilter) ([]Order, int, error) {
+	where := []string{"1=1"}
+	args := []any{}
+	if f.TenantID > 0 {
+		where = append(where, "o.tenant_id = ?")
+		args = append(args, f.TenantID)
+	}
+	if f.Status != "" {
+		where = append(where, "o.status = ?")
+		args = append(args, f.Status)
+	}
+	clause := strings.Join(where, " AND ")
+	var total int
+	if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+"`order`"+` o WHERE `+clause, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	limit, offset := f.LimitOffset()
+	qargs := append(append([]any{}, args...), limit, offset)
+	rows, err := s.DB.QueryContext(ctx, orderSelect+` WHERE `+clause+` ORDER BY o.created_at DESC LIMIT ? OFFSET ?`, qargs...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	out := make([]Order, 0)
+	for rows.Next() {
+		o, err := scanOrder(rows)
+		if err != nil {
+			return nil, 0, err
+		}
+		out = append(out, o)
+	}
+	for i := range out {
+		items, err := s.listItems(ctx, s.DB, out[i].OrderNo)
+		if err != nil {
+			return nil, 0, err
+		}
+		out[i].Items = items
+	}
+	return out, total, rows.Err()
+}
+
+func (s *Store) InsertPayment(ctx context.Context, tx *sql.Tx, p Payment) error {
+	_, err := tx.ExecContext(ctx, `
+		INSERT INTO payment_record (payment_no, recharge_no, order_no, tenant_id, psp, amount, currency, status, callback_received, settled)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		p.PaymentNo, nullIfEmpty(p.RechargeNo), nullIfEmpty(p.OrderNo), p.TenantID, p.PSP,
+		p.Amount.StringFixed(8), p.Currency, p.Status, boolToInt(p.CallbackReceived), boolToInt(p.Settled))
+	return err
+}
+
+func (s *Store) GetPayment(ctx context.Context, no string) (Payment, error) {
+	return scanPayment(s.DB.QueryRowContext(ctx, paymentSelect+` WHERE payment_no = ?`, no))
+}
+
+func (s *Store) GetPaymentTx(ctx context.Context, tx *sql.Tx, no string) (Payment, error) {
+	return scanPayment(tx.QueryRowContext(ctx, paymentSelect+` WHERE payment_no = ? FOR UPDATE`, no))
+}
+
+func (s *Store) GetLatestPaymentTx(ctx context.Context, tx *sql.Tx, rechargeNo, orderNo string) (Payment, error) {
+	q := paymentSelect + ` WHERE 1=1`
+	args := []any{}
+	if rechargeNo != "" {
+		q += ` AND recharge_no = ?`
+		args = append(args, rechargeNo)
+	}
+	if orderNo != "" {
+		q += ` AND order_no = ?`
+		args = append(args, orderNo)
+	}
+	q += ` ORDER BY created_at DESC LIMIT 1 FOR UPDATE`
+	return scanPayment(tx.QueryRowContext(ctx, q, args...))
+}
+
+func (s *Store) FindOpenPayment(ctx context.Context, tx *sql.Tx, rechargeNo, orderNo string) (Payment, error) {
+	q := paymentSelect + ` WHERE status = ?`
+	args := []any{PayCreated}
+	if rechargeNo != "" {
+		q += ` AND recharge_no = ?`
+		args = append(args, rechargeNo)
+	}
+	if orderNo != "" {
+		q += ` AND order_no = ?`
+		args = append(args, orderNo)
+	}
+	q += ` ORDER BY created_at DESC LIMIT 1 FOR UPDATE`
+	return scanPayment(tx.QueryRowContext(ctx, q, args...))
+}
+
+func (s *Store) InsertIdem(ctx context.Context, tx *sql.Tx, key, typ, status, hash, resource string) error {
+	_, err := tx.ExecContext(ctx, `
+		INSERT INTO idempotency_record (idem_key, idem_type, biz_status, request_body_hash, resource_no)
+		VALUES (?, ?, ?, ?, ?)`, key, typ, status, nullIfEmpty(hash), nullIfEmpty(resource))
+	return err
+}
+
+func (s *Store) GetIdem(ctx context.Context, key, typ string) (status, hash, resource string, ok bool, err error) {
+	var st, h, res sql.NullString
+	err = s.DB.QueryRowContext(ctx, `
+		SELECT biz_status, request_body_hash, resource_no
+		FROM idempotency_record WHERE idem_key = ? AND idem_type = ?`, key, typ).Scan(&st, &h, &res)
+	if err == sql.ErrNoRows {
+		return "", "", "", false, nil
+	}
+	if err != nil {
+		return "", "", "", false, err
+	}
+	return st.String, h.String, res.String, true, nil
+}
+
+func (s *Store) GetBill(ctx context.Context, no string) (Bill, error) {
+	b, err := scanBill(s.DB.QueryRowContext(ctx, billSelect+` WHERE b.bill_no = ?`, no))
+	if err != nil {
+		return Bill{}, err
+	}
+	lines, err := s.listBillLines(ctx, no)
+	if err != nil {
+		return Bill{}, err
+	}
+	b.Lines = lines
+	return b, nil
+}
+
+func (s *Store) GetBillByPeriod(ctx context.Context, tenantID int64, start time.Time) (Bill, error) {
+	b, err := scanBill(s.DB.QueryRowContext(ctx, billSelect+` WHERE b.tenant_id = ? AND b.period_start = ?`, tenantID, start))
+	if err != nil {
+		return Bill{}, err
+	}
+	lines, err := s.listBillLines(ctx, b.BillNo)
+	if err != nil {
+		return Bill{}, err
+	}
+	b.Lines = lines
+	return b, nil
+}
+
+func (s *Store) ListBills(ctx context.Context, f ListFilter) ([]Bill, int, error) {
+	where := []string{"1=1"}
+	args := []any{}
+	if f.TenantID > 0 {
+		where = append(where, "b.tenant_id = ?")
+		args = append(args, f.TenantID)
+	}
+	if f.Status != "" {
+		where = append(where, "b.status = ?")
+		args = append(args, f.Status)
+	}
+	clause := strings.Join(where, " AND ")
+	var total int
+	if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM billing_record b WHERE `+clause, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	limit, offset := f.LimitOffset()
+	qargs := append(append([]any{}, args...), limit, offset)
+	rows, err := s.DB.QueryContext(ctx, billSelect+` WHERE `+clause+` ORDER BY b.period_start DESC, b.tenant_id ASC LIMIT ? OFFSET ?`, qargs...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	out := make([]Bill, 0)
+	for rows.Next() {
+		b, err := scanBill(rows)
+		if err != nil {
+			return nil, 0, err
+		}
+		out = append(out, b)
+	}
+	return out, total, rows.Err()
+}
+
+func (s *Store) InsertBill(ctx context.Context, tx *sql.Tx, b Bill) error {
+	_, err := tx.ExecContext(ctx, `
+		INSERT INTO billing_record (
+			bill_no, tenant_id, billing_cycle, period_start, period_end, currency,
+			token_cost, compute_cost, storage_cost, network_cost, total_amount,
+			status, reconciliation_status, invoice_status
+		) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, 0, ?, ?, ?, ?)`,
+		b.BillNo, b.TenantID, b.BillingCycle, b.PeriodStart, b.PeriodEnd, b.Currency,
+		b.TokenCost.StringFixed(8), b.TotalAmount.StringFixed(8), b.Status, b.ReconciliationStatus, InvoiceNone)
+	if err != nil {
+		return err
+	}
+	for _, ln := range b.Lines {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO billing_record_line (bill_no, model, request_count, total_tokens, token_cost)
+			VALUES (?, ?, ?, ?, ?)`,
+			b.BillNo, ln.Model, ln.RequestCount, ln.TotalTokens, ln.TokenCost.StringFixed(8)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Store) UpdateBillRecon(ctx context.Context, billNo, status string) error {
+	_, err := s.DB.ExecContext(ctx, `UPDATE billing_record SET reconciliation_status = ? WHERE bill_no = ?`, status, billNo)
+	return err
+}
+
+func (s *Store) MarkBillPaid(ctx context.Context, billNo string, at time.Time) error {
+	res, err := s.DB.ExecContext(ctx, `
+		UPDATE billing_record SET status = ?, paid_at = ? WHERE bill_no = ? AND status = ?`,
+		BillPaid, at, billNo, BillBilled)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return ErrBillNotBilled
+	}
+	return nil
+}
+
+func (s *Store) listBillLines(ctx context.Context, billNo string) ([]BillLine, error) {
+	rows, err := s.DB.QueryContext(ctx, `
+		SELECT model, request_count, total_tokens, token_cost
+		FROM billing_record_line WHERE bill_no = ? ORDER BY token_cost DESC`, billNo)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]BillLine, 0)
+	for rows.Next() {
+		var ln BillLine
+		var amt string
+		if err := rows.Scan(&ln.Model, &ln.RequestCount, &ln.TotalTokens, &amt); err != nil {
+			return nil, err
+		}
+		ln.TokenCost = dec(amt)
+		out = append(out, ln)
+	}
+	return out, rows.Err()
+}
+
+type queryer interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
+func (s *Store) listItems(ctx context.Context, q queryer, orderNo string) ([]OrderItem, error) {
+	rows, err := q.QueryContext(ctx, `
+		SELECT id, order_no, sku_code, quantity, unit_price, amount
+		FROM order_item WHERE order_no = ? ORDER BY id ASC`, orderNo)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]OrderItem, 0)
+	for rows.Next() {
+		var it OrderItem
+		var qty, unit, amt string
+		if err := rows.Scan(&it.ID, &it.OrderNo, &it.SKUCode, &qty, &unit, &amt); err != nil {
+			return nil, err
+		}
+		it.Quantity = dec(qty)
+		it.UnitPrice = dec(unit)
+		it.Amount = dec(amt)
+		out = append(out, it)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) listPaymentsByOrder(ctx context.Context, q queryer, orderNo string) ([]Payment, error) {
+	rows, err := q.QueryContext(ctx, paymentSelect+` WHERE order_no = ? ORDER BY created_at ASC`, orderNo)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]Payment, 0)
+	for rows.Next() {
+		p, err := scanPayment(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+const rechargeSelect = `
+	SELECT r.recharge_no, r.tenant_id, IFNULL(t.name, ''), r.amount, r.currency, r.status,
+	       IFNULL(r.payment_no, ''), r.confirmed_at, r.created_at, r.updated_at
+	FROM recharge r
+	LEFT JOIN tenant t ON t.id = r.tenant_id`
+
+const orderSelect = `
+	SELECT o.order_no, o.tenant_id, IFNULL(t.name, ''), o.order_type, o.total_amount, o.currency, o.status,
+	       o.paid_at, o.completed_at, o.closed_at, IFNULL(o.close_reason, ''), o.created_at, o.updated_at
+	FROM ` + "`order`" + ` o
+	LEFT JOIN tenant t ON t.id = o.tenant_id`
+
+const paymentSelect = `
+	SELECT payment_no, IFNULL(recharge_no, ''), IFNULL(order_no, ''), tenant_id, psp, amount, currency,
+	       status, callback_received, settled, paid_at, created_at, updated_at
+	FROM payment_record`
+
+const billSelect = `
+	SELECT b.bill_no, b.tenant_id, IFNULL(t.name, ''), b.billing_cycle, b.period_start, b.period_end, b.currency,
+	       b.token_cost, b.compute_cost, b.storage_cost, b.network_cost, b.total_amount, b.status,
+	       b.paid_at, b.reconciliation_status, b.invoice_status, b.created_at, b.updated_at
+	FROM billing_record b
+	LEFT JOIN tenant t ON t.id = b.tenant_id`
+
+type scanner interface {
+	Scan(dest ...any) error
+}
+
+func scanRecharge(sc scanner) (Recharge, error) {
+	var r Recharge
+	var confirm sql.NullTime
+	var amt string
+	err := sc.Scan(&r.RechargeNo, &r.TenantID, &r.TenantName, &amt, &r.Currency, &r.Status,
+		&r.PaymentNo, &confirm, &r.CreatedAt, &r.UpdatedAt)
+	if err != nil {
+		return Recharge{}, err
+	}
+	r.Amount = dec(amt)
+	if confirm.Valid {
+		r.ConfirmedAt = confirm.Time
+		r.HasConfirm = true
+	}
+	return r, nil
+}
+
+func scanOrder(sc scanner) (Order, error) {
+	var o Order
+	var paid, completed, closed sql.NullTime
+	var amt string
+	err := sc.Scan(&o.OrderNo, &o.TenantID, &o.TenantName, &o.OrderType, &amt, &o.Currency, &o.Status,
+		&paid, &completed, &closed, &o.CloseReason, &o.CreatedAt, &o.UpdatedAt)
+	if err != nil {
+		return Order{}, err
+	}
+	o.TotalAmount = dec(amt)
+	if paid.Valid {
+		o.PaidAt = paid.Time
+		o.HasPaid = true
+	}
+	if completed.Valid {
+		o.CompletedAt = completed.Time
+		o.HasComplete = true
+	}
+	if closed.Valid {
+		o.ClosedAt = closed.Time
+		o.HasClosed = true
+	}
+	return o, nil
+}
+
+func scanPayment(sc scanner) (Payment, error) {
+	var p Payment
+	var amt string
+	var cb, settled int
+	var paid sql.NullTime
+	err := sc.Scan(&p.PaymentNo, &p.RechargeNo, &p.OrderNo, &p.TenantID, &p.PSP, &amt, &p.Currency,
+		&p.Status, &cb, &settled, &paid, &p.CreatedAt, &p.UpdatedAt)
+	if err != nil {
+		return Payment{}, err
+	}
+	p.Amount = dec(amt)
+	p.CallbackReceived = cb != 0
+	p.Settled = settled != 0
+	if paid.Valid {
+		p.PaidAt = paid.Time
+		p.HasPaid = true
+	}
+	return p, nil
+}
+
+func scanBill(sc scanner) (Bill, error) {
+	var b Bill
+	var token, compute, storage, network, total string
+	var paid sql.NullTime
+	err := sc.Scan(&b.BillNo, &b.TenantID, &b.TenantName, &b.BillingCycle, &b.PeriodStart, &b.PeriodEnd, &b.Currency,
+		&token, &compute, &storage, &network, &total, &b.Status, &paid, &b.ReconciliationStatus, &b.InvoiceStatus,
+		&b.CreatedAt, &b.UpdatedAt)
+	if err != nil {
+		return Bill{}, err
+	}
+	b.TokenCost = dec(token)
+	b.ComputeCost = dec(compute)
+	b.StorageCost = dec(storage)
+	b.NetworkCost = dec(network)
+	b.TotalAmount = dec(total)
+	if paid.Valid {
+		b.PaidAt = paid.Time
+		b.HasPaid = true
+	}
+	return b, nil
+}
+
+func hashBody(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:])
+}
+
+func nullIfEmpty(s string) any {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return nil
+	}
+	return s
+}
+
+func boolToInt(v bool) int {
+	if v {
+		return 1
+	}
+	return 0
+}
+
+func dec(s string) decimal.Decimal {
+	d, err := decimal.NewFromString(strings.TrimSpace(s))
+	if err != nil {
+		return decimal.Zero
+	}
+	return d
+}
+
+func isDup(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "duplicate") || strings.Contains(msg, "unique")
+}
+
+func isNoRows(err error) bool {
+	return err == sql.ErrNoRows
+}
+
+func wrapNotFound(err error) error {
+	if isNoRows(err) {
+		return ErrNotFound
+	}
+	return err
+}

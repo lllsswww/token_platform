@@ -1,0 +1,265 @@
+<template>
+  <section class="hero-row">
+    <article class="hero-card">
+      <div class="stat-kicker">本期应付（已出账未付）</div>
+      <div class="hero-money amt-frozen">{{ formatMoney(payableSum) }}</div>
+      <p class="muted tiny">账单从 CHARGE 汇总，不能手填金额。</p>
+    </article>
+    <article class="hero-card">
+      <div class="stat-kicker">已出账张数</div>
+      <div class="hero-money">{{ billedCount }}</div>
+      <p class="muted tiny">更正走下一期，不改已出账金额。</p>
+    </article>
+    <article class="hero-card">
+      <div class="stat-kicker">对账异常</div>
+      <div class="hero-money" :class="{ 'amt-frozen': mismatchCount }">{{ mismatchCount }}</div>
+      <p class="muted tiny">差异只告警和标记 mismatched，系统不会自动改账。</p>
+    </article>
+  </section>
+
+  <section class="card">
+    <div v-if="error" class="alert err">{{ error }}</div>
+    <div v-if="notice" class="alert ok">{{ notice }}</div>
+
+    <form class="inset-form" @submit.prevent="generate">
+      <div class="grid2">
+        <div v-if="canPickTenant">
+          <label>租户</label>
+          <select v-model="form.tenant_id" required>
+            <option value="" disabled>选择租户</option>
+            <option v-for="t in tenants" :key="t.id" :value="String(t.id)">{{ t.name }}</option>
+          </select>
+        </div>
+        <div>
+          <label>账期</label>
+          <input v-model="form.period" type="month" required />
+        </div>
+      </div>
+      <p class="muted tiny" style="margin-top:10px;">后台每 15 分钟也会扫上一个完整月。同一账期重复出账会返回已有账单，金额不会被改掉。</p>
+      <div class="actions" style="margin-top: 14px;">
+        <button class="btn" type="submit" :disabled="saving">按账期出账</button>
+      </div>
+    </form>
+
+    <div class="bill-list">
+      <article v-if="!loading && items.length === 0" class="empty-board" style="padding: 28px 8px;">
+        <p class="lead">还没有账单。等有 CHARGE 流水后，选一个账期出账。</p>
+      </article>
+      <article v-for="row in items" :key="row.bill_no" class="bill-card" :class="{ open: open === row.bill_no }">
+        <header class="bill-card-head" @click="toggle(row)">
+          <div>
+            <div class="account-name">{{ row.period_label }} · {{ row.tenant_name || ('租户 #' + row.tenant_id) }}</div>
+            <div class="muted tiny mono">{{ row.bill_no }}</div>
+          </div>
+          <div class="bill-head-meta">
+            <span class="badge" :class="statusClass(row.status)">{{ statusLabel(row.status) }}</span>
+            <span class="badge" :class="row.reconciliation_status === 'matched' ? 'on' : (row.reconciliation_status === 'mismatched' ? 'danger-badge' : 'warn')">
+              {{ reconLabel(row.reconciliation_status) }}
+            </span>
+            <div class="stat-value money">{{ formatMoney(row.total_amount) }}</div>
+          </div>
+        </header>
+        <div v-if="open === row.bill_no" class="bill-detail">
+          <div class="usage-strip">
+            <div>
+              <span class="stat-kicker">Token</span>
+              <strong class="money">{{ formatMoney(row.token_cost) }}</strong>
+            </div>
+            <div>
+              <span class="stat-kicker">Compute</span>
+              <strong class="money">{{ formatMoney(row.compute_cost) }}</strong>
+            </div>
+            <div>
+              <span class="stat-kicker">Storage</span>
+              <strong class="money">{{ formatMoney(row.storage_cost) }}</strong>
+            </div>
+            <div>
+              <span class="stat-kicker">Network</span>
+              <strong class="money">{{ formatMoney(row.network_cost) }}</strong>
+            </div>
+          </div>
+          <p class="muted tiny">后三类本阶段为 0。发票状态固定 none，本阶段不开票。</p>
+
+          <h2 class="section-label">按模型明细</h2>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>模型</th>
+                  <th class="num">请求</th>
+                  <th class="num">tokens</th>
+                  <th class="num">金额</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-if="!(detail.lines || []).length">
+                  <td colspan="4" class="muted">这个账期没有 CHARGE，总额为 0。</td>
+                </tr>
+                <tr v-for="ln in detail.lines || []" :key="ln.model">
+                  <td class="mono">{{ ln.model }}</td>
+                  <td class="num">{{ ln.request_count }}</td>
+                  <td class="num mono">{{ ln.total_tokens }}</td>
+                  <td class="num money">{{ formatMoney(ln.token_cost) }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div v-if="detail.recon" class="recon-box" :class="detail.recon.matched ? 'ok' : 'err'">
+            <div><strong>用量 tokens</strong> {{ detail.recon.usage_tokens }}</div>
+            <div><strong>流水 tokens</strong> {{ detail.recon.ledger_tokens }}</div>
+            <div><strong>流水金额</strong> {{ formatMoney(detail.recon.ledger_amount) }}</div>
+            <div><strong>账单金额</strong> {{ formatMoney(detail.recon.bill_amount) }}</div>
+            <div><strong>金额差</strong> {{ formatMoney(detail.recon.amount_gap) }}</div>
+            <div><strong>token 差</strong> {{ detail.recon.token_gap }}</div>
+          </div>
+
+          <div class="actions" style="justify-content:flex-start; margin-top: 12px;">
+            <button class="btn secondary btn-sm" type="button" :disabled="busy === row.bill_no" @click="recon(row)">重新对账</button>
+            <button
+              v-if="row.status === 'billed'"
+              class="btn btn-sm"
+              type="button"
+              :disabled="busy === row.bill_no"
+              @click="markPaid(row)"
+            >标记已支付</button>
+          </div>
+        </div>
+      </article>
+    </div>
+  </section>
+</template>
+
+<script setup>
+import { computed, onMounted, reactive, ref } from 'vue'
+import { api } from '../api'
+import { hasCap, session } from '../auth'
+
+const items = ref([])
+const tenants = ref([])
+const detail = ref({})
+const open = ref('')
+const error = ref('')
+const notice = ref('')
+const loading = ref(false)
+const saving = ref(false)
+const busy = ref('')
+const form = reactive({
+  tenant_id: '',
+  period: defaultPeriod(),
+})
+const canPickTenant = computed(() => hasCap('tenant.read') && session.data_scope?.type !== 'tenant')
+const payableSum = computed(() => items.value.filter((x) => x.status === 'billed').reduce((n, x) => n + Number(x.total_amount || 0), 0))
+const billedCount = computed(() => items.value.filter((x) => x.status !== 'unbilled').length)
+const mismatchCount = computed(() => items.value.filter((x) => x.reconciliation_status === 'mismatched').length)
+
+function defaultPeriod() {
+  const d = new Date()
+  d.setDate(1)
+  d.setMonth(d.getMonth() - 1)
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
+}
+
+function formatMoney(v) {
+  const n = Number(v)
+  if (Number.isFinite(n)) return n.toFixed(4)
+  return v || '0.0000'
+}
+
+function statusLabel(s) {
+  if (s === 'paid') return '已支付'
+  if (s === 'billed') return '已出账'
+  return '未出账'
+}
+
+function statusClass(s) {
+  if (s === 'paid') return 'on'
+  if (s === 'billed') return 'tone-available'
+  return 'off'
+}
+
+function reconLabel(s) {
+  if (s === 'matched') return '勾稽一致'
+  if (s === 'mismatched') return '勾稽差异'
+  return '待对账'
+}
+
+async function reload() {
+  loading.value = true
+  error.value = ''
+  try {
+    const data = await api.listBills('page_size=50')
+    items.value = data.items || []
+  } catch (e) {
+    error.value = e.message
+  } finally {
+    loading.value = false
+  }
+}
+
+async function generate() {
+  saving.value = true
+  error.value = ''
+  notice.value = ''
+  try {
+    const tenantId = Number(form.tenant_id || session.data_scope?.tenant_id)
+    const row = await api.generateBill({ tenant_id: tenantId, period: form.period })
+    notice.value = `已出账 ${row.bill_no}，总额 ${formatMoney(row.total_amount)}`
+    await reload()
+    await toggle(row)
+  } catch (e) {
+    error.value = e.message
+  } finally {
+    saving.value = false
+  }
+}
+
+async function toggle(row) {
+  if (open.value === row.bill_no) {
+    open.value = ''
+    return
+  }
+  open.value = row.bill_no
+  try {
+    detail.value = await api.getBill(row.bill_no)
+  } catch (e) {
+    error.value = e.message
+  }
+}
+
+async function recon(row) {
+  busy.value = row.bill_no
+  error.value = ''
+  try {
+    detail.value = await api.reconcileBill(row.bill_no)
+    notice.value = detail.value.recon?.matched ? '勾稽一致' : '已标记 mismatched，金额未改'
+    await reload()
+  } catch (e) {
+    error.value = e.message
+  } finally {
+    busy.value = ''
+  }
+}
+
+async function markPaid(row) {
+  if (!window.confirm(`将账单 ${row.bill_no} 标记为已支付？这只改账单状态，不会再扣一次余额。`)) return
+  busy.value = row.bill_no
+  error.value = ''
+  try {
+    detail.value = await api.markBillPaid(row.bill_no)
+    notice.value = '账单已标记支付'
+    await reload()
+  } catch (e) {
+    error.value = e.message
+  } finally {
+    busy.value = ''
+  }
+}
+
+onMounted(async () => {
+  if (hasCap('tenant.read')) {
+    try { tenants.value = (await api.listTenants()).items || [] } catch { tenants.value = [] }
+  }
+  await reload()
+})
+</script>

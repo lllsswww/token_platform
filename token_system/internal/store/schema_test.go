@@ -29,6 +29,63 @@ func TestUsageEventSchemaHasNoCostAmount(t *testing.T) {
 	}
 }
 
+func TestPhase09CommerceTables(t *testing.T) {
+	if tableDDL(schemaSQL, "product_package") != "" {
+		t.Fatal("product_package must not be created")
+	}
+	tenant := tableDDL(schemaSQL, "tenant")
+	if strings.Contains(strings.ToLower(tenant), "balance") {
+		t.Fatal("tenant must not have balance")
+	}
+	if !strings.Contains(tenant, "billing_cycle") || !strings.Contains(tenant, "settlement_currency") {
+		t.Fatal("tenant must gain billing_cycle and settlement_currency in phase 09")
+	}
+	for _, name := range []string{"recharge", "payment_record", "order_item", "billing_record", "idempotency_record"} {
+		if tableDDL(schemaSQL, name) == "" {
+			t.Fatalf("%s missing", name)
+		}
+	}
+	if !strings.Contains(schemaSQL, "CREATE TABLE IF NOT EXISTS `order`") {
+		t.Fatal("order table missing")
+	}
+	bill := tableDDL(schemaSQL, "billing_record")
+	for _, col := range []string{"token_cost", "compute_cost", "storage_cost", "network_cost", "reconciliation_status", "invoice_status"} {
+		if !strings.Contains(bill, col) {
+			t.Fatalf("billing_record missing %s", col)
+		}
+	}
+	if strings.Contains(strings.ToLower(bill), "request_id") {
+		t.Fatal("billing_record is a period report, not request-level")
+	}
+	idem := tableDDL(schemaSQL, "idempotency_record")
+	if !strings.Contains(idem, "idem_type") {
+		t.Fatal("idempotency_record missing idem_type")
+	}
+}
+
+func TestPhase08FundsTables(t *testing.T) {
+	if tableDDL(schemaSQL, "pricing_config") != "" {
+		t.Fatal("pricing_config must not be created")
+	}
+	tenant := tableDDL(schemaSQL, "tenant")
+	if strings.Contains(strings.ToLower(tenant), "balance") {
+		t.Fatal("tenant must not have balance")
+	}
+	holds := tableDDL(schemaSQL, "holds")
+	if holds == "" {
+		t.Fatal("holds missing")
+	}
+	if strings.Contains(holds, "model_id") {
+		t.Fatal("holds model column must be named model, not model_id")
+	}
+	if !strings.Contains(holds, " model ") && !strings.Contains(holds, "\n  model ") {
+		t.Fatal("holds must have model column")
+	}
+	if tableDDL(schemaSQL, "accounts") == "" || tableDDL(schemaSQL, "ledger") == "" || tableDDL(schemaSQL, "price_plan") == "" {
+		t.Fatal("accounts / ledger / price_plan required")
+	}
+}
+
 func tableDDL(sql, name string) string {
 	needle := "CREATE TABLE IF NOT EXISTS " + name
 	i := strings.Index(sql, needle)

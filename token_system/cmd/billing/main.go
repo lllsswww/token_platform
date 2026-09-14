@@ -1,0 +1,90 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"log"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"token_system/internal/appconf"
+	"token_system/internal/billing"
+	"token_system/internal/commerce"
+	"token_system/internal/store"
+	"token_system/internal/tokenstore"
+	"token_system/internal/usage"
+
+	"github.com/redis/go-redis/v9"
+)
+
+func main() {
+	cfg := appconf.Load()
+	st, err := store.Open(cfg.MySQLDSN)
+	if err != nil {
+		log.Fatalf("mysql: %v", err)
+	}
+	defer st.Close()
+	if err := st.Migrate(); err != nil {
+		log.Fatalf("migrate: %v", err)
+	}
+
+	billStore := billing.NewStore(st.DB)
+	if err := billStore.BackfillAccounts(context.Background()); err != nil {
+		log.Printf("billing backfill accounts: %v", err)
+	}
+	svc := billing.NewService(billStore)
+	svc.HoldTTL = cfg.HoldTTL
+	svc.AllowTestTopup = cfg.AllowTestTopup
+	com := commerce.NewService(commerce.NewStore(st.DB), svc)
+	if d, err := billing.ParseMoney(cfg.ReconThreshold); err == nil && !d.IsZero() {
+		com.Threshold = d
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	var rdb *redis.Client
+	if client, err := tokenstore.TryRedis(cfg.RedisAddr); err != nil {
+		log.Printf("billing redis unavailable (%v); sweeper will recycle by expire_at only", err)
+	} else {
+		rdb = client
+		defer rdb.Close()
+	}
+
+	go (&billing.Sweeper{Svc: svc, RDB: rdb, HoldTTL: cfg.HoldTTL}).Run(ctx)
+	go (&commerce.Job{Svc: com, RDB: rdb, Interval: cfg.BillJobInterval}).Run(ctx)
+	worker := &billing.Worker{Svc: svc, RDB: rdb}
+	go worker.Poll(ctx)
+
+	brokers := usage.ParseBrokers(cfg.KafkaBrokers)
+	if len(brokers) > 0 {
+		if err := usage.EnsureTopics(ctx, brokers, cfg.KafkaSettledTopic); err != nil {
+			log.Printf("billing settled topic: %v", err)
+		}
+		go worker.Consume(ctx, brokers, cfg.KafkaSettledTopic, cfg.KafkaBillingGroup)
+	} else {
+		log.Printf("billing kafka off; charge uses usage_event poller")
+	}
+
+	api := &billing.HTTPAPI{Svc: svc}
+	mux := api.Mux()
+	commerce.Register(mux, com)
+	hs := &http.Server{
+		Addr:              cfg.BillingAddr,
+		Handler:           mux,
+		ReadHeaderTimeout: 8 * time.Second,
+	}
+	go func() {
+		<-ctx.Done()
+		sh, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = hs.Shutdown(sh)
+	}()
+	log.Printf("billing domain listening on %s (funds SQL stays here; test_topup=%v)", cfg.BillingAddr, cfg.AllowTestTopup)
+	if err := hs.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		log.Fatal(err)
+	}
+}

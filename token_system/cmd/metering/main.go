@@ -39,7 +39,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	if err := usage.EnsureTopics(ctx, brokers, cfg.KafkaTopic, cfg.KafkaDLTTopic); err != nil {
+	if err := usage.EnsureTopics(ctx, brokers, cfg.KafkaTopic, cfg.KafkaDLTTopic, cfg.KafkaSettledTopic); err != nil {
 		log.Printf("metering topics: %v", err)
 	}
 
@@ -58,7 +58,14 @@ func main() {
 		defer dlt.Close()
 	}
 
-	proc := &metering.Processor{Sink: st, RDB: rdb, DLT: dlt}
+	var settled usage.Emitter
+	if se, err := usage.NewKafkaEmitter(brokers, cfg.KafkaSettledTopic); err != nil {
+		log.Printf("metering settled producer: %v", err)
+	} else {
+		settled = se
+		defer se.Close()
+	}
+	proc := &metering.Processor{Sink: st, RDB: rdb, DLT: dlt, Settled: settled}
 	reader := kafka.NewReader(kafka.ReaderConfig{
 		Brokers:        brokers,
 		GroupID:        cfg.KafkaGroup,

@@ -1,0 +1,46 @@
+package commerce
+
+import (
+	"testing"
+
+	"github.com/shopspring/decimal"
+)
+
+func TestOrderTimelineIncludesPaidAndCompleted(t *testing.T) {
+	o := Order{Status: OrderCompleted, HasPaid: true, HasComplete: true}
+	steps := orderTimeline(o)
+	if len(steps) < 3 {
+		t.Fatalf("steps=%d", len(steps))
+	}
+	if !steps[1].Done || !steps[2].Done {
+		t.Fatalf("%+v", steps)
+	}
+}
+
+func TestMapErrorCodes(t *testing.T) {
+	status, code, _ := MapError(ErrOrderPaymentRequired)
+	if status != 402 || code != "ORDER_PAYMENT_REQUIRED" {
+		t.Fatalf("%d %s", status, code)
+	}
+	status, code, _ = MapError(ErrOrderStatusInvalid)
+	if status != 400 || code != "ORDER_STATUS_INVALID" {
+		t.Fatalf("%d %s", status, code)
+	}
+}
+
+func TestBillNoStablePerTenantPeriod(t *testing.T) {
+	start, _, err := ParsePeriod("2026-09", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if billNo(3, start) != "BILL3-202609" {
+		t.Fatal(billNo(3, start))
+	}
+}
+
+func TestReconAmountUsesThreshold(t *testing.T) {
+	threshold := decimal.New(1, -8)
+	if !CompareMoney(decimal.RequireFromString("10.00000000"), decimal.RequireFromString("10.00000000"), threshold) {
+		t.Fatal("equal")
+	}
+}

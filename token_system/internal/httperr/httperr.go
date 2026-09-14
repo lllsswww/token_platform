@@ -8,16 +8,21 @@ import (
 )
 
 const (
-	CodeModelNotFound      = "MODEL_NOT_FOUND"
-	CodeBadGateway         = "BAD_GATEWAY"
-	CodeGatewayTimeout     = "GATEWAY_TIMEOUT"
-	CodeServiceUnavailable = "SERVICE_UNAVAILABLE"
-	CodeTokenInvalid       = "TOKEN_INVALID"
-	CodeTokenExpired       = "TOKEN_EXPIRED"
-	CodeTokenRevoked       = "TOKEN_REVOKED"
-	CodeTenantInactive     = "TENANT_INACTIVE"
-	CodeRateLimited        = "RATE_LIMITED"
-	CodeQuotaExceeded      = "QUOTA_EXCEEDED"
+	CodeModelNotFound        = "MODEL_NOT_FOUND"
+	CodeBadGateway           = "BAD_GATEWAY"
+	CodeGatewayTimeout       = "GATEWAY_TIMEOUT"
+	CodeServiceUnavailable   = "SERVICE_UNAVAILABLE"
+	CodeTokenInvalid         = "TOKEN_INVALID"
+	CodeTokenExpired         = "TOKEN_EXPIRED"
+	CodeTokenRevoked         = "TOKEN_REVOKED"
+	CodeTenantInactive       = "TENANT_INACTIVE"
+	CodeRateLimited          = "RATE_LIMITED"
+	CodeQuotaExceeded        = "QUOTA_EXCEEDED"
+	CodeInsufficientBalance  = "INSUFFICIENT_BALANCE"
+	CodePriceUnavailable     = "PRICE_UNAVAILABLE"
+	CodeBillingUnavailable   = "BILLING_UNAVAILABLE"
+	CodeOrderPaymentRequired = "ORDER_PAYMENT_REQUIRED"
+	CodeOrderStatusInvalid   = "ORDER_STATUS_INVALID"
 )
 
 type Body struct {
@@ -81,4 +86,24 @@ func QuotaExceeded(c *gin.Context, requestID string) {
 
 func ServiceUnavailable(c *gin.Context, requestID string) {
 	Abort(c, http.StatusServiceUnavailable, CodeServiceUnavailable, "no healthy upstream channel", requestID)
+}
+
+func InsufficientBalance(c *gin.Context, requestID string) {
+	Abort(c, http.StatusPaymentRequired, CodeInsufficientBalance, "insufficient account balance", requestID)
+}
+
+func PriceUnavailable(c *gin.Context, requestID string) {
+	Abort(c, http.StatusServiceUnavailable, CodePriceUnavailable, "no published price for this model", requestID)
+}
+
+func BillingUnavailable(c *gin.Context, requestID string) {
+	Abort(c, http.StatusServiceUnavailable, CodeBillingUnavailable, "billing service unavailable", requestID)
+}
+
+func OrderPaymentRequired(c *gin.Context, requestID string) {
+	Abort(c, http.StatusPaymentRequired, CodeOrderPaymentRequired, "order is not paid", requestID)
+}
+
+func OrderStatusInvalid(c *gin.Context, requestID string) {
+	Abort(c, http.StatusBadRequest, CodeOrderStatusInvalid, "order status does not allow this operation", requestID)
 }

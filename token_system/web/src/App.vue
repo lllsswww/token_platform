@@ -8,11 +8,14 @@
         <div class="brand-mark" aria-hidden="true">T</div>
         <div>
           <div class="brand">Token 运营</div>
-          <div class="brand-sub">控制面 · 异步计量</div>
+          <div class="brand-sub">控制面 · 订单与账单</div>
         </div>
       </div>
-      <nav class="nav" v-if="menuItems.length">
-        <router-link v-for="item in menuItems" :key="item.path" :to="item.path">{{ item.name }}</router-link>
+      <nav class="nav" v-if="menuGroups.length">
+        <div v-for="g in menuGroups" :key="g.name" class="nav-group">
+          <span class="nav-group-label">{{ g.name }}</span>
+          <router-link v-for="item in g.items" :key="item.path" :to="item.path">{{ item.name }}</router-link>
+        </div>
       </nav>
       <div class="userchip">
         <span class="avatar">{{ initial }}</span>
@@ -43,6 +46,19 @@ const router = useRouter()
 
 const isPublic = computed(() => !!route.meta.public)
 const menuItems = computed(() => registry.filter((p) => p.menu && hasAny(p.caps)))
+const menuGroups = computed(() => {
+  const groups = []
+  for (const item of menuItems.value) {
+    const name = item.group || '其它'
+    let g = groups.find((x) => x.name === name)
+    if (!g) {
+      g = { name, items: [] }
+      groups.push(g)
+    }
+    g.items.push(item)
+  }
+  return groups
+})
 const currentPage = computed(() => pageByPath(route.path))
 const initial = computed(() => (session.user?.name || '?').slice(0, 1).toUpperCase())
 const scopeText = computed(() => scopeLabel())
