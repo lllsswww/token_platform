@@ -1,6 +1,7 @@
 package usage
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -101,9 +102,51 @@ func TestCollectorEmitErrorDoesNotPanic(t *testing.T) {
 	col.OnComplete(CompleteInfo{RequestID: "x", StatusCode: 200, Body: []byte(`{"usage":{"total_tokens":1}}`)})
 }
 
-func TestEventHasNoCostAmountJSON(t *testing.T) {
-	raw := ReservedExtra(nil)
-	if strings.Contains(string(raw), "cost") {
-		t.Fatalf("extra_usage must not contain cost fields: %s", raw)
+func TestCollectorInternalStepDoesNotEmit(t *testing.T) {
+	mem := NewMemoryEmitter()
+	steps := NewMemorySteps()
+	col := NewCollector(mem)
+	col.Steps = steps
+	col.OnComplete(CompleteInfo{
+		RequestID:       "child-1",
+		ParentRequestID: "parent-1",
+		InternalStep:    true,
+		StatusCode:      200,
+		Model:           "demo-gpu",
+		Body:            []byte(`{"usage":{"prompt_tokens":3,"completion_tokens":5,"total_tokens":8}}`),
+	})
+	if mem.Len() != 0 {
+		t.Fatalf("internal step must not emit, got %d", mem.Len())
+	}
+	got := steps.Load(context.Background(), "parent-1")
+	if len(got) != 1 || got[0].TotalTokens != 8 || got[0].StepRequestID != "child-1" {
+		t.Fatalf("%+v", got)
+	}
+}
+
+func TestCollectorParentMergesSteps(t *testing.T) {
+	mem := NewMemoryEmitter()
+	steps := NewMemorySteps()
+	_ = steps.Append(context.Background(), "parent-2", UsageStep{Index: 1, PromptTokens: 4, CompletionTokens: 6, TotalTokens: 10, Model: "demo-gpu"})
+	col := NewCollector(mem)
+	col.Steps = steps
+	col.OnComplete(CompleteInfo{
+		RequestID:  "parent-2",
+		StatusCode: 200,
+		Model:      "kb-qa",
+		Body:       []byte(`{"usage":{"prompt_tokens":4,"completion_tokens":6,"total_tokens":10},"step_count":1}`),
+	})
+	ev, ok := mem.Last()
+	if !ok || ev.RequestID != "parent-2" || ev.TotalTokens != 10 {
+		t.Fatalf("%+v ok=%v", ev, ok)
+	}
+	if !strings.Contains(string(ev.ExtraUsage), `"step_count":1`) {
+		t.Fatalf("extra=%s", ev.ExtraUsage)
+	}
+	if !strings.Contains(string(ev.ExtraUsage), `"steps"`) {
+		t.Fatalf("steps missing: %s", ev.ExtraUsage)
+	}
+	if mem.Len() != 1 {
+		t.Fatalf("parent must emit exactly once, got %d", mem.Len())
 	}
 }

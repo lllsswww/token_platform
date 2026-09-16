@@ -634,3 +634,63 @@ func TestUsageNotRecordedOnRetryFlag(t *testing.T) {
 		t.Fatal("retry must not record usage")
 	}
 }
+
+func TestInternalStepSkipsFreezeAndDoesNotEmit(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Internal-Key") != "" {
+			t.Fatal("internal key must not be forwarded upstream")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"ok","usage":{"prompt_tokens":2,"completion_tokens":3,"total_tokens":5}}`))
+	}))
+	defer up.Close()
+	h := holder.New()
+	h.Swap(snapshot.Snapshot{
+		Version: "in1",
+		Routes: map[string][]snapshot.RouteTarget{
+			"demo-gpu": {{ChannelID: 1, UpstreamModel: "demo-gpu", BaseURL: up.URL + "/v1", Credential: "x"}},
+		},
+	})
+	mem := tokenstore.NewMemory()
+	mem.Put(tokenhash.SumHex(testKey), tokenstore.Record{
+		TokenID: 1, TenantID: 2, Status: tokenstore.StatusActive, TenantStatus: tokenstore.TenantActive,
+	})
+	parents := usage.NewMemoryParents()
+	_ = parents.Put(context.Background(), "parent-rid", usage.ParentRec{TenantID: 2, TokenID: 1})
+	steps := usage.NewMemorySteps()
+	emitter := usage.NewMemoryEmitter()
+	col := usage.NewCollector(emitter)
+	col.Steps = steps
+	fwd := forward.New(5 * time.Second)
+	fwd.OnComplete = col.OnComplete
+	stub := &stubBilling{}
+	r := New(Deps{
+		Holder:      h,
+		Picker:      routepicker.FirstEnabled{},
+		Forward:     fwd,
+		Tokens:      mem,
+		Touch:       mem,
+		Billing:     stub,
+		InternalKey: "secret-internal",
+		Parents:     parents,
+	})
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"demo-gpu","messages":[{"role":"user","content":"hi"}]}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Internal-Key", "secret-internal")
+	req.Header.Set("X-Parent-Request-Id", "parent-rid")
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	if stub.frozen != 0 {
+		t.Fatalf("internal step must skip Freeze, froze=%d", stub.frozen)
+	}
+	if emitter.Len() != 0 {
+		t.Fatalf("internal step must not emit usage_event, got %d", emitter.Len())
+	}
+	got := steps.Load(context.Background(), "parent-rid")
+	if len(got) != 1 || got[0].TotalTokens != 5 {
+		t.Fatalf("steps=%+v", got)
+	}
+}

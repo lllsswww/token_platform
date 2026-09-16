@@ -4,14 +4,17 @@
   </div>
   <div v-else class="shell">
     <header class="topbar">
-      <div class="brand-block">
+      <router-link to="/home" class="brand-block" title="回到总览">
         <div class="brand-mark" aria-hidden="true">T</div>
         <div>
           <div class="brand">Token 运营</div>
           <div class="brand-sub">控制面 · 算力接入</div>
         </div>
-      </div>
-      <nav class="nav" v-if="menuGroups.length">
+      </router-link>
+      <nav class="nav">
+        <div class="nav-group nav-home-group">
+          <router-link to="/home">总览</router-link>
+        </div>
         <div v-for="g in menuGroups" :key="g.name" class="nav-group">
           <span class="nav-group-label">{{ g.name }}</span>
           <router-link v-for="item in g.items" :key="item.path" :to="item.path">{{ item.name }}</router-link>
@@ -27,6 +30,11 @@
       </div>
     </header>
     <div v-if="currentPage && currentPage.path !== '/home' && currentPage.path !== '/forbidden'" class="page-head">
+      <nav class="crumb" aria-label="面包屑">
+        <router-link to="/home">总览</router-link>
+        <span class="crumb-sep" aria-hidden="true">/</span>
+        <span>{{ currentPage.name }}</span>
+      </nav>
       <h1>{{ currentPage.name }}</h1>
       <p v-if="currentPage.blurb" class="lead">{{ currentPage.blurb }}</p>
     </div>

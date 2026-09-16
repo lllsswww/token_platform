@@ -24,7 +24,57 @@ type openaiUsage struct {
 }
 
 type openaiEnvelope struct {
-	Usage *openaiUsage `json:"usage"`
+	Usage         *openaiUsage `json:"usage"`
+	StepCount     int64        `json:"step_count"`
+	ToolCallCount int64        `json:"tool_call_count"`
+	AIMeta        *struct {
+		StepCount     int64 `json:"step_count"`
+		ToolCallCount int64 `json:"tool_call_count"`
+	} `json:"ai_meta"`
+}
+
+type aiMeta struct {
+	StepCount     int64
+	ToolCallCount int64
+}
+
+func parseAIMeta(body []byte, stream bool) aiMeta {
+	if stream {
+		var last aiMeta
+		for _, line := range bytes.Split(body, []byte("\n")) {
+			line = bytes.TrimSpace(line)
+			if !bytes.HasPrefix(line, []byte("data:")) {
+				continue
+			}
+			payload := bytes.TrimSpace(bytes.TrimPrefix(line, []byte("data:")))
+			if len(payload) == 0 || bytes.Equal(payload, []byte("[DONE]")) {
+				continue
+			}
+			m := metaFromJSON(payload)
+			if m.StepCount > 0 || m.ToolCallCount > 0 {
+				last = m
+			}
+		}
+		return last
+	}
+	return metaFromJSON(body)
+}
+
+func metaFromJSON(body []byte) aiMeta {
+	var env openaiEnvelope
+	if err := json.Unmarshal(body, &env); err != nil {
+		return aiMeta{}
+	}
+	out := aiMeta{StepCount: env.StepCount, ToolCallCount: env.ToolCallCount}
+	if env.AIMeta != nil {
+		if env.AIMeta.StepCount > 0 {
+			out.StepCount = env.AIMeta.StepCount
+		}
+		if env.AIMeta.ToolCallCount > 0 {
+			out.ToolCallCount = env.AIMeta.ToolCallCount
+		}
+	}
+	return out
 }
 
 func parseUsage(body []byte, stream bool) extracted {

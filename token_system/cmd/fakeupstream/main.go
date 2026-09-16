@@ -42,6 +42,37 @@ func main() {
 			"completion_tokens": completionTokens,
 			"total_tokens":      total,
 		}
+		tools, _ := req["tools"].([]any)
+		messages, _ := req["messages"].([]any)
+		if len(tools) > 0 && !lastIsTool(messages) {
+			name := firstToolName(tools)
+			call := map[string]any{
+				"id":   "call_fake_1",
+				"type": "function",
+				"function": map[string]any{
+					"name":      name,
+					"arguments": toolArgs(name, textOfLastUser(messages)),
+				},
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id":      "chatcmpl-fake",
+				"object":  "chat.completion",
+				"created": time.Now().Unix(),
+				"model":   model,
+				"choices": []map[string]any{{
+					"index": 0,
+					"message": map[string]any{
+						"role":       "assistant",
+						"content":    "",
+						"tool_calls": []any{call},
+					},
+					"finish_reason": "tool_calls",
+				}},
+				"usage": usage,
+			})
+			return
+		}
 		if stream {
 			w.Header().Set("Content-Type", "text/event-stream")
 			fl := w.(http.Flusher)
@@ -102,4 +133,50 @@ func tokensOf(b []byte) int {
 		return 0
 	}
 	return (n + 3) / 4
+}
+
+func lastIsTool(messages []any) bool {
+	if len(messages) == 0 {
+		return false
+	}
+	last, _ := messages[len(messages)-1].(map[string]any)
+	role, _ := last["role"].(string)
+	return role == "tool"
+}
+
+func firstToolName(tools []any) string {
+	if len(tools) == 0 {
+		return "echo"
+	}
+	t, _ := tools[0].(map[string]any)
+	fn, _ := t["function"].(map[string]any)
+	name, _ := fn["name"].(string)
+	if name == "" {
+		return "echo"
+	}
+	return name
+}
+
+func textOfLastUser(messages []any) string {
+	for i := len(messages) - 1; i >= 0; i-- {
+		m, _ := messages[i].(map[string]any)
+		if m["role"] == "user" {
+			s, _ := m["content"].(string)
+			return s
+		}
+	}
+	return ""
+}
+
+func toolArgs(name, user string) string {
+	switch name {
+	case "kb_search":
+		b, _ := json.Marshal(map[string]any{"query": user})
+		return string(b)
+	case "echo":
+		b, _ := json.Marshal(map[string]any{"text": user})
+		return string(b)
+	default:
+		return "{}"
+	}
 }

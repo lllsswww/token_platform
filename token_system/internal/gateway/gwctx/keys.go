@@ -20,6 +20,8 @@ const (
 	RateWindowKey      = "gw_rate_window"
 	IsRetryKey         = "gw_is_retry"
 	HoldIDKey          = "gw_hold_id"
+	InternalStepKey    = "gw_internal_step"
+	ParentRequestIDKey = "gw_parent_request_id"
 )
 
 func RequestID(c *gin.Context) string {
@@ -83,4 +85,14 @@ func IsRetry(c *gin.Context) bool {
 
 func HoldID(c *gin.Context) string {
 	return c.GetString(HoldIDKey)
+}
+
+func InternalStep(c *gin.Context) bool {
+	v, _ := c.Get(InternalStepKey)
+	b, _ := v.(bool)
+	return b
+}
+
+func ParentRequestID(c *gin.Context) string {
+	return c.GetString(ParentRequestIDKey)
 }

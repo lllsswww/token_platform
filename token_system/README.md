@@ -1,26 +1,29 @@
-# 阶段 10：算力资源接入（GPU）
+# 阶段 11：AI 平台层（RAG / Agent）
 
-`token_system` 实现建设路径阶段 01–10。本阶段纳管自建 GPU 推理：常驻副本 Allocate/Release，GPU 时长进入既有 `usage_event.extra_usage.compute_usage`。推理进程没有账户、价格、订单代码。网关无特殊分支，自建与第三方走同一 Forward。
+`token_system` 实现建设路径阶段 01–11。本阶段把知识库问答和有限步 Agent 做成无业务逻辑的 Data Plane：鉴权、限流、配额、Freeze 仍只在客户端入口执行一次。AI 进程没有账户、价格、订单代码。
 
 ## 进程
 
 | 进程 | 地址 | 职责 |
 |------|------|------|
-| Control Plane | `http://127.0.0.1:8081` | 登录、能力码、配置；计算池/实例只读元数据；Allocate 代理到算力进程 |
-| API Gateway | `http://127.0.0.1:8080` | 转发；不直连 kube-apiserver |
-| Metering | `http://127.0.0.1:8082` | 用量清洗；内部 `POST /internal/v1/usage/report` 接收 GPU 时长 |
-| Billing | `http://127.0.0.1:8083` | 资金域。本阶段 GPU 只计量不乘价 |
-| Compute | `http://127.0.0.1:8084` | 资源层 Allocate/Release；周期上报实例时长。不读 accounts |
-| Inference | `http://127.0.0.1:18090` | OpenAI 兼容入口；启动时 Allocate 一次并保持 running |
-| fakeupstream | `http://127.0.0.1:18080` | 开发用模型后端。生产换成 vLLM 等引擎 |
+| Control Plane | `http://127.0.0.1:8081` | 登录、能力码、知识库/工具/Agent 元数据、对象上传 |
+| API Gateway | `http://127.0.0.1:8080` | 转发；内部步带 `X-Parent-Request-Id` 时跳过 Freeze/Charge |
+| Metering | `http://127.0.0.1:8082` | 用量清洗。父请求只落一条 `usage_event` |
+| Billing | `http://127.0.0.1:8083` | 资金域。只对父事件 Charge |
+| Compute | `http://127.0.0.1:8084` | GPU Allocate/Release |
+| Inference | `http://127.0.0.1:18090` | OpenAI 兼容入口 |
+| AI Platform | `http://127.0.0.1:8085` | RAG / Agent 编排；内部回打网关 |
+| fakeupstream | `http://127.0.0.1:18080` | 开发用模型后端 |
 
 中间件顺序不变：`RequestID → Auth → RateLimit → Quota → Validate → Route → Freeze → Forward`
 
-## 计量口径
+## 计量与资金
 
-本阶段上报 **实例级时长**：`gpu_seconds = gpu_count × 本采样窗口秒数`。写入 `extra_usage.compute_usage`，可缺 `token_id`，必有 `instance_id`。资源层不写 ledger，不新建计费表。请求级 Token 仍只由网关采集。
-
-LocalAllocator 模拟单集群 GPU 池（capacity 卡数）。换 Kueue/多集群时替换 Allocator 实现，不改推理 API。
+1. 客户端请求走完整闸门（含 Freeze）。
+2. AI 内部逐步调用回打网关，Header 带 `X-Internal-Key` 与 `X-Parent-Request-Id`。
+3. 内部步跳过 RateLimit / Quota / Freeze，Collector 只把 tokens 记入父事件 `extra_usage.steps`。
+4. 父请求结束投递 **一条** `usage_event`（父 `request_id`）。计费只对这一条 Charge。
+5. AI 层不持有用户 `sk-`，不查余额。
 
 ## 启动
 
@@ -41,6 +44,7 @@ go run ./cmd/metering
 go run ./cmd/fakeupstream
 go run ./cmd/compute
 go run ./cmd/inference
+go run ./cmd/aiplatform
 ```
 
 运维 UI：
@@ -54,25 +58,28 @@ npm run dev
 浏览器打开 `http://127.0.0.1:5173`。引导账号 **`admin` / `admin123`**。
 
 ```env
-COMPUTE_HTTP_ADDR=127.0.0.1:8084
-COMPUTE_URL=http://127.0.0.1:8084
-INFERENCE_HTTP_ADDR=127.0.0.1:18090
-INFERENCE_BACKEND_URL=http://127.0.0.1:18080/v1
-INFERENCE_MODELS=demo-gpu
-METERING_URL=http://127.0.0.1:8082
-COMPUTE_SAMPLE_INTERVAL=30s
+AI_HTTP_ADDR=127.0.0.1:8085
+AI_GATEWAY_URL=http://127.0.0.1:8080
+AI_INTERNAL_KEY=phase11-internal-dev-key
+AI_CHAT_MODEL=demo-gpu
+AI_DEFAULT_MAX_STEPS=20
+OBJECT_STORE=fs
+OBJECT_FS_ROOT=data/objects
 ```
+
+对象存储默认本地目录。若要 MinIO，启动 compose 里的 minio 后设 `OBJECT_STORE=minio`。
 
 ## 验收路径
 
-1. 用 `admin` 登录，`GET /api/v1/auth/me` 含 `compute.pool.read`、`compute.instance.read`。
-2. 计算池页能看到预置 `local-gpu`：容量、已用、剩余、节点 Ready。池上没有价格。
-3. 启动推理进程后，实例页出现 `demo-gpu` 且状态 `running`。
-4. 渠道页把推理入口登记为 `self_hosted`，Base URL `http://127.0.0.1:18090/v1`。映射 `demo-gpu` → 该渠道。
-5. 试调用 `POST /v1/chat/completions`（走网关，带 sk- Key）成功。网关头仍有 `X-Target-Channel`。
-6. 实例页点「立即上报时长」，用量页出现带 `compute_usage.instance_id` 的事件（租户显示为平台资源）。账单 compute 列保持 0。
-7. 释放实例后状态 `released`，计算池余量增加。推理进程内搜不到 accounts / ledger。
+1. `GET /api/v1/auth/me` 含 `kb.read` / `tool.read` / `agent.read`。
+2. 渠道页新增一条 AI 渠道：Base URL `http://127.0.0.1:8085/v1`，探活 `/healthz`，类型 `openai_compat` 或 `custom`。密钥可填任意占位。
+3. 知识库页创建库并上传 `.txt`/`.md`，索引状态变为就绪。不必给知识库绑定对外模型名。
+4. Agent 页创建定义、勾选 `time_now` 或 `kb_search`，映射 `agent-xxx` → 同一 AI 渠道。
+5. 试调用带 sk- Key，选一个已有推理模型；需要 RAG 时再勾选知识库。页面展示步数与 request_id。RAG 有引用片段。映射里需要至少有一条对外名指向 AI 渠道 `http://127.0.0.1:8085/v1`。
+6. 用量页该 `request_id` 只有一条事件，`extra_usage` 含 `steps` / `step_count`。内部步没有第二条账单。
+7. 知识库未就绪返回 `KNOWLEDGE_BASE_UNAVAILABLE`（503）。Agent 把 max_steps 调成 1 且勾选工具，返回 `AGENT_STEP_LIMITED`（429）。
+8. AI 进程内搜不到 accounts / ledger / price。
 
 ## 本阶段刻意不做
 
-RAG/Agent、每请求抢卡、多集群联邦、在推理层鉴权限流、资源层读账户、GPU 自动售卖（阶段12）、网关直连 kube-apiserver。
+微调训练全流程、AI 层做 Key/限流/扣费、逐步事件与父事件各扣一次钱、在编排代码写死工具 URL、GPU/存储商品化售卖（阶段12）。

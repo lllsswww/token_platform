@@ -44,11 +44,19 @@ func Auth(tokens tokenstore.Store, touch tokenstore.Toucher) gin.HandlerFunc {
 	return auth.Middleware(tokens, touch)
 }
 
+func AuthOpts(tokens tokenstore.Store, touch tokenstore.Toucher, opts auth.Options) gin.HandlerFunc {
+	return auth.MiddlewareOpts(tokens, touch, opts)
+}
+
 func RateLimit(h *holder.Holder, stack *admission.Stack) gin.HandlerFunc {
 	if stack == nil {
 		return passthrough
 	}
 	return func(c *gin.Context) {
+		if gwctx.InternalStep(c) {
+			c.Next()
+			return
+		}
 		rid := gwctx.RequestID(c)
 		raw := peekBody(c)
 		dims := admission.Dims{
@@ -80,6 +88,10 @@ func Quota(h *holder.Holder, stack *admission.Stack) gin.HandlerFunc {
 		return passthrough
 	}
 	return func(c *gin.Context) {
+		if gwctx.InternalStep(c) {
+			c.Next()
+			return
+		}
 		rid := gwctx.RequestID(c)
 		dims := admission.Dims{
 			TenantID: gwctx.TenantID(c),
@@ -116,6 +128,10 @@ func Freeze(rpc billing.RPC, rdb *redis.Client, ttl, beat time.Duration) gin.Han
 		beat = 15 * time.Second
 	}
 	return func(c *gin.Context) {
+		if gwctx.InternalStep(c) {
+			c.Next()
+			return
+		}
 		rid := gwctx.RequestID(c)
 		raw := peekBody(c)
 		prompt, completion := estimateFreezeTokens(raw)
@@ -293,7 +309,7 @@ func Route(h *holder.Holder, picker routepicker.Picker) gin.HandlerFunc {
 func CORS() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		c.Header("Access-Control-Allow-Origin", "*")
-		c.Header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Request-Id")
+		c.Header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Request-Id, X-Parent-Request-Id, X-Internal-Key, X-Tenant-Id")
 		c.Header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
 		c.Header("Access-Control-Expose-Headers", "X-Request-Id, X-Target-Channel, Retry-After")
 		if c.Request.Method == http.MethodOptions {

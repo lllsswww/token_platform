@@ -83,6 +83,9 @@ func (f *Forwarder) Handle(c *gin.Context) {
 	}
 	upReq.Header.Set("X-Request-Id", rid)
 	upReq.Header.Set("X-Target-Channel", strconv.FormatInt(target.ChannelID, 10))
+	if tid := gwctx.TenantID(c); tid > 0 {
+		upReq.Header.Set("X-Tenant-Id", strconv.FormatInt(tid, 10))
+	}
 	for k, v := range target.ExtraHeaders {
 		if k == "" {
 			continue
@@ -157,6 +160,8 @@ func (f *Forwarder) Handle(c *gin.Context) {
 			EstimatedTokens: gwctx.EstimatedTokens(c),
 			RateWindow:      gwctx.RateWindow(c),
 			CreatedAt:       time.Now().UTC(),
+			InternalStep:    gwctx.InternalStep(c),
+			ParentRequestID: gwctx.ParentRequestID(c),
 		})
 	}
 }
@@ -205,6 +210,9 @@ func rewriteModel(raw []byte, upstreamModel string) ([]byte, error) {
 func copyHeaders(src http.Header, dst http.Header) {
 	for k, vs := range src {
 		if skipHopHeader(k) || strings.EqualFold(k, "Authorization") || strings.EqualFold(k, "Content-Length") || strings.EqualFold(k, "Host") {
+			continue
+		}
+		if strings.EqualFold(k, "X-Internal-Key") || strings.EqualFold(k, "X-Parent-Request-Id") {
 			continue
 		}
 		for _, v := range vs {

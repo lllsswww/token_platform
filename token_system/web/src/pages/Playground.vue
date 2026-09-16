@@ -1,6 +1,6 @@
 <template>
   <section class="card">
-    <p class="lead tight">网关地址 <span class="mono">{{ gatewayURL }}</span>。这里走 Bearer sk- Key，不会带上管理端登录 Cookie。</p>
+    <p class="lead tight">网关地址 <span class="mono">{{ gatewayURL }}</span>。模型是客户选的推理模型；知识库是可选资料。勾选知识库后走 RAG，生成模型仍用你选的那个。</p>
     <div v-if="error" class="alert err">{{ error }}</div>
 
     <form @submit.prevent="send">
@@ -30,6 +30,18 @@
           <datalist id="models">
             <option v-for="m in models" :key="m" :value="m" />
           </datalist>
+        </div>
+        <div>
+          <label>知识库</label>
+          <select v-model="kbId" :disabled="!canUseKB">
+            <option value="">不使用</option>
+            <option v-for="kb in knowledgeBases" :key="kb.id" :value="String(kb.id)" :disabled="kb.index_status !== 'ready'">
+              {{ kb.name }}{{ kb.index_status === 'ready' ? '' : '（未就绪）' }}
+            </option>
+          </select>
+          <p class="muted tiny" v-if="!canUseKB">当前账号没有知识库权限，只能直连对话。</p>
+          <p class="muted tiny" v-else-if="!knowledgeBases.length">还没有知识库。到知识库页创建并上传文档。</p>
+          <p class="muted tiny" v-else-if="kbId">勾选后，左边选的是用来生成回答的模型，可以随时换。</p>
         </div>
         <div>
           <label>模式</label>
@@ -75,7 +87,9 @@
       </div>
     </div>
     <p class="muted tiny" style="margin:10px 0 0;">
-      request_id <span class="mono">{{ meta.requestId || '—' }}</span>
+      <span class="muted">request_id <span class="mono">{{ meta.requestId || '—' }}</span></span>
+      <span v-if="extras.step_count" class="muted"> · {{ extras.step_count }} 步</span>
+      <span v-if="extras.tool_call_count" class="muted"> · {{ extras.tool_call_count }} 次工具</span>
       <a v-if="canReadUsage && meta.requestId" class="usage-link" href="#" @click.prevent="goUsage">在用量中查看</a>
       <a v-if="canReadLedger && meta.requestId" class="usage-link" href="#" @click.prevent="goLedger">在流水中查看</a>
       <span class="muted">网关只投递 Kafka，落库由计量服务完成；扣费由计费域异步结算。</span>
@@ -91,6 +105,31 @@
     </div>
     <pre class="result">{{ result }}</pre>
   </section>
+
+  <section v-if="extras.citations.length || extras.trace.length" class="card">
+    <div class="playground-split">
+      <div v-if="extras.citations.length">
+        <h2 class="section-label">引用片段</h2>
+        <article v-for="c in extras.citations" :key="c.id" class="cite-card">
+          <div class="cite-head">
+            <span class="badge tone-available">{{ c.id }}</span>
+            <span class="muted tiny mono">chunk {{ c.chunk_id }}</span>
+          </div>
+          <p>{{ c.snippet }}</p>
+        </article>
+      </div>
+      <div v-if="extras.trace.length">
+        <h2 class="section-label">步骤</h2>
+        <ol class="step-list">
+          <li v-for="st in extras.trace" :key="st.index + '-' + st.kind + '-' + (st.tool || '')">
+            <span class="badge" :class="st.kind === 'tool' ? 'warn' : 'on'">{{ st.kind === 'tool' ? (st.tool || 'tool') : '模型' }}</span>
+            <span class="muted tiny" v-if="st.tokens">{{ st.tokens }} tok</span>
+            <p>{{ st.content || '—' }}</p>
+          </li>
+        </ol>
+      </div>
+    </div>
+  </section>
 </template>
 
 <script setup>
@@ -102,9 +141,12 @@ import { hasCap } from '../auth'
 const router = useRouter()
 const canReadUsage = computed(() => hasCap('usage.read'))
 const canReadLedger = computed(() => hasCap('ledger.read'))
+const canUseKB = computed(() => hasCap('kb.read'))
 
 const models = ref([])
 const model = ref('')
+const kbId = ref('')
+const knowledgeBases = ref([])
 const apiKey = ref('')
 const prompt = ref('你好，请回复一个字。')
 const stream = ref(false)
@@ -113,6 +155,7 @@ const error = ref('')
 const result = ref('')
 const meta = ref({ requestId: '', channel: '', latencyMs: null, status: null })
 const usage = ref(null)
+const extras = ref({ citations: [], trace: [], step_count: 0, tool_call_count: 0 })
 const modelsLoading = ref(false)
 let lastLoadedKey = ''
 
@@ -129,17 +172,31 @@ onMounted(() => {
   error.value = ''
   meta.value = { requestId: '', channel: '', latencyMs: null, status: null }
   usage.value = null
+  extras.value = { citations: [], trace: [], step_count: 0, tool_call_count: 0 }
   const saved = sessionStorage.getItem('playground_key')
   if (saved) {
     apiKey.value = saved
     loadModels()
   }
+  loadKnowledgeBases()
 })
 
 function onKeyChange() {
   if (apiKey.value.trim() === lastLoadedKey) return
   model.value = ''
   loadModels()
+}
+
+async function loadKnowledgeBases() {
+  if (!canUseKB.value) {
+    knowledgeBases.value = []
+    return
+  }
+  try {
+    knowledgeBases.value = (await api.listKnowledgeBases()).items || []
+  } catch {
+    knowledgeBases.value = []
+  }
 }
 
 async function loadModels() {
@@ -179,22 +236,30 @@ async function send() {
   error.value = ''
   result.value = ''
   usage.value = null
+  extras.value = { citations: [], trace: [], step_count: 0, tool_call_count: 0 }
   meta.value = { requestId: '', channel: '', latencyMs: null, status: null }
   const t0 = performance.now()
   try {
     const key = apiKey.value.trim()
     sessionStorage.setItem('playground_key', key)
+    const payload = {
+      model: model.value,
+      messages: [{ role: 'user', content: prompt.value }],
+      stream: stream.value,
+    }
+    if (kbId.value) {
+      const entry = await api.getAIEntry()
+      payload.generation_model = model.value
+      payload.knowledge_base_id = Number(kbId.value)
+      payload.model = entry.public_model
+    }
     const res = await fetch(`${gatewayURL}/v1/chat/completions`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${key}`,
       },
-      body: JSON.stringify({
-        model: model.value,
-        messages: [{ role: 'user', content: prompt.value }],
-        stream: stream.value,
-      }),
+      body: JSON.stringify(payload),
     })
     meta.value.status = res.status
     meta.value.requestId = res.headers.get('X-Request-Id') || ''
@@ -209,7 +274,10 @@ async function send() {
         text += dec.decode(value, { stream: true })
         result.value = text
       }
-      if (res.ok) usage.value = extractUsage(text, true)
+      if (res.ok) {
+        usage.value = extractUsage(text, true)
+        extras.value = extractExtrasFromSSE(text)
+      }
     } else {
       const raw = await res.text()
       let data
@@ -224,9 +292,14 @@ async function send() {
         const code = data.error.code
         if (code === 'INSUFFICIENT_BALANCE') error.value = '余额不足，请求未转发。请先到账户页做测试充值。'
         else if (code === 'PRICE_UNAVAILABLE') error.value = '该模型还没有已发布的价格，请先到价格页发布。'
+        else if (code === 'AGENT_STEP_LIMITED') error.value = 'Agent 超过步数上限，已停止。到 Agent 页调大 max_steps。'
+        else if (code === 'KNOWLEDGE_BASE_UNAVAILABLE') error.value = '知识库未就绪或检索失败。请先把文档索引到「就绪」。'
         else error.value = code
       }
-      if (res.ok) usage.value = extractUsage(data, false)
+      if (res.ok) {
+        usage.value = extractUsage(data, false)
+        extras.value = extractExtras(data)
+      }
     }
   } catch (e) {
     error.value = e.message
@@ -275,6 +348,33 @@ function extractUsage(payload, isStream) {
   } catch {
     return empty
   }
+}
+
+function extractExtras(payload) {
+  const empty = { citations: [], trace: [], step_count: 0, tool_call_count: 0 }
+  if (!payload || typeof payload !== 'object') return empty
+  return {
+    citations: Array.isArray(payload.citations) ? payload.citations : [],
+    trace: Array.isArray(payload.trace) ? payload.trace : [],
+    step_count: payload.step_count || payload.ai_meta?.step_count || 0,
+    tool_call_count: payload.tool_call_count || payload.ai_meta?.tool_call_count || 0,
+  }
+}
+
+function extractExtrasFromSSE(text) {
+  let last = { citations: [], trace: [], step_count: 0, tool_call_count: 0 }
+  for (const line of String(text || '').split('\n')) {
+    const trimmed = line.trim()
+    if (!trimmed.startsWith('data:')) continue
+    const data = trimmed.slice(5).trim()
+    if (!data || data === '[DONE]') continue
+    try {
+      const obj = JSON.parse(data)
+      const got = extractExtras(obj)
+      if (got.citations.length || got.trace.length || got.step_count) last = got
+    } catch { /* ignore */ }
+  }
+  return last
 }
 
 async function waitRecorded(requestId) {

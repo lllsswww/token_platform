@@ -57,6 +57,18 @@ type Conf struct {
 	InferenceModels        string
 	MeteringURL            string
 	ComputeSampleInterval  time.Duration
+	AIHTTPAddr             string
+	AIGatewayURL           string
+	AIInternalKey          string
+	AIChatModel            string
+	AIDefaultMaxSteps      int
+	ObjectStore            string
+	ObjectFSRoot           string
+	MinioEndpoint          string
+	MinioAccessKey         string
+	MinioSecretKey         string
+	MinioBucket            string
+	MinioUseSSL            bool
 }
 
 func Load() Conf {
@@ -111,6 +123,18 @@ func Load() Conf {
 		InferenceModels:        env("INFERENCE_MODELS", "demo-gpu"),
 		MeteringURL:            env("METERING_URL", "http://127.0.0.1:8082"),
 		ComputeSampleInterval:  duration("COMPUTE_SAMPLE_INTERVAL", time.Minute),
+		AIHTTPAddr:             env("AI_HTTP_ADDR", "127.0.0.1:8085"),
+		AIGatewayURL:           env("AI_GATEWAY_URL", "http://127.0.0.1:8080"),
+		AIInternalKey:          env("AI_INTERNAL_KEY", "phase11-internal-dev-key"),
+		AIChatModel:            env("AI_CHAT_MODEL", "demo-gpu"),
+		AIDefaultMaxSteps:      intEnv("AI_DEFAULT_MAX_STEPS", 20),
+		ObjectStore:            oneOf(env("OBJECT_STORE", "fs"), "fs", "minio"),
+		ObjectFSRoot:           env("OBJECT_FS_ROOT", "data/objects"),
+		MinioEndpoint:          env("MINIO_ENDPOINT", "127.0.0.1:9000"),
+		MinioAccessKey:         env("MINIO_ACCESS_KEY", "minioadmin"),
+		MinioSecretKey:         env("MINIO_SECRET_KEY", "minioadmin"),
+		MinioBucket:            env("MINIO_BUCKET", "token-kb"),
+		MinioUseSSL:            boolEnv("MINIO_USE_SSL", false),
 	}
 }
 

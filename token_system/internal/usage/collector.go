@@ -30,6 +30,8 @@ type CompleteInfo struct {
 	EstimatedTokens int64
 	RateWindow      string
 	CreatedAt       time.Time
+	InternalStep    bool
+	ParentRequestID string
 }
 
 type Collector struct {
@@ -37,6 +39,7 @@ type Collector struct {
 	Stack    *admission.Stack
 	Snapshot func() *snapshot.Snapshot
 	Now      func() time.Time
+	Steps    StepSink
 }
 
 func NewCollector(em Emitter) *Collector {
@@ -62,6 +65,27 @@ func (c *Collector) OnComplete(info CompleteInfo) {
 	stream := info.Stream || looksLikeStream(info.ContentType, info.Body)
 	got := parseUsage(info.Body, stream)
 
+	if info.InternalStep {
+		parent := strings.TrimSpace(info.ParentRequestID)
+		if parent == "" || c.Steps == nil {
+			return
+		}
+		step := UsageStep{
+			Model:            info.Model,
+			PromptTokens:     got.PromptTokens,
+			CompletionTokens: got.CompletionTokens,
+			TotalTokens:      got.TotalTokens,
+			StepRequestID:    info.RequestID,
+		}
+		if !got.Found {
+			step.TotalTokens = 0
+		}
+		if err := c.Steps.Append(context.Background(), parent, step); err != nil {
+			log.Printf("usage step append: %v parent=%s", err, parent)
+		}
+		return
+	}
+
 	ev := Event{
 		SchemaVersion:   SchemaVersion,
 		RequestID:       info.RequestID,
@@ -86,7 +110,42 @@ func (c *Collector) OnComplete(info CompleteInfo) {
 		ev.CompletionTokens = got.CompletionTokens
 		ev.TotalTokens = got.TotalTokens
 	}
-	ev.ExtraUsage = ReservedExtra(got.ReasoningTokens)
+	steps := []UsageStep{}
+	if c.Steps != nil {
+		steps = c.Steps.Load(context.Background(), info.RequestID)
+	}
+	if !got.Found && len(steps) > 0 {
+		for _, st := range steps {
+			ev.PromptTokens += st.PromptTokens
+			ev.CompletionTokens += st.CompletionTokens
+			ev.TotalTokens += st.TotalTokens
+		}
+		ev.UsageIncomplete = false
+	}
+	extra := ExtraUsage{ReasoningTokens: got.ReasoningTokens, Steps: steps}
+	if n := int64(len(steps)); n > 0 {
+		extra.StepCount = &n
+		var tools int64
+		for _, st := range steps {
+			if strings.TrimSpace(st.ToolName) != "" {
+				tools++
+			}
+		}
+		if meta := parseAIMeta(info.Body, stream); meta.ToolCallCount > 0 {
+			tools = meta.ToolCallCount
+		}
+		if tools > 0 {
+			extra.ToolCallCount = &tools
+		}
+	} else if meta := parseAIMeta(info.Body, stream); meta.StepCount > 0 {
+		sc := meta.StepCount
+		extra.StepCount = &sc
+		if meta.ToolCallCount > 0 {
+			tc := meta.ToolCallCount
+			extra.ToolCallCount = &tc
+		}
+	}
+	ev.ExtraUsage = MarshalExtra(extra)
 
 	if c.Emitter != nil {
 		if err := c.Emitter.Emit(context.Background(), ev); err != nil {

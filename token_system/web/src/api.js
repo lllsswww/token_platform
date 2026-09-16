@@ -108,6 +108,39 @@ export const api = {
   allocateCompute: (body) => request('/api/v1/compute/instances', { method: 'POST', body: JSON.stringify(body) }),
   releaseCompute: (id) => request(`/api/v1/compute/instances/${encodeURIComponent(id)}/release`, { method: 'POST', body: '{}' }),
   sampleCompute: () => request('/api/v1/compute/sample', { method: 'POST', body: '{}' }),
+  listKnowledgeBases: (qs) => request(`/api/v1/knowledge-bases${qs ? '?' + qs : ''}`),
+  getAIEntry: () => request('/api/v1/ai-entry'),
+  getKnowledgeBase: (id) => request(`/api/v1/knowledge-bases/${id}`),
+  createKnowledgeBase: (body) => request('/api/v1/knowledge-bases', { method: 'POST', body: JSON.stringify(body) }),
+  updateKnowledgeBase: (id, body) => request(`/api/v1/knowledge-bases/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
+  deleteKnowledgeBase: (id) => request(`/api/v1/knowledge-bases/${id}`, { method: 'DELETE' }),
+  uploadKbDocument: (id, file) => upload(`/api/v1/knowledge-bases/${id}/documents`, file),
+  reindexKbDocument: (id) => request(`/api/v1/kb-documents/${id}/reindex`, { method: 'POST', body: '{}' }),
+  deleteKbDocument: (id) => request(`/api/v1/kb-documents/${id}`, { method: 'DELETE' }),
+  presignKbDocument: (id) => request(`/api/v1/kb-documents/${id}/download`),
+  listTools: (qs) => request(`/api/v1/tools${qs ? '?' + qs : ''}`),
+  createTool: (body) => request('/api/v1/tools', { method: 'POST', body: JSON.stringify(body) }),
+  updateTool: (id, body) => request(`/api/v1/tools/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
+  listAgents: (qs) => request(`/api/v1/agents${qs ? '?' + qs : ''}`),
+  getAgent: (id) => request(`/api/v1/agents/${id}`),
+  createAgent: (body) => request('/api/v1/agents', { method: 'POST', body: JSON.stringify(body) }),
+  updateAgent: (id, body) => request(`/api/v1/agents/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
+  deleteAgent: (id) => request(`/api/v1/agents/${id}`, { method: 'DELETE' }),
+}
+
+async function upload(path, file) {
+  const fd = new FormData()
+  fd.append('file', file)
+  const res = await fetch(path, { method: 'POST', body: fd, credentials: 'include' })
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) {
+    const msg = typeof data.error === 'string' ? data.error : data.error?.message || res.statusText
+    const err = new Error(msg)
+    err.status = res.status
+    if (res.status === 401) window.dispatchEvent(new CustomEvent('cp:unauthorized'))
+    throw err
+  }
+  return data
 }
 
 export const gatewayURL = import.meta.env.VITE_GATEWAY_URL || 'http://127.0.0.1:8080'

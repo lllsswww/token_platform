@@ -114,6 +114,51 @@ func TestPhase10ComputeTables(t *testing.T) {
 	}
 }
 
+func TestPhase11AITables(t *testing.T) {
+	kb := tableDDL(schemaSQL, "knowledge_base")
+	if kb == "" {
+		t.Fatal("knowledge_base missing")
+	}
+	for _, col := range []string{"tenant_id", "name", "embedding_model", "system_prompt", "status", "index_status", "collection_ref", "public_model"} {
+		if !strings.Contains(kb, col) {
+			t.Fatalf("knowledge_base missing %s", col)
+		}
+	}
+	doc := tableDDL(schemaSQL, "kb_document")
+	if doc == "" {
+		t.Fatal("kb_document missing")
+	}
+	for _, col := range []string{"kb_id", "filename", "object_key", "index_status", "chunk_count"} {
+		if !strings.Contains(doc, col) {
+			t.Fatalf("kb_document missing %s", col)
+		}
+	}
+	if strings.Contains(strings.ToLower(doc), "file_blob") || strings.Contains(strings.ToLower(doc), "content longblob") {
+		t.Fatal("kb_document must store object_key, not file binary")
+	}
+	if tableDDL(schemaSQL, "tool") == "" {
+		t.Fatal("tool missing")
+	}
+	if tableDDL(schemaSQL, "tenant_tool") == "" {
+		t.Fatal("tenant_tool binding table missing")
+	}
+	agent := tableDDL(schemaSQL, "agent_def")
+	if agent == "" {
+		t.Fatal("agent_def missing (demand table agent_config is renamed)")
+	}
+	if tableDDL(schemaSQL, "agent_config") != "" {
+		t.Fatal("agent_config must not be created; use agent_def")
+	}
+	for _, col := range []string{"tenant_id", "name", "public_model", "max_steps", "tool_names", "workflow_json", "status"} {
+		if !strings.Contains(agent, col) {
+			t.Fatalf("agent_def missing %s", col)
+		}
+	}
+	if strings.Contains(strings.ToLower(kb), "price") || strings.Contains(strings.ToLower(agent), "account") {
+		t.Fatal("AI tables must not hold price or account columns")
+	}
+}
+
 func tableDDL(sql, name string) string {
 	needle := "CREATE TABLE IF NOT EXISTS " + name
 	i := strings.Index(sql, needle)

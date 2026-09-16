@@ -9,28 +9,32 @@ import (
 
 	"token_system/internal/admission"
 	"token_system/internal/billing"
+	"token_system/internal/gateway/auth"
 	"token_system/internal/gateway/configloader"
 	"token_system/internal/gateway/forward"
 	"token_system/internal/gateway/holder"
 	"token_system/internal/gateway/middleware"
 	"token_system/internal/gateway/routepicker"
 	"token_system/internal/tokenstore"
+	"token_system/internal/usage"
 
 	"github.com/gin-gonic/gin"
 	"github.com/redis/go-redis/v9"
 )
 
 type Deps struct {
-	Holder    *holder.Holder
-	Picker    routepicker.Picker
-	Forward   *forward.Forwarder
-	Tokens    tokenstore.Store
-	Touch     tokenstore.Toucher
-	Stack     *admission.Stack
-	Billing   billing.RPC
-	Redis     *redis.Client
-	HoldTTL   time.Duration
-	Heartbeat time.Duration
+	Holder      *holder.Holder
+	Picker      routepicker.Picker
+	Forward     *forward.Forwarder
+	Tokens      tokenstore.Store
+	Touch       tokenstore.Toucher
+	Stack       *admission.Stack
+	Billing     billing.RPC
+	Redis       *redis.Client
+	HoldTTL     time.Duration
+	Heartbeat   time.Duration
+	InternalKey string
+	Parents     usage.ParentBook
 }
 
 func NewEngine(h *holder.Holder, picker routepicker.Picker, fwd *forward.Forwarder, tokens tokenstore.Store, touch tokenstore.Toucher, stack *admission.Stack) *gin.Engine {
@@ -47,7 +51,10 @@ func New(d Deps) *gin.Engine {
 	})
 
 	v1 := r.Group("/v1")
-	v1.Use(middleware.RequestID(), middleware.Auth(d.Tokens, d.Touch))
+	v1.Use(middleware.RequestID(), middleware.AuthOpts(d.Tokens, d.Touch, auth.Options{
+		InternalKey: d.InternalKey,
+		Parents:     d.Parents,
+	}))
 	{
 		v1.GET("/models", listModels(d.Holder))
 		v1.POST("/chat/completions",

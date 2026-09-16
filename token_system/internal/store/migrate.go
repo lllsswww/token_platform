@@ -18,6 +18,7 @@ func (s *Store) migrateColumns() error {
 		{"usage_event", "resource_id", "ALTER TABLE usage_event ADD COLUMN resource_id VARCHAR(64) NULL"},
 		{"tenant", "billing_cycle", "ALTER TABLE tenant ADD COLUMN billing_cycle VARCHAR(16) NOT NULL DEFAULT 'monthly'"},
 		{"tenant", "settlement_currency", "ALTER TABLE tenant ADD COLUMN settlement_currency VARCHAR(8) NOT NULL DEFAULT 'CNY'"},
+		{"knowledge_base", "system_prompt", "ALTER TABLE knowledge_base ADD COLUMN system_prompt TEXT NULL"},
 	}
 	for _, a := range adds {
 		ok, err := s.hasColumn(a.table, a.column)
@@ -31,7 +32,29 @@ func (s *Store) migrateColumns() error {
 			return fmt.Errorf("migrate %s.%s: %w", a.table, a.column, err)
 		}
 	}
+	return s.relaxKBPublicModel()
+}
+
+func (s *Store) relaxKBPublicModel() error {
+	ok, err := s.hasTable("knowledge_base")
+	if err != nil || !ok {
+		return err
+	}
+	if _, err := s.DB.Exec(`ALTER TABLE knowledge_base MODIFY COLUMN public_model VARCHAR(128) NULL`); err != nil {
+		return fmt.Errorf("migrate knowledge_base.public_model null: %w", err)
+	}
+	if _, err := s.DB.Exec(`UPDATE knowledge_base SET public_model = NULL WHERE public_model = ''`); err != nil {
+		return fmt.Errorf("migrate knowledge_base.public_model empty: %w", err)
+	}
 	return nil
+}
+
+func (s *Store) hasTable(table string) (bool, error) {
+	var n int
+	err := s.DB.QueryRow(`
+		SELECT COUNT(*) FROM information_schema.TABLES
+		WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?`, table).Scan(&n)
+	return n > 0, err
 }
 
 func (s *Store) hasColumn(table, column string) (bool, error) {

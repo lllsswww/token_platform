@@ -28,6 +28,9 @@ import Orders from './pages/Orders.vue'
 import Bills from './pages/Bills.vue'
 import ComputePools from './pages/ComputePools.vue'
 import ComputeInstances from './pages/ComputeInstances.vue'
+import KnowledgeBases from './pages/KnowledgeBases.vue'
+import Tools from './pages/Tools.vue'
+import Agents from './pages/Agents.vue'
 import { api } from './api'
 import { session, applyIdentity, clearSession, hasAny } from './auth'
 import { firstAllowedPath } from './ui-registry'
@@ -64,6 +67,9 @@ const router = createRouter({
     { path: '/bills', component: Bills, meta: { caps: ['bill.read'] } },
     { path: '/compute/pools', component: ComputePools, meta: { caps: ['compute.pool.read'] } },
     { path: '/compute/instances', component: ComputeInstances, meta: { caps: ['compute.instance.read'] } },
+    { path: '/knowledge-bases', component: KnowledgeBases, meta: { caps: ['kb.read'] } },
+    { path: '/tools', component: Tools, meta: { caps: ['tool.read'] } },
+    { path: '/agents', component: Agents, meta: { caps: ['agent.read'] } },
   ],
 })
 
@@ -83,7 +89,7 @@ router.beforeEach(async (to) => {
   await ensureSession()
   if (to.meta.public) {
     if (to.path === '/login' && session.user) {
-      return { path: firstAllowedPath(hasAny) }
+      return { path: firstAllowedPath() }
     }
     return true
   }

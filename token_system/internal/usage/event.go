@@ -34,16 +34,28 @@ type Event struct {
 // ExtraUsage is the reserved JSON shape. Cache / compute / storage / network
 // keys exist but are left empty this phase.
 type ExtraUsage struct {
-	ReasoningTokens  *int64  `json:"reasoning_tokens"`
-	ToolCallTokens   *int64  `json:"tool_call_tokens"`
-	StepCount        *int64  `json:"step_count"`
-	ToolCallCount    *int64  `json:"tool_call_count"`
-	CacheWriteTokens *int64  `json:"cache_write_tokens"`
-	CacheReadTokens  *int64  `json:"cache_read_tokens"`
-	ComputeUsage     any     `json:"compute_usage"`
-	StorageUsage     any     `json:"storage_usage"`
-	NetworkUsage     any     `json:"network_usage"`
-	BillingMode      *string `json:"billing_mode"`
+	ReasoningTokens  *int64      `json:"reasoning_tokens"`
+	ToolCallTokens   *int64      `json:"tool_call_tokens"`
+	StepCount        *int64      `json:"step_count"`
+	ToolCallCount    *int64      `json:"tool_call_count"`
+	CacheWriteTokens *int64      `json:"cache_write_tokens"`
+	CacheReadTokens  *int64      `json:"cache_read_tokens"`
+	ComputeUsage     any         `json:"compute_usage"`
+	StorageUsage     any         `json:"storage_usage"`
+	NetworkUsage     any         `json:"network_usage"`
+	BillingMode      *string     `json:"billing_mode"`
+	Steps            []UsageStep `json:"steps,omitempty"`
+}
+
+// UsageStep is one internal AI-layer model call attached to the parent request.
+type UsageStep struct {
+	Index            int    `json:"index"`
+	Model            string `json:"model,omitempty"`
+	PromptTokens     int64  `json:"prompt_tokens"`
+	CompletionTokens int64  `json:"completion_tokens"`
+	TotalTokens      int64  `json:"total_tokens"`
+	StepRequestID    string `json:"step_request_id,omitempty"`
+	ToolName         string `json:"tool_name,omitempty"`
 }
 
 // ComputeUsage is instance-level GPU occupancy (phase 10).

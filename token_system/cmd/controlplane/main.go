@@ -4,12 +4,15 @@ import (
 	"context"
 	"log"
 	"net/http"
+	"strings"
 
+	"token_system/internal/ai"
 	"token_system/internal/appconf"
 	"token_system/internal/auth"
 	"token_system/internal/billing"
 	"token_system/internal/compute"
 	"token_system/internal/controlplane"
+	"token_system/internal/objectstore"
 	"token_system/internal/routing"
 	"token_system/internal/secret"
 	"token_system/internal/store"
@@ -45,6 +48,9 @@ func main() {
 	}
 	if err := st.SeedCompute(); err != nil {
 		log.Fatalf("compute seed: %v", err)
+	}
+	if err := st.SeedAI(); err != nil {
+		log.Fatalf("ai seed: %v", err)
 	}
 	sealer, err := secret.NewLocalAES(cfg.LocalSecretKey)
 	if err != nil {
@@ -104,9 +110,33 @@ func main() {
 		Producer:      producer,
 		Billing:       billing.NewClient(cfg.BillingRPCURL),
 		Compute:       compute.NewClient(cfg.ComputeURL),
+		AI:            ai.NewClient(httpBase(cfg.AIHTTPAddr)),
+		Objects:       openControlObjects(cfg),
+		Signer:        objectstore.Signer{Secret: []byte(cfg.LocalSecretKey)},
 	}
 	log.Printf("control plane listening on %s combine=%s selector=%s kafka=%v", cfg.ControlPlaneAddr, cfg.LimitCombine, cfg.RouteSelector, kafkaBrokers)
 	if err := http.ListenAndServe(cfg.ControlPlaneAddr, srv.Engine()); err != nil {
 		log.Fatal(err)
 	}
+}
+
+func openControlObjects(cfg appconf.Conf) objectstore.Store {
+	if cfg.ObjectStore == "minio" {
+		s3 := objectstore.NewS3(cfg.MinioEndpoint, cfg.MinioAccessKey, cfg.MinioSecretKey, cfg.MinioBucket, cfg.MinioUseSSL)
+		if err := s3.EnsureBucket(context.Background()); err != nil {
+			log.Printf("minio bucket: %v; falling back to local fs", err)
+			return objectstore.NewFS(cfg.ObjectFSRoot)
+		}
+		log.Printf("object store: minio %s", cfg.MinioEndpoint)
+		return s3
+	}
+	log.Printf("object store: fs %s", cfg.ObjectFSRoot)
+	return objectstore.NewFS(cfg.ObjectFSRoot)
+}
+
+func httpBase(addr string) string {
+	if strings.HasPrefix(addr, "http://") || strings.HasPrefix(addr, "https://") {
+		return addr
+	}
+	return "http://" + addr
 }

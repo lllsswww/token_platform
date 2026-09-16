@@ -1,8 +1,8 @@
 export const registry = [
   {
     path: '/home',
-    name: '工作台',
-    blurb: '',
+    name: '总览',
+    blurb: '按能力码列出你能进的模块。点左上角或「总览」随时回来。',
     caps: [],
     menu: false,
   },
@@ -151,6 +151,30 @@ export const registry = [
     menu: true,
   },
   {
+    path: '/knowledge-bases',
+    name: '知识库',
+    group: 'AI',
+    blurb: '上传文档到对象存储，切片后写入向量库。原文只存 object_key。调用时再选生成模型。',
+    caps: ['kb.read'],
+    menu: true,
+  },
+  {
+    path: '/tools',
+    name: '工具',
+    group: 'AI',
+    blurb: '平台只读工具的名称、JSON Schema 与启用状态。Agent 页只勾选，不在编排里改 schema。',
+    caps: ['tool.read'],
+    menu: true,
+  },
+  {
+    path: '/agents',
+    name: 'Agent',
+    group: 'AI',
+    blurb: '有限步数的工作流。超 max_steps 会停并返回 AGENT_STEP_LIMITED。',
+    caps: ['agent.read'],
+    menu: true,
+  },
+  {
     path: '/rate-limits',
     name: '限流',
     group: '准入',
@@ -188,7 +212,6 @@ export function pageByPath(path) {
   return registry.find((p) => p.path === path) || null
 }
 
-export function firstAllowedPath(hasAny) {
-  const hit = registry.find((p) => p.menu && hasAny(p.caps))
-  return hit ? hit.path : '/home'
+export function firstAllowedPath() {
+  return '/home'
 }

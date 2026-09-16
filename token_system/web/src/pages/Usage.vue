@@ -107,6 +107,7 @@
               <div class="muted tiny">{{ item.prompt_tokens }} + {{ item.completion_tokens }}</div>
               <span v-if="item.usage_incomplete" class="badge warn">不完整</span>
               <span v-if="hasCompute(item)" class="badge tone-available">GPU 时长</span>
+              <span v-if="hasSteps(item)" class="badge tone-available">{{ stepLabel(item) }}</span>
             </td>
             <td class="num mono">{{ item.latency_ms }}</td>
             <td>
@@ -343,6 +344,23 @@ function hasCompute(item) {
   if (!extra) return false
   const obj = typeof extra === 'string' ? (() => { try { return JSON.parse(extra) } catch { return null } })() : extra
   return !!(obj && obj.compute_usage && obj.compute_usage.instance_id)
+}
+
+function extraObj(item) {
+  const extra = item?.extra_usage
+  if (!extra) return null
+  return typeof extra === 'string' ? (() => { try { return JSON.parse(extra) } catch { return null } })() : extra
+}
+
+function hasSteps(item) {
+  const obj = extraObj(item)
+  return !!(obj && (obj.step_count || (obj.steps && obj.steps.length)))
+}
+
+function stepLabel(item) {
+  const obj = extraObj(item) || {}
+  const n = obj.step_count || (obj.steps && obj.steps.length) || 0
+  return n ? `${n} 步` : '多步'
 }
 
 watch(() => route.query.request_id, () => {

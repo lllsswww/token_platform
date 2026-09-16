@@ -64,6 +64,16 @@ func main() {
 	col := usage.NewCollector(emitter)
 	col.Stack = stack
 	col.Snapshot = h.Get
+	var parents usage.ParentBook
+	var steps usage.StepSink
+	if rdb != nil {
+		parents = &usage.RedisParents{RDB: rdb}
+		steps = &usage.RedisSteps{RDB: rdb}
+	} else {
+		parents = usage.NewMemoryParents()
+		steps = usage.NewMemorySteps()
+	}
+	col.Steps = steps
 	fwd.OnComplete = col.OnComplete
 
 	var book routing.Book
@@ -90,16 +100,18 @@ func main() {
 		log.Printf("billing rpc: off (Freeze is no-op)")
 	}
 	engine := gateway.New(gateway.Deps{
-		Holder:    h,
-		Picker:    picker,
-		Forward:   fwd,
-		Tokens:    tokens,
-		Touch:     tokens,
-		Stack:     stack,
-		Billing:   bill,
-		Redis:     rdb,
-		HoldTTL:   cfg.HoldTTL,
-		Heartbeat: cfg.HoldHeartbeat,
+		Holder:      h,
+		Picker:      picker,
+		Forward:     fwd,
+		Tokens:      tokens,
+		Touch:       tokens,
+		Stack:       stack,
+		Billing:     bill,
+		Redis:       rdb,
+		HoldTTL:     cfg.HoldTTL,
+		Heartbeat:   cfg.HoldHeartbeat,
+		InternalKey: cfg.AIInternalKey,
+		Parents:     parents,
 	})
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

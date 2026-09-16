@@ -29,8 +29,7 @@
 import { ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api } from '../api'
-import { applyIdentity, hasAny } from '../auth'
-import { firstAllowedPath } from '../ui-registry'
+import { applyIdentity } from '../auth'
 
 const route = useRoute()
 const router = useRouter()
@@ -47,7 +46,7 @@ async function submit() {
     applyIdentity(data)
     const dest = typeof route.query.redirect === 'string' && route.query.redirect.startsWith('/')
       ? route.query.redirect
-      : firstAllowedPath(hasAny)
+      : '/home'
     router.replace(dest)
   } catch (e) {
     error.value = e.message === 'invalid credentials' ? '账号或密码不正确' : e.message

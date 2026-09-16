@@ -8,21 +8,23 @@ import (
 )
 
 const (
-	CodeModelNotFound        = "MODEL_NOT_FOUND"
-	CodeBadGateway           = "BAD_GATEWAY"
-	CodeGatewayTimeout       = "GATEWAY_TIMEOUT"
-	CodeServiceUnavailable   = "SERVICE_UNAVAILABLE"
-	CodeTokenInvalid         = "TOKEN_INVALID"
-	CodeTokenExpired         = "TOKEN_EXPIRED"
-	CodeTokenRevoked         = "TOKEN_REVOKED"
-	CodeTenantInactive       = "TENANT_INACTIVE"
-	CodeRateLimited          = "RATE_LIMITED"
-	CodeQuotaExceeded        = "QUOTA_EXCEEDED"
-	CodeInsufficientBalance  = "INSUFFICIENT_BALANCE"
-	CodePriceUnavailable     = "PRICE_UNAVAILABLE"
-	CodeBillingUnavailable   = "BILLING_UNAVAILABLE"
-	CodeOrderPaymentRequired = "ORDER_PAYMENT_REQUIRED"
-	CodeOrderStatusInvalid   = "ORDER_STATUS_INVALID"
+	CodeModelNotFound            = "MODEL_NOT_FOUND"
+	CodeBadGateway               = "BAD_GATEWAY"
+	CodeGatewayTimeout           = "GATEWAY_TIMEOUT"
+	CodeServiceUnavailable       = "SERVICE_UNAVAILABLE"
+	CodeTokenInvalid             = "TOKEN_INVALID"
+	CodeTokenExpired             = "TOKEN_EXPIRED"
+	CodeTokenRevoked             = "TOKEN_REVOKED"
+	CodeTenantInactive           = "TENANT_INACTIVE"
+	CodeRateLimited              = "RATE_LIMITED"
+	CodeQuotaExceeded            = "QUOTA_EXCEEDED"
+	CodeInsufficientBalance      = "INSUFFICIENT_BALANCE"
+	CodePriceUnavailable         = "PRICE_UNAVAILABLE"
+	CodeBillingUnavailable       = "BILLING_UNAVAILABLE"
+	CodeOrderPaymentRequired     = "ORDER_PAYMENT_REQUIRED"
+	CodeOrderStatusInvalid       = "ORDER_STATUS_INVALID"
+	CodeAgentStepLimited         = "AGENT_STEP_LIMITED"
+	CodeKnowledgeBaseUnavailable = "KNOWLEDGE_BASE_UNAVAILABLE"
 )
 
 type Body struct {
@@ -106,4 +108,12 @@ func OrderPaymentRequired(c *gin.Context, requestID string) {
 
 func OrderStatusInvalid(c *gin.Context, requestID string) {
 	Abort(c, http.StatusBadRequest, CodeOrderStatusInvalid, "order status does not allow this operation", requestID)
+}
+
+func AgentStepLimited(c *gin.Context, requestID string) {
+	Abort(c, http.StatusTooManyRequests, CodeAgentStepLimited, "agent exceeded max_steps", requestID)
+}
+
+func KnowledgeBaseUnavailable(c *gin.Context, requestID string) {
+	Abort(c, http.StatusServiceUnavailable, CodeKnowledgeBaseUnavailable, "knowledge base is not ready", requestID)
 }

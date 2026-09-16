@@ -402,6 +402,97 @@ CREATE TABLE IF NOT EXISTS compute_instance (
   CONSTRAINT fk_compute_instance_pool FOREIGN KEY (pool_id) REFERENCES compute_pool (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
+-- Phase 11: AI platform metadata. Vectors live behind VectorStore (SQL adapter here).
+-- agent_def corresponds to demand table agent_config. No accounts / prices / orders.
+CREATE TABLE IF NOT EXISTS knowledge_base (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  tenant_id BIGINT NOT NULL,
+  name VARCHAR(128) NOT NULL,
+  public_model VARCHAR(128) NULL,
+  embedding_model VARCHAR(128) NOT NULL DEFAULT 'local-hash',
+  system_prompt TEXT NULL,
+  status VARCHAR(16) NOT NULL DEFAULT 'active',
+  index_status VARCHAR(16) NOT NULL DEFAULT 'building',
+  collection_ref VARCHAR(128) NOT NULL,
+  doc_count INT NOT NULL DEFAULT 0,
+  chunk_count INT NOT NULL DEFAULT 0,
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  UNIQUE KEY uk_kb_public_model (public_model),
+  INDEX idx_kb_tenant (tenant_id, status),
+  CONSTRAINT fk_kb_tenant FOREIGN KEY (tenant_id) REFERENCES tenant (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS kb_document (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  kb_id BIGINT NOT NULL,
+  tenant_id BIGINT NOT NULL,
+  filename VARCHAR(256) NOT NULL,
+  object_key VARCHAR(512) NOT NULL,
+  content_type VARCHAR(128) NULL,
+  byte_size BIGINT NOT NULL DEFAULT 0,
+  index_status VARCHAR(16) NOT NULL DEFAULT 'pending',
+  chunk_count INT NOT NULL DEFAULT 0,
+  error_message VARCHAR(512) NULL,
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  INDEX idx_kb_doc_kb (kb_id, created_at),
+  INDEX idx_kb_doc_tenant (tenant_id),
+  UNIQUE KEY uk_kb_doc_object (object_key),
+  CONSTRAINT fk_kb_doc_kb FOREIGN KEY (kb_id) REFERENCES knowledge_base (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS kb_chunk (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  tenant_id BIGINT NOT NULL,
+  kb_id BIGINT NOT NULL,
+  document_id BIGINT NOT NULL,
+  collection_ref VARCHAR(128) NOT NULL,
+  chunk_index INT NOT NULL,
+  content TEXT NOT NULL,
+  embedding BLOB NOT NULL,
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  INDEX idx_kb_chunk_collection (collection_ref),
+  INDEX idx_kb_chunk_doc (document_id),
+  CONSTRAINT fk_kb_chunk_doc FOREIGN KEY (document_id) REFERENCES kb_document (id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS tool (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  name VARCHAR(128) NOT NULL,
+  schema_json JSON NOT NULL,
+  status VARCHAR(16) NOT NULL DEFAULT 'enabled',
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  UNIQUE KEY uk_tool_name (name)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS tenant_tool (
+  tenant_id BIGINT NOT NULL,
+  tool_id BIGINT NOT NULL,
+  status VARCHAR(16) NOT NULL DEFAULT 'enabled',
+  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (tenant_id, tool_id),
+  CONSTRAINT fk_tenant_tool_tenant FOREIGN KEY (tenant_id) REFERENCES tenant (id),
+  CONSTRAINT fk_tenant_tool_tool FOREIGN KEY (tool_id) REFERENCES tool (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS agent_def (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  tenant_id BIGINT NOT NULL,
+  name VARCHAR(128) NOT NULL,
+  public_model VARCHAR(128) NOT NULL,
+  max_steps INT NOT NULL DEFAULT 20,
+  tool_names JSON NOT NULL,
+  workflow_json JSON NULL,
+  status VARCHAR(16) NOT NULL DEFAULT 'active',
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  UNIQUE KEY uk_agent_public_model (public_model),
+  INDEX idx_agent_tenant (tenant_id, status),
+  CONSTRAINT fk_agent_tenant FOREIGN KEY (tenant_id) REFERENCES tenant (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
 -- Phase 07: consumer dead letters. Payload is the original usage-event JSON.
 CREATE TABLE IF NOT EXISTS usage_event_dlt (
   id BIGINT PRIMARY KEY AUTO_INCREMENT,

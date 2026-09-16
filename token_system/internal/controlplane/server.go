@@ -10,9 +10,11 @@ import (
 	"strings"
 
 	"token_system/internal/admission"
+	"token_system/internal/ai"
 	"token_system/internal/auth"
 	"token_system/internal/billing"
 	"token_system/internal/compute"
+	"token_system/internal/objectstore"
 	"token_system/internal/routing"
 	"token_system/internal/secret"
 	"token_system/internal/snapshot"
@@ -41,10 +43,14 @@ type Server struct {
 	Producer      usage.Emitter
 	Billing       *billing.Client
 	Compute       *compute.Client
+	AI            *ai.Client
+	Objects       objectstore.Store
+	Signer        objectstore.Signer
 }
 
 func (s *Server) Engine() *gin.Engine {
 	r := gin.New()
+	r.MaxMultipartMemory = 8 << 20
 	r.Use(gin.Recovery())
 	r.Use(cors)
 
@@ -58,6 +64,7 @@ func (s *Server) Engine() *gin.Engine {
 	api := r.Group("/api/v1")
 	api.POST("/auth/login", s.login)
 	api.POST("/auth/logout", s.logout)
+	api.GET("/kb/objects", s.downloadKBObject)
 
 	priv := r.Group("/api/v1")
 	priv.Use(s.requireLogin())
@@ -157,6 +164,27 @@ func (s *Server) Engine() *gin.Engine {
 		priv.POST("/compute/instances", s.requireCap("compute.instance.write"), s.allocateCompute)
 		priv.POST("/compute/instances/:id/release", s.requireCap("compute.instance.write"), s.releaseCompute)
 		priv.POST("/compute/sample", s.requireCap("compute.instance.write"), s.sampleCompute)
+
+		priv.GET("/knowledge-bases", s.requireCap("kb.read"), s.listKnowledgeBases)
+		priv.POST("/knowledge-bases", s.requireCap("kb.write"), s.createKnowledgeBase)
+		priv.GET("/knowledge-bases/:id", s.requireCap("kb.read"), s.getKnowledgeBase)
+		priv.PUT("/knowledge-bases/:id", s.requireCap("kb.write"), s.updateKnowledgeBase)
+		priv.DELETE("/knowledge-bases/:id", s.requireCap("kb.write"), s.deleteKnowledgeBase)
+		priv.POST("/knowledge-bases/:id/documents", s.requireCap("kb.write"), s.uploadKBDocument)
+		priv.POST("/kb-documents/:docId/reindex", s.requireCap("kb.write"), s.reindexKBDocument)
+		priv.DELETE("/kb-documents/:docId", s.requireCap("kb.write"), s.deleteKBDocument)
+		priv.GET("/kb-documents/:docId/download", s.requireCap("kb.read"), s.presignKBDocument)
+		priv.GET("/ai-entry", s.requireAny("playground.execute", "kb.read"), s.getAIEntry)
+
+		priv.GET("/tools", s.requireCap("tool.read"), s.listTools)
+		priv.POST("/tools", s.requireCap("tool.write"), s.createTool)
+		priv.PUT("/tools/:id", s.requireCap("tool.write"), s.updateTool)
+
+		priv.GET("/agents", s.requireCap("agent.read"), s.listAgents)
+		priv.POST("/agents", s.requireCap("agent.write"), s.createAgent)
+		priv.GET("/agents/:id", s.requireCap("agent.read"), s.getAgent)
+		priv.PUT("/agents/:id", s.requireCap("agent.write"), s.updateAgent)
+		priv.DELETE("/agents/:id", s.requireCap("agent.write"), s.deleteAgent)
 	}
 
 	if s.WebDist != "" {
