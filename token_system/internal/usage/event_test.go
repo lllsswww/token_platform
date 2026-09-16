@@ -36,3 +36,14 @@ func TestEventJSONUsesPhase06FieldNames(t *testing.T) {
 		t.Fatalf("cost leaked: %s", s)
 	}
 }
+
+func TestExtraWithComputeRoundTrip(t *testing.T) {
+	raw := ExtraWithCompute(ComputeUsage{InstanceID: "ci-1", GPUCount: 2, GPUSeconds: 60})
+	cu, ok := ParseComputeUsage(raw)
+	if !ok || cu.InstanceID != "ci-1" || cu.GPUCount != 2 {
+		t.Fatalf("%v %+v", ok, cu)
+	}
+	if strings.Contains(string(raw), "cost") {
+		t.Fatal("compute_usage must not carry money")
+	}
+}

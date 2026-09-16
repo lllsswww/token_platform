@@ -199,3 +199,63 @@ func TestEventJSONHasNoCostAmount(t *testing.T) {
 		t.Fatalf("cost leaked: %s", s)
 	}
 }
+
+func TestValidateComputeReportAllowsZeroTenant(t *testing.T) {
+	ev := usage.Event{
+		RequestID: "compute:ci-1:1",
+		TenantID:  0,
+		TokenID:   0,
+		Model:     "demo-gpu",
+		ExtraUsage: usage.ExtraWithCompute(usage.ComputeUsage{
+			InstanceID: "ci-1",
+			GPUCount:   1,
+			GPUSeconds: 60,
+		}),
+	}
+	if err := Validate(ev); err != nil {
+		t.Fatal(err)
+	}
+	if !IsComputeReport(ev) {
+		t.Fatal("expected compute report")
+	}
+}
+
+func TestValidateStillRequiresTenantForGatewayEvents(t *testing.T) {
+	err := Validate(usage.Event{RequestID: "r", TenantID: 0, Model: "m"})
+	if !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "tenant_id") {
+		t.Fatalf("err=%v", err)
+	}
+}
+
+func TestProcessorSkipsSettledForComputeReport(t *testing.T) {
+	sink := newMemSink()
+	settled := &captureEmitter{}
+	p := &Processor{Sink: sink, Settled: settled}
+	ev := usage.Event{
+		RequestID: "compute:ci-9:2",
+		Model:     "demo-gpu",
+		ExtraUsage: usage.ExtraWithCompute(usage.ComputeUsage{
+			InstanceID: "ci-9",
+			GPUCount:   2,
+			GPUSeconds: 120,
+		}),
+	}
+	if err := p.Handle(context.Background(), ev, 1); err != nil {
+		t.Fatal(err)
+	}
+	if len(sink.events) != 1 {
+		t.Fatalf("events=%d", len(sink.events))
+	}
+	if len(settled.items) != 0 {
+		t.Fatalf("compute reports must not enter billing settled topic: %d", len(settled.items))
+	}
+}
+
+type captureEmitter struct {
+	items []usage.Event
+}
+
+func (c *captureEmitter) Emit(_ context.Context, ev usage.Event) error {
+	c.items = append(c.items, ev)
+	return nil
+}

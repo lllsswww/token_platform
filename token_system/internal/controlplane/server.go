@@ -12,6 +12,7 @@ import (
 	"token_system/internal/admission"
 	"token_system/internal/auth"
 	"token_system/internal/billing"
+	"token_system/internal/compute"
 	"token_system/internal/routing"
 	"token_system/internal/secret"
 	"token_system/internal/snapshot"
@@ -39,6 +40,7 @@ type Server struct {
 	KafkaGroup    string
 	Producer      usage.Emitter
 	Billing       *billing.Client
+	Compute       *compute.Client
 }
 
 func (s *Server) Engine() *gin.Engine {
@@ -147,6 +149,14 @@ func (s *Server) Engine() *gin.Engine {
 		priv.GET("/bills/:no", s.requireCap("bill.read"), s.getBill)
 		priv.POST("/bills/:no/pay", s.requireCap("bill.read"), s.markBillPaid)
 		priv.POST("/bills/:no/reconcile", s.requireCap("bill.read"), s.reconcileBill)
+
+		priv.GET("/compute/pools", s.requireCap("compute.pool.read"), s.listComputePools)
+		priv.POST("/compute/pools", s.requireCap("compute.pool.write"), s.createComputePool)
+		priv.PUT("/compute/pools/:id", s.requireCap("compute.pool.write"), s.updateComputePool)
+		priv.GET("/compute/instances", s.requireCap("compute.instance.read"), s.listComputeInstances)
+		priv.POST("/compute/instances", s.requireCap("compute.instance.write"), s.allocateCompute)
+		priv.POST("/compute/instances/:id/release", s.requireCap("compute.instance.write"), s.releaseCompute)
+		priv.POST("/compute/sample", s.requireCap("compute.instance.write"), s.sampleCompute)
 	}
 
 	if s.WebDist != "" {

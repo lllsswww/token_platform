@@ -375,6 +375,33 @@ CREATE TABLE IF NOT EXISTS idempotency_record (
   PRIMARY KEY (idem_key, idem_type)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
+-- Phase 10: GPU resource domain. No price column. Unit price stays on price_plan.
+CREATE TABLE IF NOT EXISTS compute_pool (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  name VARCHAR(128) NOT NULL,
+  cluster_ref VARCHAR(256) NOT NULL,
+  gpu_type VARCHAR(64) NOT NULL,
+  capacity INT NOT NULL DEFAULT 0,
+  status VARCHAR(16) NOT NULL DEFAULT 'active',
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS compute_instance (
+  instance_id VARCHAR(64) PRIMARY KEY,
+  pool_id BIGINT NOT NULL,
+  model VARCHAR(128) NOT NULL,
+  status VARCHAR(16) NOT NULL DEFAULT 'creating',
+  gpu_count INT NOT NULL DEFAULT 1,
+  started_at DATETIME(3) NULL,
+  released_at DATETIME(3) NULL,
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  INDEX idx_compute_instance_pool (pool_id, status),
+  INDEX idx_compute_instance_model (model, status),
+  CONSTRAINT fk_compute_instance_pool FOREIGN KEY (pool_id) REFERENCES compute_pool (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
 -- Phase 07: consumer dead letters. Payload is the original usage-event JSON.
 CREATE TABLE IF NOT EXISTS usage_event_dlt (
   id BIGINT PRIMARY KEY AUTO_INCREMENT,

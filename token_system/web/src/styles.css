@@ -605,7 +605,11 @@ td .usage-link { margin-left: 0; }
   font-variant-numeric: tabular-nums;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   margin: 4px 0 8px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
+.hero-money .stat-den { font-size: 16px; font-weight: 550; }
 
 .order-list, .bill-list { display: grid; gap: 12px; }
 .order-card, .bill-card {

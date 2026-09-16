@@ -50,6 +50,13 @@ type Conf struct {
 	AllowTestTopup         bool
 	BillJobInterval        time.Duration
 	ReconThreshold         string
+	ComputeAddr            string
+	ComputeURL             string
+	InferenceAddr          string
+	InferenceBackend       string
+	InferenceModels        string
+	MeteringURL            string
+	ComputeSampleInterval  time.Duration
 }
 
 func Load() Conf {
@@ -97,6 +104,13 @@ func Load() Conf {
 		AllowTestTopup:         boolEnv("ALLOW_TEST_TOPUP", false),
 		BillJobInterval:        duration("BILL_JOB_INTERVAL", 15*time.Minute),
 		ReconThreshold:         env("RECON_THRESHOLD", "0.00000001"),
+		ComputeAddr:            env("COMPUTE_HTTP_ADDR", "127.0.0.1:8084"),
+		ComputeURL:             env("COMPUTE_URL", "http://127.0.0.1:8084"),
+		InferenceAddr:          env("INFERENCE_HTTP_ADDR", "127.0.0.1:18090"),
+		InferenceBackend:       env("INFERENCE_BACKEND_URL", "http://127.0.0.1:18080/v1"),
+		InferenceModels:        env("INFERENCE_MODELS", "demo-gpu"),
+		MeteringURL:            env("METERING_URL", "http://127.0.0.1:8082"),
+		ComputeSampleInterval:  duration("COMPUTE_SAMPLE_INTERVAL", time.Minute),
 	}
 }
 

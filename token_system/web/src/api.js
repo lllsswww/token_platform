@@ -101,6 +101,13 @@ export const api = {
   getBill: (no) => request(`/api/v1/bills/${encodeURIComponent(no)}`),
   markBillPaid: (no) => request(`/api/v1/bills/${encodeURIComponent(no)}/pay`, { method: 'POST', body: '{}' }),
   reconcileBill: (no) => request(`/api/v1/bills/${encodeURIComponent(no)}/reconcile`, { method: 'POST', body: '{}' }),
+  listComputePools: () => request('/api/v1/compute/pools'),
+  createComputePool: (body) => request('/api/v1/compute/pools', { method: 'POST', body: JSON.stringify(body) }),
+  updateComputePool: (id, body) => request(`/api/v1/compute/pools/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
+  listComputeInstances: (qs) => request(`/api/v1/compute/instances${qs ? '?' + qs : ''}`),
+  allocateCompute: (body) => request('/api/v1/compute/instances', { method: 'POST', body: JSON.stringify(body) }),
+  releaseCompute: (id) => request(`/api/v1/compute/instances/${encodeURIComponent(id)}/release`, { method: 'POST', body: '{}' }),
+  sampleCompute: () => request('/api/v1/compute/sample', { method: 'POST', body: '{}' }),
 }
 
 export const gatewayURL = import.meta.env.VITE_GATEWAY_URL || 'http://127.0.0.1:8080'

@@ -135,6 +135,22 @@ export const registry = [
     menu: true,
   },
   {
+    path: '/compute/pools',
+    name: '计算池',
+    group: '算力',
+    blurb: 'GPU 余量、已用和节点是否 Ready。池上没有单价。',
+    caps: ['compute.pool.read'],
+    menu: true,
+  },
+  {
+    path: '/compute/instances',
+    name: '实例',
+    group: '算力',
+    blurb: '常驻副本的生命周期：creating / running / failed / released。',
+    caps: ['compute.instance.read'],
+    menu: true,
+  },
+  {
     path: '/rate-limits',
     name: '限流',
     group: '准入',

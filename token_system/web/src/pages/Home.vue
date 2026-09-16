@@ -1,7 +1,7 @@
 <template>
   <section class="card empty-board" style="text-align:left; padding: 28px 28px 20px;">
     <h1>工作台</h1>
-    <p v-if="menuCount" class="lead">你好，{{ session.user?.name }}。当前范围：{{ scope }}。钱只在计费域，经营层只出充值、订单和账单，网关不看订单号。</p>
+    <p v-if="menuCount" class="lead">你好，{{ session.user?.name }}。当前范围：{{ scope }}。自建 GPU 走渠道转发；时长进同一套用量事件，推理进程里没有账户代码。</p>
     <p v-else class="lead">当前账号没有可显示的菜单。请联系管理员勾选能力码后重新登录。</p>
   </section>
 

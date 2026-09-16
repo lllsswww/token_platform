@@ -94,7 +94,7 @@
               <div class="muted tiny">{{ formatRelative(item.created_at) }}</div>
             </td>
             <td>
-              <div>{{ item.tenant_name || ('#' + item.tenant_id) }}</div>
+              <div>{{ item.tenant_name || (item.tenant_id ? ('#' + item.tenant_id) : '平台资源') }}</div>
               <div class="muted tiny mono" v-if="item.token_prefix">sk-{{ item.token_prefix }}…</div>
             </td>
             <td class="mono">{{ item.model }}</td>
@@ -106,6 +106,7 @@
               </div>
               <div class="muted tiny">{{ item.prompt_tokens }} + {{ item.completion_tokens }}</div>
               <span v-if="item.usage_incomplete" class="badge warn">不完整</span>
+              <span v-if="hasCompute(item)" class="badge tone-available">GPU 时长</span>
             </td>
             <td class="num mono">{{ item.latency_ms }}</td>
             <td>
@@ -335,6 +336,13 @@ function prettyExtra(raw) {
   } catch {
     return String(raw)
   }
+}
+
+function hasCompute(item) {
+  const extra = item?.extra_usage
+  if (!extra) return false
+  const obj = typeof extra === 'string' ? (() => { try { return JSON.parse(extra) } catch { return null } })() : extra
+  return !!(obj && obj.compute_usage && obj.compute_usage.instance_id)
 }
 
 watch(() => route.query.request_id, () => {

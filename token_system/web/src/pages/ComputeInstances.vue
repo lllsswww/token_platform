@@ -1,0 +1,223 @@
+<template>
+  <section class="card">
+    <p class="lead tight">发布模型时 Allocate 一次并保持 running。释放后卡退回计算池。时长按实例周期上报，不是按每次 HTTP 请求抢卡。</p>
+    <div v-if="error" class="alert err">{{ error }}</div>
+    <div v-if="notice" class="alert ok">{{ notice }}</div>
+
+    <div class="toolbar">
+      <Can cap="compute.instance.write">
+        <button class="btn" type="button" @click="startCreate">发布常驻副本</button>
+        <button class="btn secondary" type="button" :disabled="sampling" @click="sampleNow">立即上报时长</button>
+      </Can>
+      <label class="inline-filter">
+        状态
+        <select v-model="statusFilter" @change="load">
+          <option value="">全部</option>
+          <option value="running">running</option>
+          <option value="creating">creating</option>
+          <option value="failed">failed</option>
+          <option value="released">released</option>
+        </select>
+      </label>
+    </div>
+
+    <form v-if="editing" class="inset-form" @submit.prevent="allocate">
+      <div class="grid2">
+        <div>
+          <label>模型名</label>
+          <input v-model="form.model" required placeholder="demo-gpu" class="mono" />
+        </div>
+        <div>
+          <label>计算池</label>
+          <select v-model="form.pool_id">
+            <option value="">自动选择可用池</option>
+            <option v-for="p in pools" :key="p.id" :value="String(p.id)">{{ p.name }} · 余 {{ p.available }}/{{ p.capacity }}</option>
+          </select>
+        </div>
+        <div>
+          <label>占用卡数</label>
+          <input v-model.number="form.gpu_count" type="number" min="1" max="64" />
+        </div>
+      </div>
+      <p class="muted tiny" style="margin-top:10px;">同一模型在同一池里重复发布会复用已 running 的实例。</p>
+      <div class="actions" style="margin-top: 14px;">
+        <button class="btn secondary" type="button" @click="editing = false">取消</button>
+        <button class="btn" type="submit" :disabled="saving">Allocate</button>
+      </div>
+    </form>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>实例</th>
+            <th>模型</th>
+            <th>计算池</th>
+            <th class="num">卡数</th>
+            <th>状态</th>
+            <th>开始</th>
+            <th v-if="canWrite">操作</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-if="!loading && items.length === 0">
+            <td :colspan="canWrite ? 7 : 6" class="muted">还没有实例。启动推理进程会为 INFERENCE_MODELS 自动 Allocate，或在这里手动发布。</td>
+          </tr>
+          <tr v-for="item in items" :key="item.instance_id">
+            <td>
+              <div class="mono">{{ shortId(item.instance_id) }}</div>
+              <div class="muted tiny">{{ item.gpu_type || '—' }}</div>
+            </td>
+            <td class="mono">{{ item.model }}</td>
+            <td>{{ item.pool_name || ('#' + item.pool_id) }}</td>
+            <td class="num mono">{{ item.gpu_count }}</td>
+            <td><span class="badge" :class="statusClass(item.status)">{{ statusLabel(item.status) }}</span></td>
+            <td>
+              <div>{{ formatTime(item.started_at) }}</div>
+              <div class="muted tiny" v-if="item.released_at">释放 {{ formatTime(item.released_at) }}</div>
+            </td>
+            <td v-if="canWrite">
+              <button
+                v-if="item.status === 'running' || item.status === 'creating' || item.status === 'failed'"
+                class="btn link"
+                type="button"
+                @click="release(item)"
+              >释放</button>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+</template>
+
+<script setup>
+import { computed, onMounted, reactive, ref } from 'vue'
+import { api } from '../api'
+import { hasCap } from '../auth'
+import Can from '../components/Can.vue'
+
+const items = ref([])
+const pools = ref([])
+const error = ref('')
+const notice = ref('')
+const editing = ref(false)
+const saving = ref(false)
+const sampling = ref(false)
+const loading = ref(false)
+const statusFilter = ref('')
+const canWrite = computed(() => hasCap('compute.instance.write'))
+const form = reactive({ model: 'demo-gpu', pool_id: '', gpu_count: 1 })
+
+function statusLabel(s) {
+  return ({ creating: '创建中', running: '运行中', failed: '失败', released: '已释放' })[s] || s
+}
+
+function statusClass(s) {
+  if (s === 'running') return 'on'
+  if (s === 'creating') return 'warn'
+  if (s === 'failed') return 'danger-badge'
+  return 'off'
+}
+
+function shortId(id) {
+  if (!id) return '—'
+  return id.length > 18 ? `${id.slice(0, 14)}…` : id
+}
+
+function formatTime(iso) {
+  if (!iso) return '—'
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return iso
+  const pad = (n) => String(n).padStart(2, '0')
+  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
+async function load() {
+  loading.value = true
+  error.value = ''
+  try {
+    const qs = statusFilter.value ? `status=${encodeURIComponent(statusFilter.value)}` : ''
+    const data = await api.listComputeInstances(qs)
+    items.value = data.items || []
+  } catch (e) {
+    error.value = e.message
+  } finally {
+    loading.value = false
+  }
+}
+
+async function loadPools() {
+  if (!hasCap('compute.pool.read')) return
+  try {
+    const data = await api.listComputePools()
+    pools.value = data.items || []
+  } catch {
+    pools.value = []
+  }
+}
+
+function startCreate() {
+  notice.value = ''
+  form.model = 'demo-gpu'
+  form.pool_id = ''
+  form.gpu_count = 1
+  editing.value = true
+}
+
+async function allocate() {
+  saving.value = true
+  error.value = ''
+  notice.value = ''
+  try {
+    const body = {
+      model: form.model.trim(),
+      gpu_count: Number(form.gpu_count) || 1,
+    }
+    if (form.pool_id) body.pool_id = Number(form.pool_id)
+    await api.allocateCompute(body)
+    editing.value = false
+    notice.value = '已保持 running'
+    await load()
+  } catch (e) {
+    error.value = e.message
+  } finally {
+    saving.value = false
+  }
+}
+
+async function release(item) {
+  if (!confirm(`释放实例 ${item.instance_id} ？卡会退回计算池。`)) return
+  error.value = ''
+  notice.value = ''
+  try {
+    await api.releaseCompute(item.instance_id)
+    notice.value = '已释放'
+    await load()
+  } catch (e) {
+    error.value = e.message
+  }
+}
+
+async function sampleNow() {
+  sampling.value = true
+  error.value = ''
+  notice.value = ''
+  try {
+    await api.sampleCompute()
+    notice.value = '已上报本周期 GPU 时长，可到用量页查看 compute_usage'
+  } catch (e) {
+    error.value = e.message
+  } finally {
+    sampling.value = false
+  }
+}
+
+onMounted(async () => {
+  try {
+    await Promise.all([load(), loadPools()])
+  } catch (e) {
+    error.value = e.message
+  }
+})
+</script>

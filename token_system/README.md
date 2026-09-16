@@ -1,20 +1,26 @@
-# 阶段 09：订单与账单经营层
+# 阶段 10：算力资源接入（GPU）
 
-`token_system` 实现建设路径阶段 01–09。阶段 08 已经能冻钱、结算。本阶段把流水变成可运营对象：内部充值入账、预付订单、按账期从 CHARGE 出账单。网关不感知订单号。
+`token_system` 实现建设路径阶段 01–10。本阶段纳管自建 GPU 推理：常驻副本 Allocate/Release，GPU 时长进入既有 `usage_event.extra_usage.compute_usage`。推理进程没有账户、价格、订单代码。网关无特殊分支，自建与第三方走同一 Forward。
 
 ## 进程
 
 | 进程 | 地址 | 职责 |
 |------|------|------|
-| Control Plane | `http://127.0.0.1:8081` | 登录、能力码、配置；资金与经营页代理到计费进程 |
-| API Gateway | `http://127.0.0.1:8080` | 转发；Route 之后 Freeze。不读订单 |
-| Metering | `http://127.0.0.1:8082` | 用量清洗与聚合 |
-| Billing | `http://127.0.0.1:8083` | 账户 / 占额 / 流水 / 价格；交易域充值订单；Billing Job 出账 |
-| MySQL | `127.0.0.1:3306` 或 compose `3307` | 禁止 `tenant.balance`，禁止 `pricing_config`，禁止 `product_package` |
-| Redis | `127.0.0.1:6379` | Token、限流、hold 心跳、账单 Job 租约 |
-| Kafka | `127.0.0.1:9092` | `usage-event` / `usage-settled` |
+| Control Plane | `http://127.0.0.1:8081` | 登录、能力码、配置；计算池/实例只读元数据；Allocate 代理到算力进程 |
+| API Gateway | `http://127.0.0.1:8080` | 转发；不直连 kube-apiserver |
+| Metering | `http://127.0.0.1:8082` | 用量清洗；内部 `POST /internal/v1/usage/report` 接收 GPU 时长 |
+| Billing | `http://127.0.0.1:8083` | 资金域。本阶段 GPU 只计量不乘价 |
+| Compute | `http://127.0.0.1:8084` | 资源层 Allocate/Release；周期上报实例时长。不读 accounts |
+| Inference | `http://127.0.0.1:18090` | OpenAI 兼容入口；启动时 Allocate 一次并保持 running |
+| fakeupstream | `http://127.0.0.1:18080` | 开发用模型后端。生产换成 vLLM 等引擎 |
 
 中间件顺序不变：`RequestID → Auth → RateLimit → Quota → Validate → Route → Freeze → Forward`
+
+## 计量口径
+
+本阶段上报 **实例级时长**：`gpu_seconds = gpu_count × 本采样窗口秒数`。写入 `extra_usage.compute_usage`，可缺 `token_id`，必有 `instance_id`。资源层不写 ledger，不新建计费表。请求级 Token 仍只由网关采集。
+
+LocalAllocator 模拟单集群 GPU 池（capacity 卡数）。换 Kueue/多集群时替换 Allocator 实现，不改推理 API。
 
 ## 启动
 
@@ -33,6 +39,8 @@ go run ./cmd/billing
 go run ./cmd/gateway
 go run ./cmd/metering
 go run ./cmd/fakeupstream
+go run ./cmd/compute
+go run ./cmd/inference
 ```
 
 运维 UI：
@@ -46,22 +54,25 @@ npm run dev
 浏览器打开 `http://127.0.0.1:5173`。引导账号 **`admin` / `admin123`**。
 
 ```env
-ALLOW_TEST_TOPUP=false
-BILL_JOB_INTERVAL=15m
-RECON_THRESHOLD=0.00000001
+COMPUTE_HTTP_ADDR=127.0.0.1:8084
+COMPUTE_URL=http://127.0.0.1:8084
+INFERENCE_HTTP_ADDR=127.0.0.1:18090
+INFERENCE_BACKEND_URL=http://127.0.0.1:18080/v1
+INFERENCE_MODELS=demo-gpu
+METERING_URL=http://127.0.0.1:8082
+COMPUTE_SAMPLE_INTERVAL=30s
 ```
 
 ## 验收路径
 
-1. 用 `admin` 登录，`GET /auth/me` 含 `recharge.read`、`recharge.confirm`、`order.read`、`order.write`、`bill.read`。不再依赖账户页测试充值。
-2. 充值页创建一笔充值单，确认到账。账户可用余额增加；流水出现 `TOPUP`（不是 CHARGE）。
-3. 订单页创建预付余额（`sku_code=BALANCE`），确认支付。状态 `created → paid/completed`；同样入账，不触发 GPU 开通。
-4. 有 CHARGE 流水后，账单页按账期出账。总额等于该区间 ledger CHARGE 合计（允许最小货币单位误差）。点开可看按模型明细。
-5. 对账：用量 vs CHARGE vs 账单。差异只标记 `mismatched`，金额不会被改掉。重复出同一账期返回已有账单。
-6. 未支付订单点「标记完成」应 `402 ORDER_PAYMENT_REQUIRED`。关闭只能发生在 `created`。
-7. `POST /api/v1/accounts/:id/test-topup` 返回 410。入账只走充值/订单确认。
-8. 无对应能力码看不到经营菜单。网关代码仍不 `UPDATE accounts`。
+1. 用 `admin` 登录，`GET /api/v1/auth/me` 含 `compute.pool.read`、`compute.instance.read`。
+2. 计算池页能看到预置 `local-gpu`：容量、已用、剩余、节点 Ready。池上没有价格。
+3. 启动推理进程后，实例页出现 `demo-gpu` 且状态 `running`。
+4. 渠道页把推理入口登记为 `self_hosted`，Base URL `http://127.0.0.1:18090/v1`。映射 `demo-gpu` → 该渠道。
+5. 试调用 `POST /v1/chat/completions`（走网关，带 sk- Key）成功。网关头仍有 `X-Target-Channel`。
+6. 实例页点「立即上报时长」，用量页出现带 `compute_usage.instance_id` 的事件（租户显示为平台资源）。账单 compute 列保持 0。
+7. 释放实例后状态 `released`，计算池余量增加。推理进程内搜不到 accounts / ledger。
 
 ## 本阶段刻意不做
 
-真实 PSP、开票、GPU 开通编排、SKU 商品目录、KYC、`product_package`、赠送/套餐抵扣。
+RAG/Agent、每请求抢卡、多集群联邦、在推理层鉴权限流、资源层读账户、GPU 自动售卖（阶段12）、网关直连 kube-apiserver。

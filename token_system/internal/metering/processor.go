@@ -52,7 +52,7 @@ func (p *Processor) Handle(ctx context.Context, ev usage.Event, attempts int) er
 		log.Printf("metering duplicate request_id=%s", ev.RequestID)
 		return nil
 	}
-	if p.Settled != nil {
+	if p.Settled != nil && !IsComputeReport(ev) {
 		if err := p.Settled.Emit(ctx, ev); err != nil {
 			log.Printf("metering settled emit: %v request_id=%s", err, ev.RequestID)
 		}
@@ -64,16 +64,24 @@ func Validate(ev usage.Event) error {
 	if ev.RequestID == "" {
 		return fmt.Errorf("%w: request_id", ErrInvalid)
 	}
-	if ev.TenantID <= 0 {
-		return fmt.Errorf("%w: tenant_id", ErrInvalid)
-	}
 	if ev.Model == "" {
 		return fmt.Errorf("%w: model", ErrInvalid)
 	}
 	if ev.SchemaVersion > usage.SchemaVersion {
 		return fmt.Errorf("%w: schema_version %d", ErrInvalid, ev.SchemaVersion)
 	}
+	if _, ok := usage.ParseComputeUsage(ev.ExtraUsage); ok {
+		return nil
+	}
+	if ev.TenantID <= 0 {
+		return fmt.Errorf("%w: tenant_id", ErrInvalid)
+	}
 	return nil
+}
+
+func IsComputeReport(ev usage.Event) bool {
+	_, ok := usage.ParseComputeUsage(ev.ExtraUsage)
+	return ok
 }
 
 func (p *Processor) Fail(ctx context.Context, ev usage.Event, err error, attempts int) {

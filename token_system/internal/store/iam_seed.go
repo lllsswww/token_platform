@@ -41,6 +41,10 @@ var capabilityCatalog = []capSeed{
 	{"order.read", "查看订单", "commerce"},
 	{"order.write", "创建与关闭订单", "commerce"},
 	{"bill.read", "查看账单", "commerce"},
+	{"compute.pool.read", "查看计算池", "compute"},
+	{"compute.pool.write", "编辑计算池", "compute"},
+	{"compute.instance.read", "查看算力实例", "compute"},
+	{"compute.instance.write", "分配与释放实例", "compute"},
 }
 
 func allCapabilityCodes() []string {

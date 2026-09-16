@@ -8,6 +8,7 @@ import (
 	"token_system/internal/appconf"
 	"token_system/internal/auth"
 	"token_system/internal/billing"
+	"token_system/internal/compute"
 	"token_system/internal/controlplane"
 	"token_system/internal/routing"
 	"token_system/internal/secret"
@@ -41,6 +42,9 @@ func main() {
 	}
 	if err := st.SeedIAM(hash); err != nil {
 		log.Fatalf("iam seed: %v", err)
+	}
+	if err := st.SeedCompute(); err != nil {
+		log.Fatalf("compute seed: %v", err)
 	}
 	sealer, err := secret.NewLocalAES(cfg.LocalSecretKey)
 	if err != nil {
@@ -99,6 +103,7 @@ func main() {
 		KafkaGroup:    cfg.KafkaGroup,
 		Producer:      producer,
 		Billing:       billing.NewClient(cfg.BillingRPCURL),
+		Compute:       compute.NewClient(cfg.ComputeURL),
 	}
 	log.Printf("control plane listening on %s combine=%s selector=%s kafka=%v", cfg.ControlPlaneAddr, cfg.LimitCombine, cfg.RouteSelector, kafkaBrokers)
 	if err := http.ListenAndServe(cfg.ControlPlaneAddr, srv.Engine()); err != nil {

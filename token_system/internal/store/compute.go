@@ -1,0 +1,331 @@
+package store
+
+import (
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+)
+
+const (
+	PoolActive      = "active"
+	PoolMaintenance = "maintenance"
+
+	InstCreating = "creating"
+	InstRunning  = "running"
+	InstFailed   = "failed"
+	InstReleased = "released"
+)
+
+type ComputePool struct {
+	ID         int64     `json:"id"`
+	Name       string    `json:"name"`
+	ClusterRef string    `json:"cluster_ref"`
+	GPUType    string    `json:"gpu_type"`
+	Capacity   int       `json:"capacity"`
+	Used       int       `json:"used"`
+	Available  int       `json:"available"`
+	Status     string    `json:"status"`
+	CreatedAt  time.Time `json:"created_at"`
+	UpdatedAt  time.Time `json:"updated_at"`
+}
+
+type ComputeInstance struct {
+	InstanceID string     `json:"instance_id"`
+	PoolID     int64      `json:"pool_id"`
+	PoolName   string     `json:"pool_name,omitempty"`
+	GPUType    string     `json:"gpu_type,omitempty"`
+	Model      string     `json:"model"`
+	Status     string     `json:"status"`
+	GPUCount   int        `json:"gpu_count"`
+	StartedAt  *time.Time `json:"started_at,omitempty"`
+	ReleasedAt *time.Time `json:"released_at,omitempty"`
+	CreatedAt  time.Time  `json:"created_at"`
+	UpdatedAt  time.Time  `json:"updated_at"`
+}
+
+type ComputeInstanceQuery struct {
+	PoolID int64
+	Model  string
+	Status string
+}
+
+func (s *Store) SeedCompute() error {
+	var n int
+	if err := s.DB.QueryRow(`SELECT COUNT(*) FROM compute_pool`).Scan(&n); err != nil {
+		return err
+	}
+	if n > 0 {
+		return nil
+	}
+	_, err := s.DB.Exec(`
+		INSERT INTO compute_pool (name, cluster_ref, gpu_type, capacity, status)
+		VALUES ('local-gpu', 'local', 'sim-A100', 4, 'active')`)
+	return err
+}
+
+func (s *Store) ListComputePools() ([]ComputePool, error) {
+	rows, err := s.DB.Query(`
+		SELECT p.id, p.name, p.cluster_ref, p.gpu_type, p.capacity, p.status, p.created_at, p.updated_at,
+		       IFNULL((
+		         SELECT SUM(i.gpu_count) FROM compute_instance i
+		         WHERE i.pool_id = p.id AND i.status IN ('creating', 'running')
+		       ), 0)
+		FROM compute_pool p
+		ORDER BY p.id ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]ComputePool, 0)
+	for rows.Next() {
+		p, err := scanPool(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) GetComputePool(id int64) (ComputePool, error) {
+	row := s.DB.QueryRow(`
+		SELECT p.id, p.name, p.cluster_ref, p.gpu_type, p.capacity, p.status, p.created_at, p.updated_at,
+		       IFNULL((
+		         SELECT SUM(i.gpu_count) FROM compute_instance i
+		         WHERE i.pool_id = p.id AND i.status IN ('creating', 'running')
+		       ), 0)
+		FROM compute_pool p
+		WHERE p.id = ?`, id)
+	return scanPool(row)
+}
+
+func (s *Store) CreateComputePool(p ComputePool) (int64, error) {
+	res, err := s.DB.Exec(`
+		INSERT INTO compute_pool (name, cluster_ref, gpu_type, capacity, status)
+		VALUES (?, ?, ?, ?, ?)`,
+		p.Name, p.ClusterRef, p.GPUType, p.Capacity, p.Status)
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
+}
+
+func (s *Store) UpdateComputePool(p ComputePool) error {
+	res, err := s.DB.Exec(`
+		UPDATE compute_pool
+		SET name = ?, cluster_ref = ?, gpu_type = ?, capacity = ?, status = ?
+		WHERE id = ?`,
+		p.Name, p.ClusterRef, p.GPUType, p.Capacity, p.Status, p.ID)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+func (s *Store) UsedGPUs(poolID int64) (int, error) {
+	var n sql.NullInt64
+	err := s.DB.QueryRow(`
+		SELECT SUM(gpu_count) FROM compute_instance
+		WHERE pool_id = ? AND status IN ('creating', 'running')`, poolID).Scan(&n)
+	if err != nil {
+		return 0, err
+	}
+	if !n.Valid {
+		return 0, nil
+	}
+	return int(n.Int64), nil
+}
+
+func (s *Store) ListComputeInstances(q ComputeInstanceQuery) ([]ComputeInstance, error) {
+	parts := make([]string, 0, 3)
+	args := make([]any, 0, 3)
+	if q.PoolID > 0 {
+		parts = append(parts, "i.pool_id = ?")
+		args = append(args, q.PoolID)
+	}
+	if m := strings.TrimSpace(q.Model); m != "" {
+		parts = append(parts, "i.model = ?")
+		args = append(args, m)
+	}
+	if st := strings.TrimSpace(q.Status); st != "" {
+		parts = append(parts, "i.status = ?")
+		args = append(args, st)
+	}
+	where := ""
+	if len(parts) > 0 {
+		where = " WHERE " + strings.Join(parts, " AND ")
+	}
+	rows, err := s.DB.Query(`
+		SELECT i.instance_id, i.pool_id, p.name, p.gpu_type, i.model, i.status, i.gpu_count,
+		       i.started_at, i.released_at, i.created_at, i.updated_at
+		FROM compute_instance i
+		JOIN compute_pool p ON p.id = i.pool_id`+where+`
+		ORDER BY i.created_at DESC, i.instance_id DESC`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]ComputeInstance, 0)
+	for rows.Next() {
+		item, err := scanInstance(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) GetComputeInstance(id string) (ComputeInstance, error) {
+	row := s.DB.QueryRow(`
+		SELECT i.instance_id, i.pool_id, p.name, p.gpu_type, i.model, i.status, i.gpu_count,
+		       i.started_at, i.released_at, i.created_at, i.updated_at
+		FROM compute_instance i
+		JOIN compute_pool p ON p.id = i.pool_id
+		WHERE i.instance_id = ?`, id)
+	return scanInstance(row)
+}
+
+func (s *Store) FindRunningInstance(poolID int64, model string) (ComputeInstance, error) {
+	row := s.DB.QueryRow(`
+		SELECT i.instance_id, i.pool_id, p.name, p.gpu_type, i.model, i.status, i.gpu_count,
+		       i.started_at, i.released_at, i.created_at, i.updated_at
+		FROM compute_instance i
+		JOIN compute_pool p ON p.id = i.pool_id
+		WHERE i.pool_id = ? AND i.model = ? AND i.status = 'running'
+		ORDER BY i.started_at ASC, i.instance_id ASC
+		LIMIT 1`, poolID, model)
+	return scanInstance(row)
+}
+
+func (s *Store) FindRunningByModel(model string) (ComputeInstance, error) {
+	row := s.DB.QueryRow(`
+		SELECT i.instance_id, i.pool_id, p.name, p.gpu_type, i.model, i.status, i.gpu_count,
+		       i.started_at, i.released_at, i.created_at, i.updated_at
+		FROM compute_instance i
+		JOIN compute_pool p ON p.id = i.pool_id
+		WHERE i.model = ? AND i.status = 'running'
+		ORDER BY i.started_at ASC, i.instance_id ASC
+		LIMIT 1`, model)
+	return scanInstance(row)
+}
+
+func (s *Store) InsertComputeInstance(in ComputeInstance) error {
+	_, err := s.DB.Exec(`
+		INSERT INTO compute_instance (instance_id, pool_id, model, status, gpu_count, started_at, released_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		in.InstanceID, in.PoolID, in.Model, in.Status, in.GPUCount, nullTime(in.StartedAt), nullTime(in.ReleasedAt))
+	return err
+}
+
+func (s *Store) SetComputeInstanceStatus(id, status string, started, released *time.Time) error {
+	res, err := s.DB.Exec(`
+		UPDATE compute_instance
+		SET status = ?, started_at = COALESCE(?, started_at), released_at = COALESCE(?, released_at)
+		WHERE instance_id = ?`,
+		status, nullTime(started), nullTime(released), id)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+func (s *Store) FirstActivePool(gpuType string) (ComputePool, error) {
+	gpuType = strings.TrimSpace(gpuType)
+	if gpuType != "" {
+		row := s.DB.QueryRow(`
+			SELECT p.id, p.name, p.cluster_ref, p.gpu_type, p.capacity, p.status, p.created_at, p.updated_at,
+			       IFNULL((
+			         SELECT SUM(i.gpu_count) FROM compute_instance i
+			         WHERE i.pool_id = p.id AND i.status IN ('creating', 'running')
+			       ), 0)
+			FROM compute_pool p
+			WHERE p.status = 'active' AND p.gpu_type = ?
+			ORDER BY p.id ASC LIMIT 1`, gpuType)
+		p, err := scanPool(row)
+		if err == nil {
+			return p, nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return ComputePool{}, err
+		}
+	}
+	row := s.DB.QueryRow(`
+		SELECT p.id, p.name, p.cluster_ref, p.gpu_type, p.capacity, p.status, p.created_at, p.updated_at,
+		       IFNULL((
+		         SELECT SUM(i.gpu_count) FROM compute_instance i
+		         WHERE i.pool_id = p.id AND i.status IN ('creating', 'running')
+		       ), 0)
+		FROM compute_pool p
+		WHERE p.status = 'active'
+		ORDER BY p.id ASC LIMIT 1`)
+	return scanPool(row)
+}
+
+func scanPool(sc scanner) (ComputePool, error) {
+	var p ComputePool
+	err := sc.Scan(&p.ID, &p.Name, &p.ClusterRef, &p.GPUType, &p.Capacity, &p.Status, &p.CreatedAt, &p.UpdatedAt, &p.Used)
+	if err != nil {
+		return ComputePool{}, err
+	}
+	p.Available = p.Capacity - p.Used
+	if p.Available < 0 {
+		p.Available = 0
+	}
+	return p, nil
+}
+
+func scanInstance(sc scanner) (ComputeInstance, error) {
+	var in ComputeInstance
+	var started, released sql.NullTime
+	err := sc.Scan(
+		&in.InstanceID, &in.PoolID, &in.PoolName, &in.GPUType, &in.Model, &in.Status, &in.GPUCount,
+		&started, &released, &in.CreatedAt, &in.UpdatedAt,
+	)
+	if err != nil {
+		return ComputeInstance{}, err
+	}
+	if started.Valid {
+		t := started.Time
+		in.StartedAt = &t
+	}
+	if released.Valid {
+		t := released.Time
+		in.ReleasedAt = &t
+	}
+	return in, nil
+}
+
+func NormalizePoolStatus(s string) string {
+	if strings.TrimSpace(s) == PoolMaintenance {
+		return PoolMaintenance
+	}
+	return PoolActive
+}
+
+func ValidInstanceStatus(s string) bool {
+	switch s {
+	case InstCreating, InstRunning, InstFailed, InstReleased:
+		return true
+	default:
+		return false
+	}
+}
+
+func OccupyingGPUs(status string) bool {
+	return status == InstCreating || status == InstRunning
+}
+
+func ErrPoolCapacity(used, need, cap int) error {
+	return fmt.Errorf("pool capacity exceeded: used=%d need=%d capacity=%d", used, need, cap)
+}

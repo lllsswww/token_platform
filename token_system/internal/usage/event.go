@@ -46,6 +46,18 @@ type ExtraUsage struct {
 	BillingMode      *string `json:"billing_mode"`
 }
 
+// ComputeUsage is instance-level GPU occupancy (phase 10).
+// gpu_seconds = gpu_count × elapsed seconds in this sample. Not a money field.
+type ComputeUsage struct {
+	InstanceID string  `json:"instance_id"`
+	PoolID     int64   `json:"pool_id,omitempty"`
+	GPUType    string  `json:"gpu_type,omitempty"`
+	GPUCount   int     `json:"gpu_count"`
+	GPUSeconds float64 `json:"gpu_seconds"`
+	SampleFrom string  `json:"sample_from,omitempty"`
+	SampleTo   string  `json:"sample_to,omitempty"`
+}
+
 func MarshalExtra(extra ExtraUsage) json.RawMessage {
 	b, err := json.Marshal(extra)
 	if err != nil {
@@ -56,6 +68,27 @@ func MarshalExtra(extra ExtraUsage) json.RawMessage {
 
 func ReservedExtra(reasoning *int64) json.RawMessage {
 	return MarshalExtra(ExtraUsage{ReasoningTokens: reasoning})
+}
+
+func ExtraWithCompute(cu ComputeUsage) json.RawMessage {
+	return MarshalExtra(ExtraUsage{ComputeUsage: cu})
+}
+
+func ParseComputeUsage(extra json.RawMessage) (ComputeUsage, bool) {
+	if len(extra) == 0 {
+		return ComputeUsage{}, false
+	}
+	var wrap struct {
+		Compute *ComputeUsage `json:"compute_usage"`
+	}
+	if err := json.Unmarshal(extra, &wrap); err != nil || wrap.Compute == nil {
+		return ComputeUsage{}, false
+	}
+	wrap.Compute.InstanceID = strings.TrimSpace(wrap.Compute.InstanceID)
+	if wrap.Compute.InstanceID == "" {
+		return ComputeUsage{}, false
+	}
+	return *wrap.Compute, true
 }
 
 func (e *Event) Normalize() {

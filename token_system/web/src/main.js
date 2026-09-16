@@ -26,6 +26,8 @@ import Prices from './pages/Prices.vue'
 import Recharges from './pages/Recharges.vue'
 import Orders from './pages/Orders.vue'
 import Bills from './pages/Bills.vue'
+import ComputePools from './pages/ComputePools.vue'
+import ComputeInstances from './pages/ComputeInstances.vue'
 import { api } from './api'
 import { session, applyIdentity, clearSession, hasAny } from './auth'
 import { firstAllowedPath } from './ui-registry'
@@ -60,6 +62,8 @@ const router = createRouter({
     { path: '/recharges', component: Recharges, meta: { caps: ['recharge.read'] } },
     { path: '/orders', component: Orders, meta: { caps: ['order.read'] } },
     { path: '/bills', component: Bills, meta: { caps: ['bill.read'] } },
+    { path: '/compute/pools', component: ComputePools, meta: { caps: ['compute.pool.read'] } },
+    { path: '/compute/instances', component: ComputeInstances, meta: { caps: ['compute.instance.read'] } },
   ],
 })
 

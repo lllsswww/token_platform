@@ -1,5 +1,6 @@
 <template>
   <section class="card">
+    <p class="lead tight">上游地址、探活路径与密钥全部来自配置。自建推理入口也登记成一条渠道（类型 <span class="mono">self_hosted</span>，Base URL 如 <span class="mono">http://127.0.0.1:18090/v1</span>）。网关没有特殊分支。</p>
     <div v-if="error" class="alert err">{{ error }}</div>
     <div v-if="notice" class="alert ok">{{ notice }}</div>
 

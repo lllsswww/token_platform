@@ -86,6 +86,34 @@ func TestPhase08FundsTables(t *testing.T) {
 	}
 }
 
+func TestPhase10ComputeTables(t *testing.T) {
+	pool := tableDDL(schemaSQL, "compute_pool")
+	if pool == "" {
+		t.Fatal("compute_pool missing")
+	}
+	lower := strings.ToLower(pool)
+	if strings.Contains(lower, "price") {
+		t.Fatal("compute_pool must not have price")
+	}
+	for _, col := range []string{"name", "cluster_ref", "gpu_type", "capacity", "status"} {
+		if !strings.Contains(pool, col) {
+			t.Fatalf("compute_pool missing %s", col)
+		}
+	}
+	inst := tableDDL(schemaSQL, "compute_instance")
+	if inst == "" {
+		t.Fatal("compute_instance missing")
+	}
+	for _, col := range []string{"instance_id", "pool_id", "model", "status", "gpu_count", "started_at", "released_at"} {
+		if !strings.Contains(inst, col) {
+			t.Fatalf("compute_instance missing %s", col)
+		}
+	}
+	if tableDDL(schemaSQL, "resource_instance") != "" {
+		t.Fatal("resource_instance belongs to phase 12")
+	}
+}
+
 func tableDDL(sql, name string) string {
 	needle := "CREATE TABLE IF NOT EXISTS " + name
 	i := strings.Index(sql, needle)

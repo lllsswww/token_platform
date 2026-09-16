@@ -87,6 +87,7 @@ func main() {
 			"group": cfg.KafkaGroup,
 		})
 	})
+	mux.HandleFunc("/internal/v1/usage/report", metering.ReportHandler(proc))
 	hs := &http.Server{Addr: cfg.MeteringAddr, Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 	go func() {
 		log.Printf("metering health on %s", cfg.MeteringAddr)
