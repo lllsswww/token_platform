@@ -137,6 +137,10 @@ export const api = {
   listProvisioning: (qs) => request(`/api/v1/provisioning${qs ? '?' + qs : ''}`),
   retryProvisioning: (id) => request(`/api/v1/provisioning/${encodeURIComponent(id)}/retry`, { method: 'POST', body: '{}' }),
   listResources: (qs) => request(`/api/v1/resources${qs ? '?' + qs : ''}`),
+  health: () => request('/api/v1/health'),
+  getTrace: (id) => request(`/api/v1/traces/${encodeURIComponent(id)}`),
+  listAlerts: () => request('/api/v1/alerts'),
+  listAudit: (qs) => request(`/api/v1/audit${qs ? '?' + qs : ''}`),
 }
 
 async function upload(path, file) {

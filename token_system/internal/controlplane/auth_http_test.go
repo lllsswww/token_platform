@@ -140,6 +140,14 @@ func TestMeAndForbiddenWrite(t *testing.T) {
 	if usage.Code != http.StatusForbidden || !strings.Contains(usage.Body.String(), "usage.read") {
 		t.Fatalf("usage status=%d body=%s", usage.Code, usage.Body.String())
 	}
+	health := doJSON(r, http.MethodGet, "/api/v1/health", "", cks)
+	if health.Code != http.StatusForbidden || !strings.Contains(health.Body.String(), "health.read") {
+		t.Fatalf("health status=%d body=%s", health.Code, health.Body.String())
+	}
+	audit := doJSON(r, http.MethodGet, "/api/v1/audit", "", cks)
+	if audit.Code != http.StatusForbidden || !strings.Contains(audit.Body.String(), "audit.read") {
+		t.Fatalf("audit status=%d body=%s", audit.Code, audit.Body.String())
+	}
 	pipe := doJSON(r, http.MethodGet, "/api/v1/metering/pipeline", "", cks)
 	if pipe.Code != http.StatusForbidden || !strings.Contains(pipe.Body.String(), "metering.read") {
 		t.Fatalf("pipeline status=%d body=%s", pipe.Code, pipe.Body.String())

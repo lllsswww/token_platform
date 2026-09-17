@@ -30,6 +30,7 @@ func Middleware(tokens tokenstore.Store, touch tokenstore.Toucher) gin.HandlerFu
 func MiddlewareOpts(tokens tokenstore.Store, touch tokenstore.Toucher, opts Options) gin.HandlerFunc {
 	internalKey := strings.TrimSpace(opts.InternalKey)
 	return func(c *gin.Context) {
+		gwctx.SetGate(c, "auth")
 		rid := gwctx.RequestID(c)
 		if internalKey != "" && strings.TrimSpace(c.GetHeader("X-Internal-Key")) == internalKey {
 			parent := strings.TrimSpace(c.GetHeader("X-Parent-Request-Id"))
@@ -46,6 +47,7 @@ func MiddlewareOpts(tokens tokenstore.Store, touch tokenstore.Toucher, opts Opti
 			c.Set(gwctx.TokenIDKey, rec.TokenID)
 			c.Set(gwctx.InternalStepKey, true)
 			c.Set(gwctx.ParentRequestIDKey, parent)
+			gwctx.Mark(c, "auth")
 			c.Next()
 			return
 		}
@@ -81,6 +83,8 @@ func MiddlewareOpts(tokens tokenstore.Store, touch tokenstore.Toucher, opts Opti
 
 		c.Set(gwctx.TenantIDKey, rec.TenantID)
 		c.Set(gwctx.TokenIDKey, rec.TokenID)
+		c.Set(gwctx.TokenPrefixKey, tokenhash.PrefixOf(key))
+		gwctx.Mark(c, "auth")
 		if opts.Parents != nil && rid != "" {
 			_ = opts.Parents.Put(c.Request.Context(), rid, usage.ParentRec{TenantID: rec.TenantID, TokenID: rec.TokenID})
 		}

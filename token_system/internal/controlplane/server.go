@@ -16,6 +16,7 @@ import (
 	"token_system/internal/catalog"
 	"token_system/internal/compute"
 	"token_system/internal/objectstore"
+	"token_system/internal/observe"
 	"token_system/internal/routing"
 	"token_system/internal/secret"
 	"token_system/internal/snapshot"
@@ -48,6 +49,11 @@ type Server struct {
 	Objects       objectstore.Store
 	Signer        objectstore.Signer
 	Catalog       *catalog.Service
+	Observe       observe.Bus
+	Alerts        *observe.Alerts
+	Tracer        *observe.Tracer
+	KafkaLagAlert int64
+	FailPolicy    string
 }
 
 func (s *Server) Engine() *gin.Engine {
@@ -59,7 +65,15 @@ func (s *Server) Engine() *gin.Engine {
 	r.GET("/healthz", func(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"ok": true})
 	})
+	r.GET("/readyz", func(c *gin.Context) {
+		if err := s.Store.DB.Ping(); err != nil {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"ok": false, "ready": false})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"ok": true, "ready": true})
+	})
 	r.GET("/internal/v1/config/snapshot", s.getSnapshot)
+	r.GET("/internal/v1/config/version", s.getSnapshotVersion)
 	r.GET("/internal/v1/tokens/by-hash/:hash", s.lookupTokenByHash)
 	r.POST("/internal/v1/tokens/:id/touch", s.touchToken)
 
@@ -69,7 +83,7 @@ func (s *Server) Engine() *gin.Engine {
 	api.GET("/kb/objects", s.downloadKBObject)
 
 	priv := r.Group("/api/v1")
-	priv.Use(s.requireLogin())
+	priv.Use(s.requireLogin(), s.auditWrites())
 	{
 		priv.GET("/auth/me", s.me)
 
@@ -209,6 +223,11 @@ func (s *Server) Engine() *gin.Engine {
 
 		priv.GET("/resources", s.requireCap("sku.read"), s.listResources)
 		priv.GET("/resources/:id", s.requireCap("sku.read"), s.getResource)
+
+		priv.GET("/health", s.requireCap("health.read"), s.getHealth)
+		priv.GET("/traces/:request_id", s.requireCap("trace.read"), s.getTrace)
+		priv.GET("/alerts", s.requireCap("alert.read"), s.listAlerts)
+		priv.GET("/audit", s.requireCap("audit.read"), s.listAudit)
 	}
 
 	if s.WebDist != "" {
@@ -631,7 +650,17 @@ func (s *Server) getSnapshot(c *gin.Context) {
 			snap.TenantScopes = append(snap.TenantScopes, snapshot.TenantScope{TenantID: sc.TenantID, Models: sc.Models})
 		}
 	}
+	s.Observe.Publish(c.Request.Context(), snap.Version)
 	c.JSON(http.StatusOK, snap)
+}
+
+func (s *Server) getSnapshotVersion(c *gin.Context) {
+	ver, err := s.Store.SnapshotVersion()
+	if err != nil {
+		fail(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"version": ver})
 }
 
 func pathID(c *gin.Context) (int64, bool) {

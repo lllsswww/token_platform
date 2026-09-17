@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -16,6 +17,8 @@ import (
 	"token_system/internal/gateway/configloader"
 	"token_system/internal/gateway/forward"
 	"token_system/internal/gateway/holder"
+	"token_system/internal/ha"
+	"token_system/internal/observe"
 	"token_system/internal/routing"
 	"token_system/internal/secret"
 	"token_system/internal/tokenstore"
@@ -46,17 +49,52 @@ func main() {
 	}
 	tokens := tokenstore.NewCached(src, cache, src)
 
+	instance := cfg.InstanceID
+	if instance == "" {
+		instance = ha.InstanceID("INSTANCE_ID")
+	}
+	metrics := observe.NewRegistry(instance)
+	bus := observe.Bus{}
+	var tracer *observe.Tracer
+	alerts := &observe.Alerts{}
+
 	h := holder.New()
 	loader := configloader.NewHTTP(cfg.SnapshotURL, resolver)
 	fwd := forward.New(cfg.UpstreamTimeout)
 	var stack *admission.Stack
 	if rdb != nil {
+		bus.RDB = rdb
+		alerts.RDB = rdb
+		tracer = &observe.Tracer{RDB: rdb, TTL: observe.TraceTTL}
 		stack = admission.NewStack(admission.NewRedisCounter(rdb), cfg.RedisFailPolicy, cfg.LimitCombine, cfg.TPMFallback)
 		log.Printf("admission: redis counters fail_policy=%s combine=%s", cfg.RedisFailPolicy, cfg.LimitCombine)
 	}
 	if stack == nil {
 		stack = admission.NewStack(nil, cfg.RedisFailPolicy, cfg.LimitCombine, cfg.TPMFallback)
 		log.Printf("admission: redis unavailable, fail_policy=%s", cfg.RedisFailPolicy)
+	}
+	stack.OnRedisFail = func(err error) {
+		metrics.RedisFail()
+		alerts.Put(context.Background(), observe.Alert{
+			ID:       "redis:fail",
+			Severity: "yellow",
+			Title:    "Redis 计数失败",
+			Detail:   "限流/配额走 fail_policy=" + cfg.RedisFailPolicy,
+			Source:   "gateway",
+		})
+	}
+	stack.OnQuotaWarn = func(w admission.QuotaWarn) {
+		sev := "yellow"
+		if w.Pct >= 90 {
+			sev = "red"
+		}
+		alerts.Put(context.Background(), observe.Alert{
+			ID:       "quota:" + w.Scope + ":" + strconv.FormatInt(w.ScopeID, 10) + ":" + strconv.Itoa(w.Pct),
+			Severity: sev,
+			Title:    "配额达到 " + strconv.Itoa(w.Pct) + "%",
+			Detail:   w.Scope + " 已用 " + strconv.FormatInt(w.Used, 10) + "/" + strconv.FormatInt(w.Limit, 10),
+			Source:   "gateway",
+		})
 	}
 
 	emitter, stopUsage := buildUsageEmitter(cfg)
@@ -112,11 +150,16 @@ func main() {
 		Heartbeat:   cfg.HoldHeartbeat,
 		InternalKey: cfg.AIInternalKey,
 		Parents:     parents,
+		Metrics:     metrics,
+		Tracer:      tracer,
+		Instance:    instance,
+		FailPolicy:  cfg.RedisFailPolicy,
 	})
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	go gateway.PollSnapshot(ctx, loader, h, cfg.SnapshotPoll)
+	go gateway.WatchSnapshot(ctx, loader, h, bus, cfg.SnapshotPoll)
+	go flushMetrics(ctx, bus, metrics)
 	go routing.RunProber(ctx, h, book, routing.ProbeConfig{
 		Interval:      cfg.HealthProbeInterval,
 		Timeout:       cfg.HealthProbeTimeout,
@@ -136,9 +179,25 @@ func main() {
 		_ = srv.Shutdown(shCtx)
 	}()
 
-	log.Printf("gateway listening on %s snapshot=%s tokens=%s selector=%s", cfg.GatewayAddr, cfg.SnapshotURL, cfg.CPInternalURL, cfg.RouteSelector)
+	log.Printf("gateway listening on %s instance=%s snapshot=%s tokens=%s selector=%s fail_policy=%s", cfg.GatewayAddr, instance, cfg.SnapshotURL, cfg.CPInternalURL, cfg.RouteSelector, cfg.RedisFailPolicy)
 	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		log.Fatal(err)
+	}
+}
+
+func flushMetrics(ctx context.Context, bus observe.Bus, metrics *observe.Registry) {
+	if metrics == nil {
+		return
+	}
+	t := time.NewTicker(5 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			bus.PutMetrics(ctx, metrics.Snapshot())
+		}
 	}
 }
 

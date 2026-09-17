@@ -15,6 +15,7 @@ import (
 	"token_system/internal/gateway/holder"
 	"token_system/internal/gateway/middleware"
 	"token_system/internal/gateway/routepicker"
+	"token_system/internal/observe"
 	"token_system/internal/tokenstore"
 	"token_system/internal/usage"
 
@@ -35,6 +36,10 @@ type Deps struct {
 	Heartbeat   time.Duration
 	InternalKey string
 	Parents     usage.ParentBook
+	Metrics     *observe.Registry
+	Tracer      *observe.Tracer
+	Instance    string
+	FailPolicy  string
 }
 
 func NewEngine(h *holder.Holder, picker routepicker.Picker, fwd *forward.Forwarder, tokens tokenstore.Store, touch tokenstore.Toucher, stack *admission.Stack) *gin.Engine {
@@ -45,9 +50,30 @@ func New(d Deps) *gin.Engine {
 	r := gin.New()
 	r.Use(gin.Recovery())
 	r.Use(middleware.CORS())
+	r.Use(middleware.Access(d.Metrics, d.Tracer, d.Instance))
 
 	r.GET("/healthz", func(c *gin.Context) {
-		c.JSON(http.StatusOK, gin.H{"ok": true})
+		c.JSON(http.StatusOK, gin.H{
+			"ok":       true,
+			"instance": d.Instance,
+			"policy":   d.FailPolicy,
+		})
+	})
+	r.GET("/readyz", func(c *gin.Context) {
+		snap := d.Holder.Get()
+		if snap == nil || snap.Version == "" || snap.Version == "0" && len(snap.Routes) == 0 {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"ok": false, "ready": false, "instance": d.Instance})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"ok": true, "ready": true, "instance": d.Instance, "snapshot": snap.Version})
+	})
+	r.GET("/metrics", func(c *gin.Context) {
+		if d.Metrics == nil {
+			c.String(http.StatusOK, "")
+			return
+		}
+		c.Header("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+		c.String(http.StatusOK, observe.PrometheusText(d.Metrics.Snapshot()))
 	})
 
 	v1 := r.Group("/v1")
@@ -95,10 +121,20 @@ func listModels(h *holder.Holder) gin.HandlerFunc {
 }
 
 func PollSnapshot(ctx context.Context, loader configloader.Loader, h *holder.Holder, every time.Duration) {
+	WatchSnapshot(ctx, loader, h, observe.Bus{}, every)
+}
+
+func WatchSnapshot(ctx context.Context, loader configloader.Loader, h *holder.Holder, bus observe.Bus, every time.Duration) {
 	if every <= 0 {
 		every = 2 * time.Second
 	}
 	load := func() {
+		if remote := bus.Current(ctx); remote != "" {
+			prev := h.Get()
+			if prev != nil && prev.Version == remote {
+				return
+			}
+		}
 		snap, err := loader.LoadSnapshot()
 		if err != nil {
 			log.Printf("snapshot load: %v", err)
@@ -110,8 +146,33 @@ func PollSnapshot(ctx context.Context, loader configloader.Loader, h *holder.Hol
 		}
 		h.Swap(snap)
 		log.Printf("snapshot loaded version=%s routes=%d", snap.Version, len(snap.Routes))
+		if snap.Version != "" {
+			bus.Publish(ctx, snap.Version)
+		}
 	}
 	load()
+	notify := make(chan struct{}, 1)
+	if bus.RDB != nil {
+		go func() {
+			sub := bus.RDB.Subscribe(ctx, observe.ChanSnapshot)
+			defer sub.Close()
+			ch := sub.Channel()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case _, ok := <-ch:
+					if !ok {
+						return
+					}
+					select {
+					case notify <- struct{}{}:
+					default:
+					}
+				}
+			}
+		}()
+	}
 	t := time.NewTicker(every)
 	defer t.Stop()
 	for {
@@ -119,6 +180,8 @@ func PollSnapshot(ctx context.Context, loader configloader.Loader, h *holder.Hol
 		case <-ctx.Done():
 			return
 		case <-t.C:
+			load()
+		case <-notify:
 			load()
 		}
 	}

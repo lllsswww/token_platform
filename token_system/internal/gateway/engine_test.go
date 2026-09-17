@@ -64,6 +64,34 @@ func TestChatCompletionsRejectsMissingKey(t *testing.T) {
 	}
 }
 
+func TestChatCompletionsReusesIncomingRequestID(t *testing.T) {
+	r := testEngine(holder.New())
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"demo-model","messages":[]}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Request-Id", "client-trace-0001")
+	r.ServeHTTP(w, req)
+	if w.Header().Get("X-Request-Id") != "client-trace-0001" {
+		t.Fatalf("want reused request id, got %s", w.Header().Get("X-Request-Id"))
+	}
+}
+
+func TestGatewayReadyzEmptySnapshot(t *testing.T) {
+	r := testEngine(holder.New())
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/readyz", nil)
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("empty snapshot should not be ready, status=%d body=%s", w.Code, w.Body.String())
+	}
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/metrics", nil)
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("metrics status=%d", w.Code)
+	}
+}
+
 func TestChatCompletionsIgnoresAdminSessionCookie(t *testing.T) {
 	r := testEngine(holder.New())
 	w := httptest.NewRecorder()

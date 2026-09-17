@@ -127,7 +127,11 @@
                 <div><span class="muted">total</span> <span class="mono">{{ openItem.total_tokens }}</span></div>
                 <div><span class="muted">HTTP</span> <span class="mono">{{ openItem.status_code }}</span></div>
                 <div v-if="openItem.source_ip"><span class="muted">IP</span> <span class="mono">{{ openItem.source_ip }}</span></div>
-                <div class="span2"><span class="muted">request_id</span> <span class="mono">{{ openItem.request_id }}</span></div>
+                <div class="span2">
+                  <span class="muted">request_id</span>
+                  <span class="mono"> {{ openItem.request_id }}</span>
+                  <router-link v-if="canTrace" class="usage-link" :to="{ path: '/traces', query: { request_id: openItem.request_id } }">时间线</router-link>
+                </div>
               </div>
               <pre class="result extra-json" v-if="openItem.extra_usage">{{ prettyExtra(openItem.extra_usage) }}</pre>
             </td>
@@ -167,6 +171,7 @@ const copied = ref('')
 const highlightId = ref('')
 
 const canPickTenant = computed(() => hasCap('tenant.read') && session.data_scope?.type !== 'tenant')
+const canTrace = computed(() => hasCap('trace.read'))
 const scopedTenantName = computed(() => {
   if (session.data_scope?.type !== 'tenant') return ''
   const hit = tenants.value.find((t) => t.id === session.data_scope.tenant_id)

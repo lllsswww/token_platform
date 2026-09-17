@@ -225,6 +225,18 @@ func TestPhase11AITables(t *testing.T) {
 	}
 }
 
+func TestPhase13AdminAuditTable(t *testing.T) {
+	body := tableDDL(schemaSQL, "admin_audit")
+	if body == "" {
+		t.Fatal("admin_audit missing")
+	}
+	for _, col := range []string{"actor_user_id", "action", "target_type", "target_id", "result", "created_at"} {
+		if !strings.Contains(body, col) {
+			t.Fatalf("admin_audit missing %s", col)
+		}
+	}
+}
+
 func tableDDL(sql, name string) string {
 	needle := "CREATE TABLE IF NOT EXISTS " + name
 	i := strings.Index(sql, needle)

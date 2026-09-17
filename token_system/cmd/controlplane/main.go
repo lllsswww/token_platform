@@ -14,6 +14,7 @@ import (
 	"token_system/internal/compute"
 	"token_system/internal/controlplane"
 	"token_system/internal/objectstore"
+	"token_system/internal/observe"
 	"token_system/internal/routing"
 	"token_system/internal/secret"
 	"token_system/internal/store"
@@ -113,6 +114,10 @@ func main() {
 		}
 	}
 
+	bus := observe.Bus{RDB: rdb}
+	alerts := &observe.Alerts{RDB: rdb}
+	tracer := &observe.Tracer{RDB: rdb, TTL: observe.TraceTTL}
+
 	srv := &controlplane.Server{
 		Store:         st,
 		Sealer:        sealer,
@@ -134,8 +139,16 @@ func main() {
 		Objects:       openControlObjects(cfg),
 		Signer:        objectstore.Signer{Secret: []byte(cfg.LocalSecretKey)},
 		Catalog:       cat,
+		Observe:       bus,
+		Alerts:        alerts,
+		Tracer:        tracer,
+		KafkaLagAlert: cfg.KafkaLagAlert,
+		FailPolicy:    cfg.RedisFailPolicy,
 	}
-	log.Printf("control plane listening on %s combine=%s selector=%s kafka=%v", cfg.ControlPlaneAddr, cfg.LimitCombine, cfg.RouteSelector, kafkaBrokers)
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	go srv.RunObserve(ctx)
+	log.Printf("control plane listening on %s combine=%s selector=%s kafka=%v fail_policy=%s", cfg.ControlPlaneAddr, cfg.LimitCombine, cfg.RouteSelector, kafkaBrokers, cfg.RedisFailPolicy)
 	if err := http.ListenAndServe(cfg.ControlPlaneAddr, srv.Engine()); err != nil {
 		log.Fatal(err)
 	}

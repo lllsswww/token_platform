@@ -1,29 +1,41 @@
-# 阶段 12：多资源商品化售卖
+# 阶段 13：高可用与可观测
 
-`token_system` 实现建设路径阶段 01–12。本阶段把 Token 能力与 GPU（以及存储/网络占位规格）做成可下单的 SKU：支付成功后编排开通，绑定规则来自配置表，账单四列能汇总 compute。
+`token_system` 实现建设路径阶段 01–13。本阶段只加固已有链路：多副本网关、故障预期、request_id 追踪、健康/告警/审计页。不加新的计费或 AI 玩法。
 
 ## 进程
 
 | 进程 | 地址 | 职责 |
 |------|------|------|
-| Control Plane | `http://127.0.0.1:8081` | 登录、能力码、目录/套餐/开通/资源、快照（含租户模型白名单） |
-| API Gateway | `http://127.0.0.1:8080` | 转发；内部步带 `X-Parent-Request-Id` 时跳过 Freeze/Charge |
+| Control Plane | `http://127.0.0.1:8081` | 登录、能力码、快照、健康/追踪/告警/审计聚合 |
+| API Gateway | `http://127.0.0.1:8080` | 无状态转发；`/healthz` 探活、`/readyz` 快照就绪、`/metrics` Prometheus 文本 |
 | Metering | `http://127.0.0.1:8082` | 用量清洗 |
-| Billing | `http://127.0.0.1:8083` | 资金域、订单支付、OrderPaid 开通编排 |
+| Billing | `http://127.0.0.1:8083` | 资金域；sweeper / 出账 / 轮询 Charge 用 Redis 租约防双跑 |
 | Compute | `http://127.0.0.1:8084` | GPU Allocate/Release |
 | Inference | `http://127.0.0.1:18090` | OpenAI 兼容入口 |
 | AI Platform | `http://127.0.0.1:8085` | RAG / Agent |
 | fakeupstream | `http://127.0.0.1:18080` | 开发用模型后端 |
+| 入口（可选） | `http://127.0.0.1:8088` | Nginx 分流，无会话粘滞 |
 
 中间件顺序不变：`RequestID → Auth → RateLimit → Quota → Validate → Route → Freeze → Forward`
 
-## 商品与开通
+观测挂了转发仍可用。网关不把会话写进本地磁盘。
 
-1. 目录 SKU 单价只引用已发布 `price_plan`（填 `sku_code` / `unit_price`），不在 `resource_sku` 写死单价。
-2. 下单会 `PreviewPlan`：must_bind 自动展开；按量 SKU 开通款为 0（后续按用量扣）；包月规格计入订单金额。
-3. 预付余额单确认后 TopUp 并完成。资源单确认后变为 `paid`，开通成功才 `completed`。失败回滚，错误码 `BUNDLE_BINDING_VIOLATION` / `INSUFFICIENT_RESOURCE_INVENTORY` / `SKU_OFF_SHELF`。
-4. GPU 调用算力层 Allocate，`resource_instance.instance_id` 等于 `compute_instance.instance_id`。存储/网络本阶段 Fake Provider。
-5. 开通成功的 Token SKU 把模型白名单写入快照；网关只读，空名单不额外限制。
+## 观测与审计
+
+1. 访问日志是一条 JSON：`request_id`、`tenant`、`token_prefix`、`model`、`channel`、`status`、`latency`。密钥脱敏，不写 Authorization。
+2. 客户端已带合法 `X-Request-Id` 则复用，贯穿网关 → 下游。
+3. 时间线写在 Redis `trace:{request_id}`（24h），健康页用同一个 id 拼闸门与用量。
+4. 配额 80%/90%、对账 mismatched、Kafka 积压、熔断走告警页 firing 列表，不建站内信。
+5. `admin_audit` 只追加。能力码：`health.read` / `trace.read` / `alert.read` / `audit.read`。无码不出现菜单。
+6. 配置快照版本写入 Redis `config:snapshot_version` 并 PUBLISH；网关短轮询作兜底。
+
+## 故障预期
+
+| 依赖 | 默认 | 说明 |
+|------|------|------|
+| Redis | `REDIS_FAIL_POLICY=allow` | 限流计数失败则告警并放行（可改 `deny`）。多实例探活/熔断状态在 Redis。 |
+| Kafka | 可 `KAFKA_BROKERS=off` | 投递失败不改写客户端成功语义。积压超过 `KAFKA_LAG_ALERT`（默认 200）告警。 |
+| MySQL | 网关热路径不查库 | 控制面/计费不可用时转发仍走快照。 |
 
 ## 启动
 
@@ -47,6 +59,22 @@ go run ./cmd/inference
 go run ./cmd/aiplatform
 ```
 
+第二份网关（无粘滞轮转）：
+
+```powershell
+$env:GW_HTTP_ADDR="127.0.0.1:18088"
+$env:INSTANCE_ID="gw-b"
+go run ./cmd/gateway
+```
+
+入口分流：
+
+```powershell
+docker compose -f deploy/docker-compose.lb.yml up -d
+```
+
+试调用打 `http://127.0.0.1:8088`。停掉其中一台网关，`/readyz` 失败的实例会被摘掉，另一台继续转发。
+
 运维 UI：
 
 ```powershell
@@ -55,17 +83,17 @@ npm install
 npm run dev
 ```
 
-浏览器打开 `http://127.0.0.1:5173`。引导账号 **`admin` / `admin123`**。
+浏览器打开 `http://127.0.0.1:5173`。引导账号 **`admin` / `admin123`**。重新登录一次以拿到新的观测能力码。
 
 ## 验收路径
 
-1. `GET /api/v1/auth/me` 含 `sku.read` / `provisioning.read`。
-2. 目录页至少看到 Token 与 GPU 两类在售 SKU，价格只读；改价走价格页。
-3. 下单 GPU：预览里自动带上网络和存储。确认支付后出现开通任务；成功后「我的资源」有绑定关系。
-4. 库存不足或下架返回明确错误，任务状态没有 PARTIAL。
-5. 有 GPU 用量后出账，账单 Compute 列可以为非零。
-6. 代码内搜不到 `pricing_config` / `product_package`；资源域没有 kubectl。
+1. 两份网关 + 入口；砍掉一台后试调用仍成功，响应带 `X-Request-Id`。
+2. 健康页能看到错误率、P99、lag、对账、熔断（不超过 8 个指标；红/黄/灰）。
+3. 用一个 request_id 在「请求排查」看到闸门与下游耗时；试调用页可跳转。
+4. 对账 mismatched 或 Kafka 积压会出现在告警页，而不是只打日志。
+5. 吊销 Key / 发布价格 / 确认充值后，审计页有对应追加记录。
+6. 阶段 01–12 的页面、能力码和中间件顺序都还在。
 
 ## 本阶段刻意不做
 
-高可用与全链路追踪（阶段13）、自研完整 IaaS、复杂商务折扣引擎、真实交换机/OSS（只留 Provider 接口）。
+新计费玩法、新 AI 能力、替换网关技术栈、站内信/邮件中心、多地域容灾、完整安全合规认证。

@@ -28,6 +28,16 @@ type Stack struct {
 	TPMFallback int64
 	WarnPct     []int
 	Now         func() time.Time
+	OnQuotaWarn func(QuotaWarn)
+	OnRedisFail func(error)
+}
+
+type QuotaWarn struct {
+	Scope   string
+	ScopeID int64
+	Used    int64
+	Limit   int64
+	Pct     int
 }
 
 type Limiter interface {
@@ -68,6 +78,9 @@ func (s *Stack) now() time.Time {
 
 func (s *Stack) onCounterErr(err error) Decision {
 	log.Printf("admission redis: %v policy=%s", err, s.FailPolicy)
+	if s.OnRedisFail != nil {
+		s.OnRedisFail(err)
+	}
 	if s.FailPolicy == FailDeny {
 		return Decision{Allow: false, RetryAfter: 1, Metric: "redis", RedisUnavailable: true}
 	}
@@ -240,6 +253,9 @@ func (s *Stack) maybeWarn(chk Check, used int64) {
 		if used-1 < bound && used >= bound {
 			log.Printf(`{"event":"quota_threshold","scope":"%s","scope_id":%d,"used":%d,"limit":%d,"pct":%d}`,
 				chk.Scope, chk.ScopeID, used, chk.Threshold, w)
+			if s.OnQuotaWarn != nil {
+				s.OnQuotaWarn(QuotaWarn{Scope: chk.Scope, ScopeID: chk.ScopeID, Used: used, Limit: chk.Threshold, Pct: w})
+			}
 			return
 		}
 	}

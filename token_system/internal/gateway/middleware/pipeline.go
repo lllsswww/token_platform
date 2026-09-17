@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"token_system/internal/admission"
@@ -17,13 +18,13 @@ import (
 	"token_system/internal/gateway/holder"
 	"token_system/internal/gateway/routepicker"
 	"token_system/internal/httperr"
+	"token_system/internal/observe"
 	"token_system/internal/routing"
 	"token_system/internal/tokenstore"
 
 	"github.com/redis/go-redis/v9"
 
 	"github.com/gin-gonic/gin"
-	"github.com/google/uuid"
 )
 
 // Chain order is fixed for later stages:
@@ -32,12 +33,151 @@ import (
 
 func RequestID() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		id := uuid.NewString()
+		id := observe.RequestID(c.GetHeader("X-Request-Id"))
 		c.Set(gwctx.RequestIDKey, id)
 		c.Set(gwctx.StartAtKey, time.Now())
+		gwctx.Mark(c, "start")
 		c.Header("X-Request-Id", id)
 		c.Next()
 	}
+}
+
+func Access(reg *observe.Registry, tracer *observe.Tracer, instance string) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		c.Next()
+		if c.Request.URL.Path == "/healthz" || c.Request.URL.Path == "/readyz" || c.Request.URL.Path == "/metrics" {
+			return
+		}
+		start := gwctx.StartAt(c)
+		latency := int64(0)
+		if !start.IsZero() {
+			latency = time.Since(start).Milliseconds()
+		}
+		c.Header("X-Gateway-Latency", strconv.FormatInt(latency, 10))
+		status := c.Writer.Status()
+		gate := gwctx.Gate(c)
+		if gate == "" {
+			gate = inferGate(status)
+		}
+		channel := ""
+		if t, ok := gwctx.Target(c); ok {
+			channel = strconv.FormatInt(t.ChannelID, 10)
+		}
+		observe.WriteAccess(observe.AccessEvent{
+			RequestID:    gwctx.RequestID(c),
+			Instance:     instance,
+			TenantID:     gwctx.TenantID(c),
+			TokenPrefix:  gwctx.TokenPrefix(c),
+			Model:        gwctx.PublicModel(c),
+			Channel:      channel,
+			Status:       status,
+			LatencyMS:    latency,
+			Gate:         gate,
+			InternalStep: gwctx.InternalStep(c),
+			ParentID:     gwctx.ParentRequestID(c),
+		})
+		if reg != nil && strings.HasPrefix(c.Request.URL.Path, "/v1/") {
+			reg.Observe(status, latency, gate)
+		}
+		if tracer != nil {
+			tracer.Record(c.Request.Context(), gwctx.RequestID(c), buildSpans(c, status, latency, gate, channel))
+		}
+	}
+}
+
+func inferGate(status int) string {
+	switch status {
+	case http.StatusUnauthorized:
+		return "auth"
+	case http.StatusTooManyRequests:
+		return "ratelimit"
+	case http.StatusForbidden:
+		return "quota"
+	case http.StatusNotFound:
+		return "validate"
+	case http.StatusServiceUnavailable:
+		return "route"
+	case http.StatusPaymentRequired:
+		return "freeze"
+	case http.StatusBadGateway, http.StatusGatewayTimeout:
+		return "forward"
+	default:
+		if status >= 400 {
+			return "forward"
+		}
+		return "forward"
+	}
+}
+
+func buildSpans(c *gin.Context, status int, latency int64, gate, channel string) []observe.Span {
+	start := gwctx.StartAt(c)
+	if start.IsZero() {
+		start = time.Now()
+	}
+	st := "ok"
+	if status >= 400 {
+		st = "error"
+	}
+	spans := []observe.Span{{
+		Name:       "request",
+		At:         start.UTC().Format(time.RFC3339Nano),
+		DurationMS: latency,
+		Status:     st,
+		Attrs:      map[string]string{"gate": gate, "http": strconv.Itoa(status)},
+	}}
+	add := func(name, mark string, fallback int64) {
+		at := gwctx.MarkAt(c, mark)
+		if at.IsZero() {
+			if fallback <= 0 {
+				return
+			}
+			spans = append(spans, observe.Span{Name: name, At: start.UTC().Format(time.RFC3339Nano), DurationMS: fallback, Status: st})
+			return
+		}
+		dur := time.Since(at).Milliseconds()
+		if name == "forward" {
+			dur = time.Since(at).Milliseconds()
+		} else if next := nextMark(c, mark); !next.IsZero() && next.After(at) {
+			dur = next.Sub(at).Milliseconds()
+		} else {
+			dur = at.Sub(start).Milliseconds()
+			if dur < 0 {
+				dur = 0
+			}
+		}
+		spans = append(spans, observe.Span{
+			Name:       name,
+			At:         at.UTC().Format(time.RFC3339Nano),
+			DurationMS: dur,
+			Status:     st,
+			Attrs:      map[string]string{"channel": channel},
+		})
+	}
+	add("auth", "auth", 0)
+	add("ratelimit", "ratelimit", 0)
+	add("quota", "quota", 0)
+	add("validate", "validate", 0)
+	add("route", "route", 0)
+	add("freeze", "freeze", 0)
+	add("forward", "forward", 0)
+	return spans
+}
+
+func nextMark(c *gin.Context, mark string) time.Time {
+	order := []string{"auth", "ratelimit", "quota", "validate", "route", "freeze", "forward"}
+	seen := false
+	for _, name := range order {
+		if name == mark {
+			seen = true
+			continue
+		}
+		if seen {
+			if t := gwctx.MarkAt(c, name); !t.IsZero() {
+				return t
+			}
+		}
+	}
+	return time.Time{}
 }
 
 func Auth(tokens tokenstore.Store, touch tokenstore.Toucher) gin.HandlerFunc {
@@ -53,6 +193,7 @@ func RateLimit(h *holder.Holder, stack *admission.Stack) gin.HandlerFunc {
 		return passthrough
 	}
 	return func(c *gin.Context) {
+		gwctx.SetGate(c, "ratelimit")
 		if gwctx.InternalStep(c) {
 			c.Next()
 			return
@@ -73,6 +214,7 @@ func RateLimit(h *holder.Holder, stack *admission.Stack) gin.HandlerFunc {
 			httperr.RateLimited(c, rid, d.RetryAfter)
 			return
 		}
+		gwctx.Mark(c, "ratelimit")
 		c.Set(gwctx.EstimatedTokensKey, dims.Tokens)
 		c.Set(gwctx.RateWindowKey, admission.WindowMinute(time.Now()))
 		if len(d.AcquiredConcurrency) > 0 {
@@ -88,6 +230,7 @@ func Quota(h *holder.Holder, stack *admission.Stack) gin.HandlerFunc {
 		return passthrough
 	}
 	return func(c *gin.Context) {
+		gwctx.SetGate(c, "quota")
 		if gwctx.InternalStep(c) {
 			c.Next()
 			return
@@ -110,6 +253,7 @@ func Quota(h *holder.Holder, stack *admission.Stack) gin.HandlerFunc {
 			httperr.QuotaExceeded(c, rid)
 			return
 		}
+		gwctx.Mark(c, "quota")
 		c.Next()
 		if len(res.Keys) > 0 && c.Writer.Status() >= 400 {
 			_ = stack.RefundQuota(context.Background(), res)
@@ -128,6 +272,7 @@ func Freeze(rpc billing.RPC, rdb *redis.Client, ttl, beat time.Duration) gin.Han
 		beat = 15 * time.Second
 	}
 	return func(c *gin.Context) {
+		gwctx.SetGate(c, "freeze")
 		if gwctx.InternalStep(c) {
 			c.Next()
 			return
@@ -158,6 +303,7 @@ func Freeze(rpc billing.RPC, rdb *redis.Client, ttl, beat time.Duration) gin.Han
 			return
 		}
 		c.Set(gwctx.HoldIDKey, reply.HoldID)
+		gwctx.Mark(c, "freeze")
 		stop := startHoldHeartbeat(c.Request.Context(), rdb, reply.HoldID, beat)
 		defer stop()
 		c.Next()
@@ -268,6 +414,7 @@ func estimateTokens(raw []byte, fallback int64) int64 {
 
 func Validate(h *holder.Holder) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		gwctx.SetGate(c, "validate")
 		raw := peekBody(c)
 		if raw == nil && c.Request.Body != nil {
 			httperr.ModelNotFound(c, gwctx.RequestID(c))
@@ -281,6 +428,7 @@ func Validate(h *holder.Holder) gin.HandlerFunc {
 			return
 		}
 		c.Set(gwctx.PublicModelKey, req.Model)
+		gwctx.Mark(c, "validate")
 		if !gwctx.InternalStep(c) {
 			if tenantID := gwctx.TenantID(c); tenantID > 0 {
 				if allowed := h.Get().ModelsOf(tenantID); len(allowed) > 0 {
@@ -304,6 +452,7 @@ func Validate(h *holder.Holder) gin.HandlerFunc {
 
 func Route(h *holder.Holder, picker routepicker.Picker) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		gwctx.SetGate(c, "route")
 		target, err := picker.Pick(c.Request.Context(), h.Get(), gwctx.PublicModel(c))
 		if err != nil {
 			if routing.IsNoHealthy(err) {
@@ -316,6 +465,7 @@ func Route(h *holder.Holder, picker routepicker.Picker) gin.HandlerFunc {
 		}
 		c.Set(gwctx.TargetKey, target)
 		c.Header("X-Target-Channel", strconv.FormatInt(target.ChannelID, 10))
+		gwctx.Mark(c, "route")
 		c.Next()
 		if obs, ok := picker.(routepicker.Observer); ok {
 			obs.Observe(context.Background(), target, c.Writer.Status())
@@ -328,7 +478,7 @@ func CORS() gin.HandlerFunc {
 		c.Header("Access-Control-Allow-Origin", "*")
 		c.Header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Request-Id, X-Parent-Request-Id, X-Internal-Key, X-Tenant-Id")
 		c.Header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-		c.Header("Access-Control-Expose-Headers", "X-Request-Id, X-Target-Channel, Retry-After")
+		c.Header("Access-Control-Expose-Headers", "X-Request-Id, X-Target-Channel, Retry-After, X-Gateway-Latency")
 		if c.Request.Method == http.MethodOptions {
 			c.AbortWithStatus(http.StatusNoContent)
 			return

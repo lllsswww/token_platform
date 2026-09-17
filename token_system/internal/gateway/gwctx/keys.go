@@ -22,6 +22,9 @@ const (
 	HoldIDKey          = "gw_hold_id"
 	InternalStepKey    = "gw_internal_step"
 	ParentRequestIDKey = "gw_parent_request_id"
+	TokenPrefixKey     = "gw_token_prefix"
+	GateKey            = "gw_gate"
+	MarksKey           = "gw_marks"
 )
 
 func RequestID(c *gin.Context) string {
@@ -95,4 +98,39 @@ func InternalStep(c *gin.Context) bool {
 
 func ParentRequestID(c *gin.Context) string {
 	return c.GetString(ParentRequestIDKey)
+}
+
+func TokenPrefix(c *gin.Context) string {
+	return c.GetString(TokenPrefixKey)
+}
+
+func Gate(c *gin.Context) string {
+	return c.GetString(GateKey)
+}
+
+func SetGate(c *gin.Context, name string) {
+	c.Set(GateKey, name)
+}
+
+func Mark(c *gin.Context, name string) {
+	m := marks(c)
+	m[name] = time.Now()
+	c.Set(MarksKey, m)
+}
+
+func MarkAt(c *gin.Context, name string) time.Time {
+	m := marks(c)
+	return m[name]
+}
+
+func marks(c *gin.Context) map[string]time.Time {
+	v, ok := c.Get(MarksKey)
+	if ok {
+		if m, ok := v.(map[string]time.Time); ok {
+			return m
+		}
+	}
+	m := map[string]time.Time{}
+	c.Set(MarksKey, m)
+	return m
 }

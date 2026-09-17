@@ -15,6 +15,8 @@ import (
 	"token_system/internal/catalog"
 	"token_system/internal/commerce"
 	"token_system/internal/compute"
+	"token_system/internal/ha"
+	"token_system/internal/observe"
 	"token_system/internal/store"
 	"token_system/internal/tokenstore"
 	"token_system/internal/usage"
@@ -74,10 +76,11 @@ func main() {
 		rdb = client
 		defer rdb.Close()
 	}
+	com.Alerts = &observe.Alerts{RDB: rdb}
 
-	go (&billing.Sweeper{Svc: svc, RDB: rdb, HoldTTL: cfg.HoldTTL}).Run(ctx)
-	go (&commerce.Job{Svc: com, RDB: rdb, Interval: cfg.BillJobInterval}).Run(ctx)
-	worker := &billing.Worker{Svc: svc, RDB: rdb}
+	go (&billing.Sweeper{Svc: svc, RDB: rdb, HoldTTL: cfg.HoldTTL, Lease: ha.Lease{RDB: rdb, Name: "billing-sweeper", TTL: 12 * time.Second}}).Run(ctx)
+	go (&commerce.Job{Svc: com, RDB: rdb, Interval: cfg.BillJobInterval, Lease: ha.Lease{RDB: rdb, Name: "billing-job", TTL: 2 * time.Minute}}).Run(ctx)
+	worker := &billing.Worker{Svc: svc, RDB: rdb, Lease: ha.Lease{RDB: rdb, Name: "billing-poll", TTL: 8 * time.Second}}
 	go worker.Poll(ctx)
 
 	brokers := usage.ParseBrokers(cfg.KafkaBrokers)

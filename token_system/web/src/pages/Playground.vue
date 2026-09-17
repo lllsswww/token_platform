@@ -92,6 +92,7 @@
       <span v-if="extras.tool_call_count" class="muted"> · {{ extras.tool_call_count }} 次工具</span>
       <a v-if="canReadUsage && meta.requestId" class="usage-link" href="#" @click.prevent="goUsage">在用量中查看</a>
       <a v-if="canReadLedger && meta.requestId" class="usage-link" href="#" @click.prevent="goLedger">在流水中查看</a>
+      <a v-if="canReadTrace && meta.requestId" class="usage-link" href="#" @click.prevent="goTrace">在时间线中查看</a>
       <span class="muted">网关只投递 Kafka，落库由计量服务完成；扣费由计费域异步结算。</span>
     </p>
   </section>
@@ -141,6 +142,7 @@ import { hasCap } from '../auth'
 const router = useRouter()
 const canReadUsage = computed(() => hasCap('usage.read'))
 const canReadLedger = computed(() => hasCap('ledger.read'))
+const canReadTrace = computed(() => hasCap('trace.read'))
 const canUseKB = computed(() => hasCap('kb.read'))
 
 const models = ref([])
@@ -258,6 +260,7 @@ async function send() {
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${key}`,
+        'X-Request-Id': crypto.randomUUID(),
       },
       body: JSON.stringify(payload),
     })
@@ -397,5 +400,10 @@ function goUsage() {
 function goLedger() {
   if (!meta.value.requestId) return
   router.push({ path: '/ledger', query: { request_id: meta.value.requestId } })
+}
+
+function goTrace() {
+  if (!meta.value.requestId) return
+  router.push({ path: '/traces', query: { request_id: meta.value.requestId } })
 }
 </script>

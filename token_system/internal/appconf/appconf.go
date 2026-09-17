@@ -69,6 +69,8 @@ type Conf struct {
 	MinioSecretKey         string
 	MinioBucket            string
 	MinioUseSSL            bool
+	InstanceID             string
+	KafkaLagAlert          int64
 }
 
 func Load() Conf {
@@ -135,6 +137,8 @@ func Load() Conf {
 		MinioSecretKey:         env("MINIO_SECRET_KEY", "minioadmin"),
 		MinioBucket:            env("MINIO_BUCKET", "token-kb"),
 		MinioUseSSL:            boolEnv("MINIO_USE_SSL", false),
+		InstanceID:             env("INSTANCE_ID", ""),
+		KafkaLagAlert:          int64Env("KAFKA_LAG_ALERT", 200),
 	}
 }
 

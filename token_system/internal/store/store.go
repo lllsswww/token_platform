@@ -354,31 +354,9 @@ func (s *Store) LoadEnabledRoutes() ([]SnapshotRow, string, error) {
 	if err := rows.Err(); err != nil {
 		return nil, "", err
 	}
-
-	var ver sql.NullString
-	err = s.DB.QueryRow(`
-		SELECT CONCAT(
-			CAST(GREATEST(
-				IFNULL((SELECT ROUND(UNIX_TIMESTAMP(MAX(updated_at))*1000) FROM channel), 0),
-				IFNULL((SELECT ROUND(UNIX_TIMESTAMP(MAX(updated_at))*1000) FROM model_route), 0),
-				IFNULL((SELECT ROUND(UNIX_TIMESTAMP(MAX(updated_at))*1000) FROM rate_limit_policy), 0),
-				IFNULL((SELECT ROUND(UNIX_TIMESTAMP(MAX(updated_at))*1000) FROM quota_policy), 0)
-			) AS CHAR),
-			':',
-			(SELECT COUNT(*) FROM channel),
-			':',
-			(SELECT COUNT(*) FROM model_route),
-			':',
-			(SELECT COUNT(*) FROM rate_limit_policy),
-			':',
-			(SELECT COUNT(*) FROM quota_policy)
-		)`).Scan(&ver)
+	version, err := s.SnapshotVersion()
 	if err != nil {
 		return nil, "", err
-	}
-	version := "0"
-	if ver.Valid && ver.String != "" {
-		version = ver.String
 	}
 	return out, version, nil
 }

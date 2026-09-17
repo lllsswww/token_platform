@@ -11,6 +11,7 @@ import (
 	"github.com/shopspring/decimal"
 	"token_system/internal/billing"
 	"token_system/internal/catalog"
+	"token_system/internal/observe"
 )
 
 type Service struct {
@@ -22,6 +23,7 @@ type Service struct {
 	Now       func() time.Time
 	Loc       *time.Location
 	Threshold decimal.Decimal
+	Alerts    *observe.Alerts
 }
 
 func NewService(store *Store, bill *billing.Service) *Service {
@@ -199,13 +201,13 @@ func (s *Service) ConfirmRecharge(ctx context.Context, rechargeNo string) (Recha
 }
 
 type CreateOrderIn struct {
-	TenantID int64  `json:"tenant_id"`
-	Amount   string `json:"amount"`
-	Currency string `json:"currency"`
-	SKUCode  string `json:"sku_code"`
-	BundleID int64  `json:"bundle_id"`
+	TenantID int64         `json:"tenant_id"`
+	Amount   string        `json:"amount"`
+	Currency string        `json:"currency"`
+	SKUCode  string        `json:"sku_code"`
+	BundleID int64         `json:"bundle_id"`
 	Items    []OrderLineIn `json:"items"`
-	IdemKey  string `json:"idem_key"`
+	IdemKey  string        `json:"idem_key"`
 }
 
 type OrderLineIn struct {
@@ -779,6 +781,15 @@ func (s *Service) ReconcileBill(ctx context.Context, billNo string) ReconSnapsho
 	if snap.Status == ReconMismatched {
 		fmt.Printf("commerce recon mismatched bill=%s tenant=%d amount_gap=%s token_gap=%d\n",
 			b.BillNo, b.TenantID, snap.AmountGap, snap.TokenGap)
+		if s.Alerts != nil {
+			s.Alerts.Put(ctx, observe.Alert{
+				ID:       "recon:" + b.BillNo,
+				Severity: "red",
+				Title:    "对账失败",
+				Detail:   "bill " + b.BillNo + " mismatched",
+				Source:   "billing",
+			})
+		}
 	}
 	return snap
 }

@@ -45,6 +45,8 @@ func New(timeout time.Duration) *Forwarder {
 
 func (f *Forwarder) Handle(c *gin.Context) {
 	rid := gwctx.RequestID(c)
+	gwctx.SetGate(c, "forward")
+	gwctx.Mark(c, "forward")
 	target, ok := gwctx.Target(c)
 	if !ok {
 		httperr.ModelNotFound(c, rid)

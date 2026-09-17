@@ -56,6 +56,10 @@ var capabilityCatalog = []capSeed{
 	{"bundle.write", "编辑套餐", "catalog"},
 	{"provisioning.read", "查看开通任务", "catalog"},
 	{"provisioning.retry", "重试开通任务", "catalog"},
+	{"health.read", "查看健康总览", "observe"},
+	{"trace.read", "查看请求排查", "observe"},
+	{"alert.read", "查看告警", "observe"},
+	{"audit.read", "查看审计", "observe"},
 }
 
 func allCapabilityCodes() []string {

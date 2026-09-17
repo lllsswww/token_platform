@@ -1,0 +1,131 @@
+<template>
+  <section class="card">
+    <p class="lead tight">写操作的追加记录。只能筛选，不能改、不能删。</p>
+    <form class="filter-board" @submit.prevent="apply">
+      <label>
+        操作者
+        <select v-if="users.length" v-model="filters.actor_user_id">
+          <option value="">全部</option>
+          <option v-for="u in users" :key="u.id" :value="String(u.id)">{{ u.name }}</option>
+        </select>
+        <input v-else v-model="filters.actor_user_id" placeholder="用户 ID" inputmode="numeric" />
+      </label>
+      <label>
+        动作
+        <select v-model="filters.action">
+          <option value="">全部</option>
+          <option v-for="a in actions" :key="a" :value="a">{{ a }}</option>
+        </select>
+      </label>
+      <div class="filter-actions">
+        <button class="btn" type="submit" :disabled="loading">筛选</button>
+        <button class="btn secondary" type="button" @click="reset">重置</button>
+      </div>
+    </form>
+    <div v-if="error" class="alert err">{{ error }}</div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>时间</th>
+            <th>操作者</th>
+            <th>动作</th>
+            <th>对象</th>
+            <th>结果</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-if="items.length === 0">
+            <td colspan="5" class="muted">没有审计记录。改渠道、吊销 Key、发布价格、确认充值或改能力映射后会出现。</td>
+          </tr>
+          <tr v-for="row in items" :key="row.id">
+            <td>{{ row.created_at }}</td>
+            <td>{{ row.actor_name || row.actor_user_id }}</td>
+            <td class="mono">{{ row.action }}</td>
+            <td>
+              <span>{{ row.target_type }}</span>
+              <span v-if="row.target_id" class="muted mono"> {{ row.target_id }}</span>
+            </td>
+            <td>
+              <span class="badge" :class="row.result === 'ok' ? 'on' : 'danger-badge'">{{ row.result }}</span>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="toolbar" v-if="total > pageSize">
+      <button class="btn secondary btn-sm" type="button" :disabled="page <= 1" @click="page--; load()">上一页</button>
+      <span class="muted">{{ page }} / {{ pages }}</span>
+      <button class="btn secondary btn-sm" type="button" :disabled="page >= pages" @click="page++; load()">下一页</button>
+    </div>
+  </section>
+</template>
+
+<script setup>
+import { computed, onMounted, ref } from 'vue'
+import { api } from '../api'
+import { hasCap } from '../auth'
+
+const filters = ref({ actor_user_id: '', action: '' })
+const items = ref([])
+const users = ref([])
+const total = ref(0)
+const page = ref(1)
+const pageSize = 20
+const loading = ref(false)
+const error = ref('')
+const pages = computed(() => Math.max(1, Math.ceil(total.value / pageSize)))
+
+const actions = [
+  'channel.create', 'channel.update', 'channel.delete',
+  'route.create', 'route.update', 'route.delete',
+  'token.create', 'token.revoke',
+  'price.publish', 'price.update',
+  'recharge.confirm',
+  'iam.capability.map', 'iam.update', 'iam.create',
+  'ratelimit.create', 'ratelimit.update', 'quota.create', 'quota.update',
+  'tenant.create', 'tenant.update',
+]
+
+async function load() {
+  loading.value = true
+  error.value = ''
+  try {
+    const q = new URLSearchParams()
+    q.set('page', String(page.value))
+    q.set('page_size', String(pageSize))
+    if (filters.value.actor_user_id) q.set('actor_user_id', filters.value.actor_user_id)
+    if (filters.value.action) q.set('action', filters.value.action)
+    const data = await api.listAudit(q.toString())
+    items.value = data.items || []
+    total.value = data.total || 0
+  } catch (e) {
+    error.value = e.message
+  } finally {
+    loading.value = false
+  }
+}
+
+function apply() {
+  page.value = 1
+  load()
+}
+function reset() {
+  filters.value = { actor_user_id: '', action: '' }
+  page.value = 1
+  load()
+}
+
+onMounted(async () => {
+  if (hasCap('iam.read')) {
+    try {
+      const data = await api.listUsers()
+      users.value = data.items || data || []
+      if (!Array.isArray(users.value)) users.value = []
+    } catch {
+      users.value = []
+    }
+  }
+  await load()
+})
+</script>

@@ -8,7 +8,7 @@
         <div class="brand-mark" aria-hidden="true">T</div>
         <div>
           <div class="brand">Token 运营</div>
-          <div class="brand-sub">控制面 · 商品开通</div>
+          <div class="brand-sub">控制面 · 观测</div>
         </div>
       </router-link>
       <nav class="nav">

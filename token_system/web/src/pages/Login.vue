@@ -12,7 +12,7 @@
     <form @submit.prevent="submit">
       <div>
         <label>账号</label>
-        <input v-model="name" required autocomplete="username" placeholder="admin" />
+        <input v-model="name" required autocomplete="username" placeholder="请输入账号" />
       </div>
       <div style="margin-top: 12px;">
         <label>密码</label>
@@ -33,7 +33,7 @@ import { applyIdentity } from '../auth'
 
 const route = useRoute()
 const router = useRouter()
-const name = ref('admin')
+const name = ref('')
 const password = ref('')
 const error = ref('')
 const saving = ref(false)

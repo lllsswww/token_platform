@@ -7,6 +7,7 @@ import (
 
 	"github.com/redis/go-redis/v9"
 
+	"token_system/internal/ha"
 	"token_system/internal/usage"
 )
 
@@ -16,6 +17,7 @@ type Sweeper struct {
 	Every   time.Duration
 	HoldTTL time.Duration
 	Batch   int
+	Lease   ha.Lease
 }
 
 func (s *Sweeper) Run(ctx context.Context) {
@@ -38,6 +40,16 @@ func (s *Sweeper) Run(ctx context.Context) {
 
 func (s *Sweeper) tick(ctx context.Context) {
 	if s == nil || s.Svc == nil {
+		return
+	}
+	lease := s.Lease
+	if lease.RDB == nil {
+		lease.RDB = s.RDB
+	}
+	if lease.Name == "" {
+		lease.Name = "billing-sweeper"
+	}
+	if !lease.Hold(ctx) {
 		return
 	}
 	now := s.Svc.now()

@@ -600,6 +600,20 @@ CREATE TABLE IF NOT EXISTS provisioning_job (
   INDEX idx_provisioning_tenant (tenant_id, status)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
+-- Phase 13: append-only admin audit. No updates. Users/roles stay on phase 03 tables.
+CREATE TABLE IF NOT EXISTS admin_audit (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  actor_user_id BIGINT NOT NULL,
+  action VARCHAR(64) NOT NULL,
+  target_type VARCHAR(64) NOT NULL,
+  target_id VARCHAR(128) NOT NULL DEFAULT '',
+  result VARCHAR(16) NOT NULL,
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  INDEX idx_audit_created (created_at),
+  INDEX idx_audit_actor (actor_user_id, created_at),
+  INDEX idx_audit_action (action, created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
 -- Phase 07: consumer dead letters. Payload is the original usage-event JSON.
 CREATE TABLE IF NOT EXISTS usage_event_dlt (
   id BIGINT PRIMARY KEY AUTO_INCREMENT,

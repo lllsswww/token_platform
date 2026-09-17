@@ -8,6 +8,7 @@ import (
 	"github.com/redis/go-redis/v9"
 	"github.com/segmentio/kafka-go"
 
+	"token_system/internal/ha"
 	"token_system/internal/metering"
 	"token_system/internal/usage"
 )
@@ -17,6 +18,7 @@ type Worker struct {
 	RDB   *redis.Client
 	Every time.Duration
 	Batch int
+	Lease ha.Lease
 }
 
 func (w *Worker) Poll(ctx context.Context) {
@@ -39,6 +41,16 @@ func (w *Worker) Poll(ctx context.Context) {
 
 func (w *Worker) settleBatch(ctx context.Context) {
 	if w == nil || w.Svc == nil {
+		return
+	}
+	lease := w.Lease
+	if lease.RDB == nil {
+		lease.RDB = w.RDB
+	}
+	if lease.Name == "" {
+		lease.Name = "billing-poll"
+	}
+	if !lease.Hold(ctx) {
 		return
 	}
 	holds, err := w.Svc.Store.ListSettleable(ctx, w.batch())

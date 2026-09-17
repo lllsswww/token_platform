@@ -35,6 +35,10 @@ import Catalog from './pages/Catalog.vue'
 import Bundles from './pages/Bundles.vue'
 import Provisioning from './pages/Provisioning.vue'
 import Resources from './pages/Resources.vue'
+import Health from './pages/Health.vue'
+import Trace from './pages/Trace.vue'
+import Alerts from './pages/Alerts.vue'
+import Audit from './pages/Audit.vue'
 import { api } from './api'
 import { session, applyIdentity, clearSession, hasAny } from './auth'
 import { firstAllowedPath } from './ui-registry'
@@ -78,6 +82,10 @@ const router = createRouter({
     { path: '/bundles', component: Bundles, meta: { caps: ['sku.read'] } },
     { path: '/provisioning', component: Provisioning, meta: { caps: ['provisioning.read'] } },
     { path: '/resources', component: Resources, meta: { caps: ['sku.read'] } },
+    { path: '/health', component: Health, meta: { caps: ['health.read'] } },
+    { path: '/traces', component: Trace, meta: { caps: ['trace.read'] } },
+    { path: '/alerts', component: Alerts, meta: { caps: ['alert.read'] } },
+    { path: '/audit', component: Audit, meta: { caps: ['audit.read'] } },
   ],
 })
 
