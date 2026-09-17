@@ -51,6 +51,11 @@ var capabilityCatalog = []capSeed{
 	{"tool.write", "编辑工具", "ai"},
 	{"agent.read", "查看 Agent", "ai"},
 	{"agent.write", "编辑 Agent", "ai"},
+	{"sku.read", "查看商品目录", "catalog"},
+	{"sku.write", "编辑 SKU", "catalog"},
+	{"bundle.write", "编辑套餐", "catalog"},
+	{"provisioning.read", "查看开通任务", "catalog"},
+	{"provisioning.retry", "重试开通任务", "catalog"},
 }
 
 func allCapabilityCodes() []string {
@@ -77,6 +82,7 @@ func tenantUserCodes() []string {
 		"account.read", "ledger.read",
 		"recharge.read", "order.read", "order.write", "bill.read",
 		"kb.read", "kb.write", "tool.read", "agent.read", "agent.write",
+		"sku.read", "provisioning.read",
 	}
 }
 
@@ -91,6 +97,7 @@ func tenantAdminCodes() []string {
 		"account.read", "ledger.read", "hold.read", "price.read",
 		"recharge.read", "order.read", "order.write", "bill.read",
 		"kb.read", "kb.write", "tool.read", "tool.write", "agent.read", "agent.write",
+		"sku.read", "provisioning.read",
 	}
 }
 

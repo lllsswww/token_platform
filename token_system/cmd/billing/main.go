@@ -12,7 +12,9 @@ import (
 
 	"token_system/internal/appconf"
 	"token_system/internal/billing"
+	"token_system/internal/catalog"
 	"token_system/internal/commerce"
+	"token_system/internal/compute"
 	"token_system/internal/store"
 	"token_system/internal/tokenstore"
 	"token_system/internal/usage"
@@ -38,7 +40,26 @@ func main() {
 	svc := billing.NewService(billStore)
 	svc.HoldTTL = cfg.HoldTTL
 	svc.AllowTestTopup = cfg.AllowTestTopup
+	catStore := catalog.NewStore(st.DB)
+	if err := catStore.SeedCatalog(); err != nil {
+		log.Printf("catalog seed: %v", err)
+	}
+	cat := catalog.NewService(catStore)
+	cat.Compute = catalog.ComputeClientAlloc{Client: compute.NewClient(cfg.ComputeURL)}
+	cat.Billing = catalog.ChargeFunc(func(ctx context.Context, in catalog.DirectChargeReq) error {
+		return svc.DirectCharge(ctx, billing.DirectChargeReq{
+			TenantID:     in.TenantID,
+			RequestID:    in.RequestID,
+			SKUCode:      in.SKUCode,
+			Kind:         in.Kind,
+			Amount:       in.Amount,
+			PriceVersion: in.PriceVersion,
+			Strict:       in.Strict,
+		})
+	})
 	com := commerce.NewService(commerce.NewStore(st.DB), svc)
+	com.Catalog = cat
+	cat.Orders = catalog.CompleteFunc(com.CompletePaidOrder)
 	if d, err := billing.ParseMoney(cfg.ReconThreshold); err == nil && !d.IsZero() {
 		com.Threshold = d
 	}

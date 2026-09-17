@@ -109,12 +109,14 @@ type Order struct {
 }
 
 type OrderItem struct {
-	ID        int64
-	OrderNo   string
-	SKUCode   string
-	Quantity  decimal.Decimal
-	UnitPrice decimal.Decimal
-	Amount    decimal.Decimal
+	ID                 int64
+	OrderNo            string
+	SKUID              int64
+	SKUCode            string
+	Quantity           decimal.Decimal
+	UnitPrice          decimal.Decimal
+	Amount             decimal.Decimal
+	ResourceInstanceID string
 }
 
 type OrderDTO struct {
@@ -137,10 +139,13 @@ type OrderDTO struct {
 }
 
 type OrderItemDTO struct {
-	SKUCode   string `json:"sku_code"`
-	Quantity  string `json:"quantity"`
-	UnitPrice string `json:"unit_price"`
-	Amount    string `json:"amount"`
+	ID                 int64  `json:"id,omitempty"`
+	SKUID              int64  `json:"sku_id,omitempty"`
+	SKUCode            string `json:"sku_code"`
+	Quantity           string `json:"quantity"`
+	UnitPrice          string `json:"unit_price"`
+	Amount             string `json:"amount"`
+	ResourceInstanceID string `json:"resource_instance_id,omitempty"`
 }
 
 type TimelineStep struct {
@@ -176,10 +181,13 @@ func (o Order) ToDTO() OrderDTO {
 	}
 	for _, it := range o.Items {
 		dto.Items = append(dto.Items, OrderItemDTO{
-			SKUCode:   it.SKUCode,
-			Quantity:  it.Quantity.String(),
-			UnitPrice: moneyString(it.UnitPrice),
-			Amount:    moneyString(it.Amount),
+			ID:                 it.ID,
+			SKUID:              it.SKUID,
+			SKUCode:            it.SKUCode,
+			Quantity:           it.Quantity.String(),
+			UnitPrice:          moneyString(it.UnitPrice),
+			Amount:             moneyString(it.Amount),
+			ResourceInstanceID: it.ResourceInstanceID,
 		})
 	}
 	for _, p := range o.Payments {

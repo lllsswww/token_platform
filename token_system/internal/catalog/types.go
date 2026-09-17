@@ -1,0 +1,442 @@
+package catalog
+
+import (
+	"encoding/json"
+	"strings"
+	"time"
+
+	"github.com/shopspring/decimal"
+)
+
+const (
+	TypeToken   = "token"
+	TypeCompute = "compute"
+	TypeStorage = "storage"
+	TypeNetwork = "network"
+
+	StatusOnSale  = "on_sale"
+	StatusOffSale = "off_sale"
+
+	BillMetered      = "metered"
+	BillSubscription = "subscription"
+
+	RelMustBind = "must_bind"
+	RelContains = "contains"
+
+	InstCreating = "CREATING"
+	InstRunning  = "RUNNING"
+	InstReleased = "RELEASED"
+	InstFailed   = "FAILED"
+
+	JobPending      = "PENDING"
+	JobProvisioning = "PROVISIONING"
+	JobActive       = "ACTIVE"
+	JobFailed       = "FAILED"
+	JobRolledBack   = "ROLLED_BACK"
+
+	BundleStandard = "standard"
+	BundleCustom   = "custom"
+)
+
+type SKU struct {
+	ID            int64
+	SKUCode       string
+	Name          string
+	ResourceType  string
+	DeliveryMode  string
+	SpecJSON      json.RawMessage
+	BillingMode   string
+	Status        string
+	EffectiveFrom time.Time
+	HasFrom       bool
+	EffectiveTo   time.Time
+	HasTo         bool
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
+	Price         *DisplayPrice
+	BindHints     []BindHint
+	Inventory     *InventoryView
+}
+
+type DisplayPrice struct {
+	Currency     string `json:"currency"`
+	UnitPrice    string `json:"unit_price,omitempty"`
+	InputPrice   string `json:"input_price,omitempty"`
+	OutputPrice  string `json:"output_price,omitempty"`
+	Version      int    `json:"version,omitempty"`
+	BillingMode  string `json:"billing_mode,omitempty"`
+	PriceHint    string `json:"price_hint,omitempty"`
+	HasPublished bool   `json:"has_published"`
+}
+
+type BindHint struct {
+	Relation     string `json:"relation"`
+	TargetCode   string `json:"target_sku_code"`
+	TargetName   string `json:"target_name"`
+	TargetType   string `json:"target_type"`
+	BindingRule  string `json:"binding_rule,omitempty"`
+	Hint         string `json:"hint"`
+}
+
+type InventoryView struct {
+	Kind      string `json:"kind"`
+	Capacity  int    `json:"capacity"`
+	Used      int    `json:"used"`
+	Available int    `json:"available"`
+	Unlimited bool   `json:"unlimited,omitempty"`
+}
+
+type SKUDTO struct {
+	ID            int64           `json:"id"`
+	SKUCode       string          `json:"sku_code"`
+	Name          string          `json:"name"`
+	ResourceType  string          `json:"resource_type"`
+	DeliveryMode  string          `json:"delivery_mode"`
+	Spec          json.RawMessage `json:"spec,omitempty"`
+	BillingMode   string          `json:"billing_mode"`
+	Status        string          `json:"status"`
+	EffectiveFrom string          `json:"effective_from,omitempty"`
+	EffectiveTo   string          `json:"effective_to,omitempty"`
+	CreatedAt     string          `json:"created_at"`
+	UpdatedAt     string          `json:"updated_at"`
+	Price         *DisplayPrice   `json:"price,omitempty"`
+	BindHints     []BindHint      `json:"bind_hints,omitempty"`
+	Inventory     *InventoryView  `json:"inventory,omitempty"`
+}
+
+func (s SKU) ToDTO() SKUDTO {
+	dto := SKUDTO{
+		ID:           s.ID,
+		SKUCode:      s.SKUCode,
+		Name:         s.Name,
+		ResourceType: s.ResourceType,
+		DeliveryMode: s.DeliveryMode,
+		Spec:         s.SpecJSON,
+		BillingMode:  s.BillingMode,
+		Status:       s.Status,
+		CreatedAt:    s.CreatedAt.Format(time.RFC3339Nano),
+		UpdatedAt:    s.UpdatedAt.Format(time.RFC3339Nano),
+		Price:        s.Price,
+		BindHints:    s.BindHints,
+		Inventory:    s.Inventory,
+	}
+	if s.HasFrom {
+		dto.EffectiveFrom = s.EffectiveFrom.Format(time.RFC3339Nano)
+	}
+	if s.HasTo {
+		dto.EffectiveTo = s.EffectiveTo.Format(time.RFC3339Nano)
+	}
+	return dto
+}
+
+type Spec struct {
+	GPUType       string   `json:"gpu_type,omitempty"`
+	GPUCount      int      `json:"gpu_count,omitempty"`
+	PoolID        int64    `json:"pool_id,omitempty"`
+	Model         string   `json:"model,omitempty"`
+	Models        []string `json:"models,omitempty"`
+	PublicModel   string   `json:"public_model,omitempty"`
+	CapacityGB    int      `json:"capacity_gb,omitempty"`
+	BandwidthMbps int      `json:"bandwidth_mbps,omitempty"`
+	Stock         *int     `json:"stock,omitempty"`
+}
+
+func ParseSpec(raw json.RawMessage) Spec {
+	var s Spec
+	if len(raw) == 0 {
+		return s
+	}
+	_ = json.Unmarshal(raw, &s)
+	return s
+}
+
+func (s Spec) ModelNames() []string {
+	out := make([]string, 0, len(s.Models)+2)
+	seen := map[string]struct{}{}
+	add := func(v string) {
+		v = strings.TrimSpace(v)
+		if v == "" {
+			return
+		}
+		if _, ok := seen[v]; ok {
+			return
+		}
+		seen[v] = struct{}{}
+		out = append(out, v)
+	}
+	add(s.PublicModel)
+	add(s.Model)
+	for _, m := range s.Models {
+		add(m)
+	}
+	return out
+}
+
+type Mapping struct {
+	ID           int64  `json:"id"`
+	SourceSKUID  int64  `json:"source_sku_id"`
+	SourceCode   string `json:"source_sku_code"`
+	SourceName   string `json:"source_name,omitempty"`
+	TargetSKUID  int64  `json:"target_sku_id"`
+	TargetCode   string `json:"target_sku_code"`
+	TargetName   string `json:"target_name,omitempty"`
+	TargetType   string `json:"target_type,omitempty"`
+	RelationType string `json:"relation_type"`
+	BindingRule  string `json:"binding_rule,omitempty"`
+	Enabled      bool   `json:"enabled"`
+}
+
+type Bundle struct {
+	ID             int64
+	Name           string
+	BundleType     string
+	DurationMonths int
+	HasDuration    bool
+	PriceMode      string
+	Status         string
+	TenantTier     string
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
+	Items          []BundleItem
+	BindHints      []BindHint
+}
+
+type BundleItem struct {
+	ID          int64
+	BundleID    int64
+	SKUID       int64
+	SKUCode     string
+	SKUName     string
+	Type        string
+	Quantity    decimal.Decimal
+	BindingRule string
+	Price       decimal.Decimal
+	HasPrice    bool
+}
+
+type BundleDTO struct {
+	ID             int64            `json:"id"`
+	Name           string           `json:"name"`
+	BundleType     string           `json:"bundle_type"`
+	DurationMonths int              `json:"duration_months,omitempty"`
+	PriceMode      string           `json:"price_mode"`
+	Status         string           `json:"status"`
+	TenantTier     string           `json:"tenant_tier,omitempty"`
+	CreatedAt      string           `json:"created_at"`
+	UpdatedAt      string           `json:"updated_at"`
+	Items          []BundleItemDTO  `json:"items,omitempty"`
+	BindHints      []BindHint       `json:"bind_hints,omitempty"`
+	DisplayTotal   string           `json:"display_total,omitempty"`
+}
+
+type BundleItemDTO struct {
+	SKUID       int64  `json:"sku_id"`
+	SKUCode     string `json:"sku_code"`
+	SKUName     string `json:"sku_name,omitempty"`
+	Type        string `json:"resource_type,omitempty"`
+	Quantity    string `json:"quantity"`
+	BindingRule string `json:"binding_rule,omitempty"`
+	Price       string `json:"price,omitempty"`
+}
+
+func (b Bundle) ToDTO() BundleDTO {
+	dto := BundleDTO{
+		ID:         b.ID,
+		Name:       b.Name,
+		BundleType: b.BundleType,
+		PriceMode:  b.PriceMode,
+		Status:     b.Status,
+		TenantTier: b.TenantTier,
+		CreatedAt:  b.CreatedAt.Format(time.RFC3339Nano),
+		UpdatedAt:  b.UpdatedAt.Format(time.RFC3339Nano),
+		Items:      make([]BundleItemDTO, 0, len(b.Items)),
+		BindHints:  b.BindHints,
+	}
+	if b.HasDuration {
+		dto.DurationMonths = b.DurationMonths
+	}
+	for _, it := range b.Items {
+		row := BundleItemDTO{
+			SKUID:       it.SKUID,
+			SKUCode:     it.SKUCode,
+			SKUName:     it.SKUName,
+			Type:        it.Type,
+			Quantity:    it.Quantity.String(),
+			BindingRule: it.BindingRule,
+		}
+		if it.HasPrice {
+			row.Price = it.Price.StringFixed(8)
+		}
+		dto.Items = append(dto.Items, row)
+	}
+	return dto
+}
+
+type PlanItem struct {
+	SKUID        int64           `json:"sku_id"`
+	SKUCode      string          `json:"sku_code"`
+	Name         string          `json:"name,omitempty"`
+	ResourceType string          `json:"resource_type"`
+	BillingMode  string          `json:"billing_mode"`
+	Quantity     decimal.Decimal `json:"-"`
+	QuantityStr  string          `json:"quantity"`
+	UnitPrice    decimal.Decimal `json:"-"`
+	Amount       decimal.Decimal `json:"-"`
+	UnitPriceStr string          `json:"unit_price,omitempty"`
+	AmountStr    string          `json:"amount,omitempty"`
+	OrderItemID  int64           `json:"order_item_id,omitempty"`
+	SpecJSON     json.RawMessage `json:"spec,omitempty"`
+	AutoBound    bool            `json:"auto_bound,omitempty"`
+}
+
+type Instance struct {
+	InstanceID       string
+	ProvisioningID   string
+	OrderItemID      int64
+	TenantID         int64
+	SKUCode          string
+	SKUName          string
+	ResourceType     string
+	SpecJSON         json.RawMessage
+	Status           string
+	BoundInstanceIDs []string
+	ReleasedAt       time.Time
+	HasReleased      bool
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
+	Bindings         []Binding
+}
+
+type Binding struct {
+	ID             int64  `json:"id"`
+	InstanceID     string `json:"instance_id"`
+	BindType       string `json:"bind_type"`
+	BindInstanceID string `json:"bind_instance_id"`
+	BindRule       string `json:"bind_rule,omitempty"`
+	ProductForm    string `json:"product_form,omitempty"`
+	Status         string `json:"status"`
+}
+
+type InstanceDTO struct {
+	InstanceID       string          `json:"instance_id"`
+	ProvisioningID   string          `json:"provisioning_id"`
+	OrderItemID      int64           `json:"order_item_id,omitempty"`
+	TenantID         int64           `json:"tenant_id"`
+	SKUCode          string          `json:"sku_code"`
+	SKUName          string          `json:"sku_name,omitempty"`
+	ResourceType     string          `json:"resource_type"`
+	Spec             json.RawMessage `json:"spec,omitempty"`
+	Status           string          `json:"status"`
+	BoundInstanceIDs []string        `json:"bound_instance_ids,omitempty"`
+	ReleasedAt       string          `json:"released_at,omitempty"`
+	CreatedAt        string          `json:"created_at"`
+	UpdatedAt        string          `json:"updated_at"`
+	Bindings         []Binding       `json:"bindings,omitempty"`
+}
+
+func (i Instance) ToDTO() InstanceDTO {
+	dto := InstanceDTO{
+		InstanceID:       i.InstanceID,
+		ProvisioningID:   i.ProvisioningID,
+		OrderItemID:      i.OrderItemID,
+		TenantID:         i.TenantID,
+		SKUCode:          i.SKUCode,
+		SKUName:          i.SKUName,
+		ResourceType:     i.ResourceType,
+		Spec:             i.SpecJSON,
+		Status:           i.Status,
+		BoundInstanceIDs: i.BoundInstanceIDs,
+		CreatedAt:        i.CreatedAt.Format(time.RFC3339Nano),
+		UpdatedAt:        i.UpdatedAt.Format(time.RFC3339Nano),
+		Bindings:         i.Bindings,
+	}
+	if i.HasReleased {
+		dto.ReleasedAt = i.ReleasedAt.Format(time.RFC3339Nano)
+	}
+	return dto
+}
+
+type Job struct {
+	ProvisioningID string
+	OrderID        string
+	TenantID       int64
+	PlanJSON       json.RawMessage
+	Status         string
+	RetryCount     int
+	RollbackReason string
+	StartedAt      time.Time
+	HasStarted     bool
+	FinishedAt     time.Time
+	HasFinished    bool
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
+	Instances      []Instance
+}
+
+type JobDTO struct {
+	ProvisioningID string          `json:"provisioning_id"`
+	OrderID        string          `json:"order_id"`
+	TenantID       int64           `json:"tenant_id"`
+	Plan           json.RawMessage `json:"plan,omitempty"`
+	Status         string          `json:"status"`
+	RetryCount     int             `json:"retry_count"`
+	RollbackReason string          `json:"rollback_reason,omitempty"`
+	StartedAt      string          `json:"started_at,omitempty"`
+	FinishedAt     string          `json:"finished_at,omitempty"`
+	CreatedAt      string          `json:"created_at"`
+	UpdatedAt      string          `json:"updated_at"`
+	Instances      []InstanceDTO   `json:"instances,omitempty"`
+}
+
+func (j Job) ToDTO() JobDTO {
+	dto := JobDTO{
+		ProvisioningID: j.ProvisioningID,
+		OrderID:        j.OrderID,
+		TenantID:       j.TenantID,
+		Plan:           j.PlanJSON,
+		Status:         j.Status,
+		RetryCount:     j.RetryCount,
+		RollbackReason: j.RollbackReason,
+		CreatedAt:      j.CreatedAt.Format(time.RFC3339Nano),
+		UpdatedAt:      j.UpdatedAt.Format(time.RFC3339Nano),
+		Instances:      make([]InstanceDTO, 0, len(j.Instances)),
+	}
+	if j.HasStarted {
+		dto.StartedAt = j.StartedAt.Format(time.RFC3339Nano)
+	}
+	if j.HasFinished {
+		dto.FinishedAt = j.FinishedAt.Format(time.RFC3339Nano)
+	}
+	for _, inst := range j.Instances {
+		dto.Instances = append(dto.Instances, inst.ToDTO())
+	}
+	return dto
+}
+
+type TenantScope struct {
+	TenantID int64    `json:"tenant_id"`
+	Models   []string `json:"models,omitempty"`
+}
+
+type ListFilter struct {
+	TenantID     int64
+	Status       string
+	ResourceType string
+	Page         int
+	PageSize     int
+}
+
+func (f ListFilter) LimitOffset() (int, int) {
+	page := f.Page
+	if page < 1 {
+		page = 1
+	}
+	size := f.PageSize
+	if size < 1 {
+		size = 50
+	}
+	if size > 200 {
+		size = 200
+	}
+	return size, (page - 1) * size
+}

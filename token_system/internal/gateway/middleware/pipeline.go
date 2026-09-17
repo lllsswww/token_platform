@@ -281,6 +281,23 @@ func Validate(h *holder.Holder) gin.HandlerFunc {
 			return
 		}
 		c.Set(gwctx.PublicModelKey, req.Model)
+		if !gwctx.InternalStep(c) {
+			if tenantID := gwctx.TenantID(c); tenantID > 0 {
+				if allowed := h.Get().ModelsOf(tenantID); len(allowed) > 0 {
+					ok := false
+					for _, m := range allowed {
+						if m == req.Model {
+							ok = true
+							break
+						}
+					}
+					if !ok {
+						httperr.ModelNotAuthorized(c, gwctx.RequestID(c))
+						return
+					}
+				}
+			}
+		}
 		c.Next()
 	}
 }

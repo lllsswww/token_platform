@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 
+	"token_system/internal/catalog"
 	"token_system/internal/httperr"
 )
 
@@ -29,6 +30,12 @@ func MapError(err error) (int, string, string) {
 		return http.StatusPaymentRequired, httperr.CodeOrderPaymentRequired, err.Error()
 	case errors.Is(err, ErrOrderStatusInvalid), errors.Is(err, ErrRechargeStatusInvalid):
 		return http.StatusBadRequest, httperr.CodeOrderStatusInvalid, err.Error()
+	case errors.Is(err, catalog.ErrBindingViolation):
+		return http.StatusBadRequest, httperr.CodeBundleBindingViolation, err.Error()
+	case errors.Is(err, catalog.ErrInventory):
+		return http.StatusBadRequest, httperr.CodeInsufficientInventory, err.Error()
+	case errors.Is(err, catalog.ErrOffShelf):
+		return http.StatusBadRequest, httperr.CodeSKUOffShelf, err.Error()
 	case errors.Is(err, ErrInvalidAmount), errors.Is(err, ErrTenantRequired), errors.Is(err, ErrBillNotBilled):
 		return http.StatusBadRequest, "INVALID_REQUEST", err.Error()
 	case errors.Is(err, ErrIdempotencyConflict):

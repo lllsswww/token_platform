@@ -96,6 +96,23 @@ func TestChatCompletionsRejectsRevokedKey(t *testing.T) {
 	}
 }
 
+func TestChatCompletionsTenantAllowList(t *testing.T) {
+	h := holder.New()
+	h.Swap(snapshot.Snapshot{
+		Version: "scope",
+		Routes: map[string][]snapshot.RouteTarget{
+			"demo-model": {{ChannelID: 1, UpstreamModel: "inner", BaseURL: "http://127.0.0.1", ChannelType: "openai_compat"}},
+			"other":      {{ChannelID: 1, UpstreamModel: "inner", BaseURL: "http://127.0.0.1", ChannelType: "openai_compat"}},
+		},
+		TenantScopes: []snapshot.TenantScope{{TenantID: 2, Models: []string{"demo-model"}}},
+	})
+	r := testEngine(h)
+	denied := authedPost(r, "/v1/chat/completions", `{"model":"other","messages":[{"role":"user","content":"hi"}]}`, testKey)
+	if denied.Code != http.StatusForbidden || !strings.Contains(denied.Body.String(), httperr.CodeModelNotAuthorized) {
+		t.Fatalf("denied status=%d body=%s", denied.Code, denied.Body.String())
+	}
+}
+
 func TestChatCompletionsModelNotFound(t *testing.T) {
 	h := holder.New()
 	r := testEngine(h)

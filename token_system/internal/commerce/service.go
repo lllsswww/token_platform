@@ -10,11 +10,13 @@ import (
 	"github.com/google/uuid"
 	"github.com/shopspring/decimal"
 	"token_system/internal/billing"
+	"token_system/internal/catalog"
 )
 
 type Service struct {
 	Store     *Store
 	Billing   *billing.Service
+	Catalog   *catalog.Service
 	Provider  PaymentProvider
 	Bus       Bus
 	Now       func() time.Time
@@ -201,20 +203,19 @@ type CreateOrderIn struct {
 	Amount   string `json:"amount"`
 	Currency string `json:"currency"`
 	SKUCode  string `json:"sku_code"`
+	BundleID int64  `json:"bundle_id"`
+	Items    []OrderLineIn `json:"items"`
 	IdemKey  string `json:"idem_key"`
+}
+
+type OrderLineIn struct {
+	SKUCode  string `json:"sku_code"`
+	Quantity string `json:"quantity"`
 }
 
 func (s *Service) CreateOrder(ctx context.Context, in CreateOrderIn) (Order, error) {
 	if in.TenantID <= 0 {
 		return Order{}, ErrTenantRequired
-	}
-	amount, err := parseMoney(in.Amount)
-	if err != nil {
-		return Order{}, err
-	}
-	sku := strings.TrimSpace(in.SKUCode)
-	if sku == "" {
-		sku = SKUBalance
 	}
 	cur, err := s.Store.TenantCurrency(ctx, in.TenantID)
 	if err != nil {
@@ -223,7 +224,11 @@ func (s *Service) CreateOrder(ctx context.Context, in CreateOrderIn) (Order, err
 	if c := strings.TrimSpace(in.Currency); c != "" {
 		cur = normalizeCurrency(c)
 	}
-	hash := hashBody(fmt.Sprintf("%d|%s|%s|%s", in.TenantID, amount.StringFixed(8), cur, sku))
+	items, total, err := s.buildOrderItems(ctx, in)
+	if err != nil {
+		return Order{}, err
+	}
+	hash := hashBody(fmt.Sprintf("%d|%s|%s|%d|%s", in.TenantID, total.StringFixed(8), cur, in.BundleID, itemHash(items)))
 	if in.IdemKey != "" {
 		if rec, err := s.reuseIdem(ctx, in.IdemKey, IdemOrder, hash); err != nil {
 			return Order{}, err
@@ -242,15 +247,10 @@ func (s *Service) CreateOrder(ctx context.Context, in CreateOrderIn) (Order, err
 		OrderNo:     "ORD" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16],
 		TenantID:    in.TenantID,
 		OrderType:   OrderTypeNew,
-		TotalAmount: amount,
+		TotalAmount: total,
 		Currency:    cur,
 		Status:      OrderCreated,
-		Items: []OrderItem{{
-			SKUCode:   sku,
-			Quantity:  decimal.NewFromInt(1),
-			UnitPrice: amount,
-			Amount:    amount,
-		}},
+		Items:       items,
 	}
 	if err := s.Store.InsertOrder(ctx, tx, o); err != nil {
 		return Order{}, err
@@ -272,6 +272,79 @@ func (s *Service) CreateOrder(ctx context.Context, in CreateOrderIn) (Order, err
 		return Order{}, err
 	}
 	return s.Store.GetOrder(ctx, o.OrderNo)
+}
+
+func (s *Service) buildOrderItems(ctx context.Context, in CreateOrderIn) ([]OrderItem, decimal.Decimal, error) {
+	codes := make([]string, 0)
+	for _, it := range in.Items {
+		if c := strings.TrimSpace(it.SKUCode); c != "" && !strings.EqualFold(c, SKUBalance) {
+			codes = append(codes, c)
+		}
+	}
+	sku := strings.TrimSpace(in.SKUCode)
+	if sku != "" && !strings.EqualFold(sku, SKUBalance) {
+		codes = append(codes, sku)
+	}
+	if in.BundleID > 0 || len(codes) > 0 {
+		if s.Catalog == nil {
+			return nil, decimal.Zero, fmt.Errorf("catalog is not configured")
+		}
+		plan, err := s.Catalog.PreviewPlan(ctx, codes, in.BundleID)
+		if err != nil {
+			return nil, decimal.Zero, err
+		}
+		qtyByCode := map[string]decimal.Decimal{}
+		for _, it := range in.Items {
+			if q := strings.TrimSpace(it.Quantity); q != "" {
+				d, err := decimal.NewFromString(q)
+				if err == nil && d.GreaterThan(decimal.Zero) {
+					qtyByCode[strings.TrimSpace(it.SKUCode)] = d
+				}
+			}
+		}
+		items := make([]OrderItem, 0, len(plan))
+		total := decimal.Zero
+		for _, p := range plan {
+			qty := p.Quantity
+			if q, ok := qtyByCode[p.SKUCode]; ok {
+				qty = q
+			}
+			if qty.LessThanOrEqual(decimal.Zero) {
+				qty = decimal.NewFromInt(1)
+			}
+			amt := p.UnitPrice.Mul(qty)
+			items = append(items, OrderItem{
+				SKUID:     p.SKUID,
+				SKUCode:   p.SKUCode,
+				Quantity:  qty,
+				UnitPrice: p.UnitPrice,
+				Amount:    amt,
+			})
+			total = total.Add(amt)
+		}
+		return items, total, nil
+	}
+	amount, err := parseMoney(in.Amount)
+	if err != nil {
+		return nil, decimal.Zero, err
+	}
+	if amount.LessThanOrEqual(decimal.Zero) {
+		return nil, decimal.Zero, ErrInvalidAmount
+	}
+	return []OrderItem{{
+		SKUCode:   SKUBalance,
+		Quantity:  decimal.NewFromInt(1),
+		UnitPrice: amount,
+		Amount:    amount,
+	}}, amount, nil
+}
+
+func itemHash(items []OrderItem) string {
+	parts := make([]string, 0, len(items))
+	for _, it := range items {
+		parts = append(parts, fmt.Sprintf("%s:%s:%s", it.SKUCode, it.Quantity.String(), it.Amount.StringFixed(8)))
+	}
+	return strings.Join(parts, ",")
 }
 
 func (s *Service) PayOrder(ctx context.Context, orderNo, idemKey string) (Order, error) {
@@ -368,15 +441,28 @@ func (s *Service) ConfirmOrder(ctx context.Context, orderNo string) (Order, erro
 	} else if err != nil {
 		return Order{}, wrapNotFound(err)
 	}
-	if err := s.settlePaymentTx(ctx, tx, pay, o.TenantID, o.TotalAmount); err != nil {
+	if err := s.settlePaymentTx(ctx, tx, pay, o.TenantID, balanceAmount(o)); err != nil {
 		return Order{}, err
 	}
 	now := s.now()
-	if _, err := tx.ExecContext(ctx, `
-		UPDATE `+"`order`"+` SET status = ?, paid_at = ?, completed_at = ?
-		WHERE order_no = ? AND status = ?`,
-		OrderCompleted, now, now, o.OrderNo, OrderCreated); err != nil {
-		return Order{}, err
+	next := OrderCompleted
+	if isResourceOrder(o) {
+		next = OrderPaid
+	}
+	if next == OrderCompleted {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE `+"`order`"+` SET status = ?, paid_at = ?, completed_at = ?
+			WHERE order_no = ? AND status = ?`,
+			next, now, now, o.OrderNo, OrderCreated); err != nil {
+			return Order{}, err
+		}
+	} else {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE `+"`order`"+` SET status = ?, paid_at = ?
+			WHERE order_no = ? AND status = ?`,
+			next, now, o.OrderNo, OrderCreated); err != nil {
+			return Order{}, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return Order{}, err
@@ -393,6 +479,30 @@ func (s *Service) ConfirmOrder(ctx context.Context, orderNo string) (Order, erro
 		Currency: out.Currency,
 		At:       now,
 	})
+	if s.Catalog != nil && isResourceOrder(out) {
+		plan := make([]catalog.PlanItem, 0, len(out.Items))
+		for _, it := range out.Items {
+			if strings.EqualFold(it.SKUCode, SKUBalance) {
+				continue
+			}
+			plan = append(plan, catalog.PlanItem{
+				SKUID:       it.SKUID,
+				SKUCode:     it.SKUCode,
+				Quantity:    it.Quantity,
+				UnitPrice:   it.UnitPrice,
+				Amount:      it.Amount,
+				OrderItemID: it.ID,
+			})
+		}
+		if err := s.Catalog.HandleOrderPaid(ctx, catalog.PaidOrder{
+			OrderNo:  out.OrderNo,
+			TenantID: out.TenantID,
+			Items:    plan,
+		}); err != nil {
+			fmt.Printf("commerce provision order=%s: %v\n", out.OrderNo, err)
+		}
+		out, _ = s.Store.GetOrder(ctx, orderNo)
+	}
 	return out, nil
 }
 
@@ -464,11 +574,45 @@ func (s *Service) settlePaymentTx(ctx context.Context, tx *sql.Tx, pay Payment, 
 	if n == 0 {
 		return nil
 	}
+	if amount.LessThanOrEqual(decimal.Zero) {
+		return nil
+	}
 	return s.Billing.TopUpTx(ctx, tx, billing.TopUpReq{
 		TenantID: tenantID,
 		Amount:   amount,
 		RefNo:    pay.PaymentNo,
 	})
+}
+
+func isResourceOrder(o Order) bool {
+	for _, it := range o.Items {
+		code := strings.TrimSpace(it.SKUCode)
+		if code != "" && !strings.EqualFold(code, SKUBalance) {
+			return true
+		}
+	}
+	return false
+}
+
+func balanceAmount(o Order) decimal.Decimal {
+	sum := decimal.Zero
+	resource := false
+	for _, it := range o.Items {
+		if strings.EqualFold(strings.TrimSpace(it.SKUCode), SKUBalance) || strings.TrimSpace(it.SKUCode) == "" {
+			sum = sum.Add(it.Amount)
+		} else {
+			resource = true
+		}
+	}
+	if !resource {
+		return o.TotalAmount
+	}
+	return sum
+}
+
+func (s *Service) CompletePaidOrder(ctx context.Context, orderNo string) error {
+	_, err := s.CompleteOrder(ctx, orderNo)
+	return err
 }
 
 func (s *Service) reuseIdem(ctx context.Context, key, typ, hash string) (string, error) {
@@ -510,7 +654,7 @@ func (s *Service) GenerateBill(ctx context.Context, in GenerateBillIn) (Bill, er
 		}
 	}
 
-	tokenCost, _, err := s.Billing.Store.SumCharges(ctx, in.TenantID, start, end)
+	tokenCost, computeCost, storageCost, networkCost, _, err := s.Billing.Store.SumChargesByKind(ctx, in.TenantID, start, end)
 	if err != nil {
 		return Bill{}, err
 	}
@@ -526,6 +670,7 @@ func (s *Service) GenerateBill(ctx context.Context, in GenerateBillIn) (Bill, er
 	if in.Preview {
 		status = BillUnbilled
 	}
+	total := tokenCost.Add(computeCost).Add(storageCost).Add(networkCost)
 	b := Bill{
 		BillNo:               billNo(in.TenantID, start),
 		TenantID:             in.TenantID,
@@ -534,7 +679,10 @@ func (s *Service) GenerateBill(ctx context.Context, in GenerateBillIn) (Bill, er
 		PeriodEnd:            end,
 		Currency:             cur,
 		TokenCost:            tokenCost,
-		TotalAmount:          tokenCost,
+		ComputeCost:          computeCost,
+		StorageCost:          storageCost,
+		NetworkCost:          networkCost,
+		TotalAmount:          total,
 		Status:               status,
 		ReconciliationStatus: ReconPending,
 		InvoiceStatus:        InvoiceNone,
@@ -603,11 +751,11 @@ func (s *Service) GenerateClosedMonths(ctx context.Context, asOf time.Time) (int
 	period := start.Format("2006-01")
 	n := 0
 	for _, id := range ids {
-		tokenCost, _, err := s.Billing.Store.SumCharges(ctx, id, start, start.AddDate(0, 1, 0))
+		tokenCost, computeCost, storageCost, networkCost, _, err := s.Billing.Store.SumChargesByKind(ctx, id, start, start.AddDate(0, 1, 0))
 		if err != nil {
 			return n, err
 		}
-		if tokenCost.LessThanOrEqual(decimal.Zero) {
+		if tokenCost.Add(computeCost).Add(storageCost).Add(networkCost).LessThanOrEqual(decimal.Zero) {
 			if _, err := s.Store.GetBillByPeriod(ctx, id, start); err == nil {
 				continue
 			}

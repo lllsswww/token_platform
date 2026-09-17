@@ -29,23 +29,34 @@
       </div>
       <div style="margin-top: 14px;">
         <label>平台角色</label>
+        <p class="muted tiny">决定登录后能进哪些菜单。平台运营勾「平台管理员」或「运维只读」，不要再绑租户。</p>
         <div class="check-grid">
-          <label v-for="r in roles" :key="r.id" class="check">
+          <label v-for="r in roles" :key="r.id" class="check role-check">
             <input v-model="form.role_ids" type="checkbox" :value="r.id" />
-            {{ r.name }} <span class="mono muted">{{ r.code }}</span>
+            <span>
+              <strong>{{ r.name }}</strong>
+              <span class="mono muted"> {{ r.code }}</span>
+              <span class="muted tiny" style="display:block;">{{ hintFor(r.code).summary }}</span>
+            </span>
           </label>
         </div>
       </div>
       <div style="margin-top: 14px;">
-        <label>租户绑定（平台管理员请留空）</label>
+        <label>租户绑定</label>
+        <p class="muted tiny">只给客户账号用。平台管理员请留空。租户内角色选「租户管理员」或「租户用户」。</p>
         <div v-for="(b, i) in form.bindings" :key="i" class="bind-row">
           <select v-model.number="b.tenant_id">
             <option :value="0">选择租户</option>
             <option v-for="t in tenants" :key="t.id" :value="t.id">{{ t.name }}</option>
           </select>
           <select v-model="b.role_code">
-            <option value="">租户角色</option>
-            <option v-for="r in roles" :key="r.code" :value="r.code">{{ r.code }}</option>
+            <option value="">租户内角色</option>
+            <optgroup label="租户内（推荐）">
+              <option v-for="r in tenantRoles" :key="r.code" :value="r.code">{{ r.name }}</option>
+            </optgroup>
+            <optgroup v-if="otherRoles.length" label="其他（一般不要选）">
+              <option v-for="r in otherRoles" :key="r.code" :value="r.code">{{ r.name }}</option>
+            </optgroup>
           </select>
           <label class="check">
             <input v-model="b.is_default" type="checkbox" />
@@ -82,7 +93,7 @@
         <tr v-for="item in items" :key="item.id">
           <td>{{ item.name }}</td>
           <td><span class="badge" :class="item.status === 'active' ? 'on' : 'off'">{{ item.status === 'active' ? '启用' : '停用' }}</span></td>
-          <td class="muted">{{ (item.roles || []).map(r => r.code).join(', ') || '—' }}</td>
+          <td class="muted">{{ (item.roles || []).map((r) => r.name || r.code).join('、') || '—' }}</td>
           <td class="muted">{{ bindText(item.bindings) }}</td>
           <td v-if="canWrite">
             <button class="btn link" type="button" @click="startEdit(item)">编辑</button>
@@ -98,6 +109,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { api } from '../api'
 import { hasCap } from '../auth'
 import Can from '../components/Can.vue'
+import { hintFor, isTenantPreset } from '../role-hints'
 
 const items = ref([])
 const roles = ref([])
@@ -113,9 +125,15 @@ function emptyForm() {
   return { id: null, name: '', password: '', status: 'active', role_ids: [], bindings: [] }
 }
 
+const tenantRoles = computed(() => roles.value.filter((r) => isTenantPreset(r.code)))
+const otherRoles = computed(() => roles.value.filter((r) => !isTenantPreset(r.code)))
+
 function bindText(list) {
   if (!list || !list.length) return '—'
-  return list.map((b) => `${b.tenant_name} / ${b.role_code}`).join('、')
+  return list.map((b) => {
+    const role = roles.value.find((r) => r.code === b.role_code)
+    return `${b.tenant_name} / ${role?.name || b.role_code}`
+  }).join('、')
 }
 
 async function load() {

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -324,6 +325,17 @@ func ValidInstanceStatus(s string) bool {
 
 func OccupyingGPUs(status string) bool {
 	return status == InstCreating || status == InstRunning
+}
+
+func (s *Store) ResourceTenant(ctx context.Context, instanceID string) (int64, string, bool) {
+	var tenantID int64
+	var sku string
+	err := s.DB.QueryRowContext(ctx, `
+		SELECT tenant_id, sku_code FROM resource_instance WHERE instance_id = ?`, instanceID).Scan(&tenantID, &sku)
+	if err != nil {
+		return 0, "", false
+	}
+	return tenantID, sku, true
 }
 
 func ErrPoolCapacity(used, need, cap int) error {

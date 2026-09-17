@@ -304,11 +304,14 @@ CREATE TABLE IF NOT EXISTS order_item (
   id BIGINT PRIMARY KEY AUTO_INCREMENT,
   order_no VARCHAR(64) NOT NULL,
   sku_code VARCHAR(64) NOT NULL DEFAULT 'BALANCE',
+  sku_id BIGINT NULL,
   quantity DECIMAL(20,8) NOT NULL DEFAULT 1,
   unit_price DECIMAL(20,8) NOT NULL,
   amount DECIMAL(20,8) NOT NULL,
+  resource_instance_id VARCHAR(64) NULL,
   created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   INDEX idx_order_item_order (order_no),
+  INDEX idx_order_item_sku (sku_id),
   CONSTRAINT fk_order_item_order FOREIGN KEY (order_no) REFERENCES `order` (order_no)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
@@ -491,6 +494,110 @@ CREATE TABLE IF NOT EXISTS agent_def (
   UNIQUE KEY uk_agent_public_model (public_model),
   INDEX idx_agent_tenant (tenant_id, status),
   CONSTRAINT fk_agent_tenant FOREIGN KEY (tenant_id) REFERENCES tenant (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- Phase 12: catalog / provisioning. Prices stay on price_plan (sku_code). No pricing_config / product_package.
+CREATE TABLE IF NOT EXISTS resource_sku (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  sku_code VARCHAR(64) NOT NULL,
+  name VARCHAR(128) NOT NULL,
+  resource_type VARCHAR(16) NOT NULL,
+  delivery_mode VARCHAR(32) NOT NULL DEFAULT 'provisioned',
+  spec_json JSON NULL,
+  billing_mode VARCHAR(16) NOT NULL DEFAULT 'metered',
+  status VARCHAR(16) NOT NULL DEFAULT 'on_sale',
+  effective_from DATETIME(3) NULL,
+  effective_to DATETIME(3) NULL,
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  UNIQUE KEY uk_resource_sku_code (sku_code),
+  INDEX idx_resource_sku_type (resource_type, status)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS resource_instance (
+  instance_id VARCHAR(64) PRIMARY KEY,
+  provisioning_id VARCHAR(64) NOT NULL,
+  order_item_id BIGINT NULL,
+  tenant_id BIGINT NOT NULL,
+  sku_code VARCHAR(64) NOT NULL,
+  resource_type VARCHAR(16) NOT NULL,
+  spec_json JSON NULL,
+  status VARCHAR(16) NOT NULL DEFAULT 'CREATING',
+  bound_instance_ids JSON NULL,
+  released_at DATETIME(3) NULL,
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  INDEX idx_ri_tenant (tenant_id, status),
+  INDEX idx_ri_provisioning (provisioning_id),
+  INDEX idx_ri_sku (sku_code)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS resource_binding (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  instance_id VARCHAR(64) NOT NULL,
+  bind_type VARCHAR(32) NOT NULL,
+  bind_instance_id VARCHAR(64) NOT NULL,
+  bind_rule VARCHAR(128) NULL,
+  product_form VARCHAR(64) NULL,
+  status VARCHAR(16) NOT NULL DEFAULT 'active',
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  INDEX idx_rb_instance (instance_id),
+  INDEX idx_rb_bind (bind_instance_id),
+  UNIQUE KEY uk_rb_pair (instance_id, bind_instance_id, bind_type)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS bundle (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  name VARCHAR(128) NOT NULL,
+  bundle_type VARCHAR(16) NOT NULL DEFAULT 'standard',
+  duration_months INT NULL,
+  price_mode VARCHAR(16) NOT NULL DEFAULT 'sum',
+  status VARCHAR(16) NOT NULL DEFAULT 'on_sale',
+  tenant_tier VARCHAR(32) NULL,
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS bundle_item (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  bundle_id BIGINT NOT NULL,
+  sku_id BIGINT NOT NULL,
+  quantity DECIMAL(20,8) NOT NULL DEFAULT 1,
+  binding_rule VARCHAR(128) NULL,
+  price DECIMAL(20,8) NULL,
+  INDEX idx_bundle_item_bundle (bundle_id),
+  CONSTRAINT fk_bundle_item_bundle FOREIGN KEY (bundle_id) REFERENCES bundle (id),
+  CONSTRAINT fk_bundle_item_sku FOREIGN KEY (sku_id) REFERENCES resource_sku (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS bundle_resource_mapping (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  source_sku_id BIGINT NOT NULL,
+  target_sku_id BIGINT NOT NULL,
+  relation_type VARCHAR(16) NOT NULL,
+  binding_rule VARCHAR(256) NULL,
+  enabled TINYINT(1) NOT NULL DEFAULT 1,
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  INDEX idx_brm_source (source_sku_id, enabled),
+  UNIQUE KEY uk_brm_pair (source_sku_id, target_sku_id, relation_type),
+  CONSTRAINT fk_brm_source FOREIGN KEY (source_sku_id) REFERENCES resource_sku (id),
+  CONSTRAINT fk_brm_target FOREIGN KEY (target_sku_id) REFERENCES resource_sku (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS provisioning_job (
+  provisioning_id VARCHAR(64) PRIMARY KEY,
+  order_id VARCHAR(64) NOT NULL,
+  tenant_id BIGINT NOT NULL,
+  plan_json JSON NOT NULL,
+  status VARCHAR(16) NOT NULL DEFAULT 'PENDING',
+  retry_count INT NOT NULL DEFAULT 0,
+  rollback_reason VARCHAR(512) NULL,
+  started_at DATETIME(3) NULL,
+  finished_at DATETIME(3) NULL,
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  UNIQUE KEY uk_provisioning_order (order_id),
+  INDEX idx_provisioning_tenant (tenant_id, status)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- Phase 07: consumer dead letters. Payload is the original usage-event JSON.

@@ -189,17 +189,47 @@ func (s *Store) ListSettleable(ctx context.Context, limit int) ([]Hold, error) {
 }
 
 func (s *Store) UsageByRequest(ctx context.Context, requestID string) (prompt, completion int64, model string, err error) {
-	var m sql.NullString
-	err = s.DB.QueryRowContext(ctx, `
-		SELECT prompt_tokens, completion_tokens, model
-		FROM usage_event WHERE request_id = ?`, requestID).Scan(&prompt, &completion, &m)
+	fact, err := s.UsageFact(ctx, requestID)
 	if err != nil {
 		return 0, 0, "", err
 	}
-	if m.Valid {
-		model = m.String
+	return fact.PromptTokens, fact.CompletionTokens, fact.Model, nil
+}
+
+type UsageFact struct {
+	PromptTokens     int64
+	CompletionTokens int64
+	Model            string
+	SKUCode          string
+	ResourceID       string
+	TenantID         int64
+	Extra            []byte
+}
+
+func (s *Store) UsageFact(ctx context.Context, requestID string) (UsageFact, error) {
+	var f UsageFact
+	var model, sku, resource sql.NullString
+	var extra sql.NullString
+	err := s.DB.QueryRowContext(ctx, `
+		SELECT prompt_tokens, completion_tokens, model, IFNULL(sku_code, ''), IFNULL(resource_id, ''), tenant_id, extra_usage
+		FROM usage_event WHERE request_id = ?`, requestID).Scan(
+		&f.PromptTokens, &f.CompletionTokens, &model, &sku, &resource, &f.TenantID, &extra)
+	if err != nil {
+		return UsageFact{}, err
 	}
-	return prompt, completion, model, nil
+	if model.Valid {
+		f.Model = model.String
+	}
+	if sku.Valid {
+		f.SKUCode = sku.String
+	}
+	if resource.Valid {
+		f.ResourceID = resource.String
+	}
+	if extra.Valid {
+		f.Extra = []byte(extra.String)
+	}
+	return f, nil
 }
 
 type ChargeAgg struct {
@@ -229,6 +259,48 @@ func (s *Store) SumCharges(ctx context.Context, tenantID int64, start, end time.
 		tok = tokens.Int64
 	}
 	return sum, tok, nil
+}
+
+func (s *Store) SumChargesByKind(ctx context.Context, tenantID int64, start, end time.Time) (token, compute, storage, network decimal.Decimal, tokens int64, err error) {
+	rows, err := s.DB.QueryContext(ctx, `
+		SELECT
+			CASE
+				WHEN request_id LIKE 'compute:%' THEN 'compute'
+				WHEN request_id LIKE 'storage:%' THEN 'storage'
+				WHEN request_id LIKE 'network:%' THEN 'network'
+				ELSE 'token'
+			END AS kind,
+			COALESCE(SUM(amount), 0),
+			COALESCE(SUM(input_tokens + output_tokens), 0)
+		FROM ledger
+		WHERE tenant_id = ? AND type = ? AND status = ? AND created_at >= ? AND created_at < ?
+		GROUP BY kind`, tenantID, LedgerCharge, LedgerConfirmed, start, end)
+	if err != nil {
+		return zero, zero, zero, zero, 0, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var kind, amt string
+		var tok sql.NullInt64
+		if err := rows.Scan(&kind, &amt, &tok); err != nil {
+			return zero, zero, zero, zero, 0, err
+		}
+		d := dec(amt)
+		switch kind {
+		case "compute":
+			compute = compute.Add(d)
+		case "storage":
+			storage = storage.Add(d)
+		case "network":
+			network = network.Add(d)
+		default:
+			token = token.Add(d)
+			if tok.Valid {
+				tokens += tok.Int64
+			}
+		}
+	}
+	return token, compute, storage, network, tokens, rows.Err()
 }
 
 func (s *Store) SumChargesByModel(ctx context.Context, tenantID int64, start, end time.Time) ([]ChargeAgg, error) {
@@ -406,6 +478,20 @@ func (s *Store) EffectivePrice(ctx context.Context, model string, at time.Time) 
 		WHERE public_model = ? AND status = ? AND effective_from IS NOT NULL AND effective_from <= ?
 		ORDER BY effective_from DESC, version DESC
 		LIMIT 1`, model, PricePublished, at))
+}
+
+func (s *Store) EffectivePriceBySKU(ctx context.Context, skuCode string, at time.Time) (PricePlan, error) {
+	skuCode = strings.TrimSpace(skuCode)
+	if skuCode == "" {
+		return PricePlan{}, sql.ErrNoRows
+	}
+	return scanPrice(s.DB.QueryRowContext(ctx, `
+		SELECT id, public_model, IFNULL(sku_code, ''), currency, input_price, output_price, unit_price,
+		       version, status, effective_from, created_at, updated_at
+		FROM price_plan
+		WHERE sku_code = ? AND status = ? AND effective_from IS NOT NULL AND effective_from <= ?
+		ORDER BY effective_from DESC, version DESC
+		LIMIT 1`, skuCode, PricePublished, at))
 }
 
 func (s *Store) ListPrices(ctx context.Context, model, status string) ([]PricePlan, error) {

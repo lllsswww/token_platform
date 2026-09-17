@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/shopspring/decimal"
+	"token_system/internal/usage"
 )
 
 type Service struct {
@@ -366,7 +367,7 @@ func (s *Service) finishHold(ctx context.Context, hold Hold, opt finishOpts) err
 }
 
 func (s *Service) ChargeFromUsage(ctx context.Context, requestID string) error {
-	prompt, completion, model, err := s.Store.UsageByRequest(ctx, requestID)
+	fact, err := s.Store.UsageFact(ctx, requestID)
 	if err != nil {
 		if isNoRows(err) {
 			return nil
@@ -374,19 +375,150 @@ func (s *Service) ChargeFromUsage(ctx context.Context, requestID string) error {
 		return err
 	}
 	hold, err := s.Store.GetHoldByRequest(ctx, requestID)
+	if err == nil {
+		return s.Charge(ctx, ChargeReq{
+			RequestID:        requestID,
+			TenantID:         hold.TenantID,
+			Model:            fact.Model,
+			PromptTokens:     fact.PromptTokens,
+			CompletionTokens: fact.CompletionTokens,
+		})
+	}
+	if !isNoRows(err) {
+		return err
+	}
+	return s.chargeResourceUsage(ctx, requestID, fact)
+}
+
+func (s *Service) chargeResourceUsage(ctx context.Context, requestID string, fact UsageFact) error {
+	cu, ok := usage.ParseComputeUsage(fact.Extra)
+	if !ok {
+		return nil
+	}
+	tenantID := fact.TenantID
+	sku := strings.TrimSpace(fact.SKUCode)
+	if tenantID <= 0 || sku == "" {
+		var t int64
+		var code sql.NullString
+		qerr := s.Store.DB.QueryRowContext(ctx, `
+			SELECT tenant_id, sku_code FROM resource_instance WHERE instance_id = ?`, cu.InstanceID).Scan(&t, &code)
+		if qerr != nil {
+			return nil
+		}
+		tenantID = t
+		if sku == "" && code.Valid {
+			sku = code.String
+		}
+	}
+	if tenantID <= 0 || sku == "" {
+		return nil
+	}
+	price, err := s.Store.EffectivePriceBySKU(ctx, sku, s.now())
 	if err != nil {
 		if isNoRows(err) {
 			return nil
 		}
 		return err
 	}
-	return s.Charge(ctx, ChargeReq{
-		RequestID:        requestID,
-		TenantID:         hold.TenantID,
-		Model:            model,
-		PromptTokens:     prompt,
-		CompletionTokens: completion,
+	if !price.HasUnit || price.UnitPrice.LessThanOrEqual(zero) {
+		return nil
+	}
+	amt := ComputeUsageCost(cu.GPUSeconds, price.UnitPrice)
+	if amt.LessThanOrEqual(zero) {
+		return nil
+	}
+	return s.DirectCharge(ctx, DirectChargeReq{
+		TenantID:     tenantID,
+		RequestID:    "compute:" + requestID,
+		SKUCode:      sku,
+		Kind:         "compute",
+		Amount:       amt,
+		PriceVersion: price.Version,
 	})
+}
+
+type DirectChargeReq struct {
+	TenantID     int64
+	RequestID    string
+	SKUCode      string
+	Kind         string
+	Amount       decimal.Decimal
+	PriceVersion int
+	Strict       bool
+}
+
+func (s *Service) DirectCharge(ctx context.Context, in DirectChargeReq) error {
+	in.RequestID = strings.TrimSpace(in.RequestID)
+	if in.TenantID <= 0 || in.RequestID == "" {
+		return fmt.Errorf("tenant_id and request_id are required")
+	}
+	if in.Amount.LessThanOrEqual(zero) {
+		return nil
+	}
+	charged, err := s.Store.HasLedgerType(ctx, in.RequestID, LedgerCharge)
+	if err != nil {
+		return err
+	}
+	if charged {
+		return nil
+	}
+	acct, err := s.Store.EnsureAccount(ctx, in.TenantID)
+	if err != nil {
+		return err
+	}
+	tx, err := s.Store.DB.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	res, err := tx.ExecContext(ctx, `
+		UPDATE accounts
+		SET available_credit = available_credit - ?, version = version + 1
+		WHERE account_id = ? AND status = ? AND available_credit - frozen_credit >= ?`,
+		in.Amount.StringFixed(8), acct.AccountID, AccountActive, in.Amount.StringFixed(8))
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	chargeAmt := in.Amount
+	if n == 0 {
+		if in.Strict {
+			return ErrInsufficientBalance
+		}
+		spendable := acct.AvailableCredit.Sub(acct.FrozenCredit)
+		if spendable.LessThanOrEqual(zero) {
+			_, _ = tx.ExecContext(ctx, `
+				INSERT IGNORE INTO billing_anomaly (request_id, hold_id, tenant_id, cost_est, cost_real, gap, status)
+				VALUES (?, ?, ?, ?, ?, ?, ?)`,
+				in.RequestID, in.RequestID, in.TenantID,
+				"0", in.Amount.StringFixed(8), in.Amount.StringFixed(8), AnomalyPending)
+			return tx.Commit()
+		}
+		chargeAmt = spendable
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE accounts SET available_credit = available_credit - ?, version = version + 1
+			WHERE account_id = ?`, chargeAmt.StringFixed(8), acct.AccountID); err != nil {
+			return err
+		}
+		gap := in.Amount.Sub(chargeAmt)
+		_, _ = tx.ExecContext(ctx, `
+			INSERT IGNORE INTO billing_anomaly (request_id, hold_id, tenant_id, cost_est, cost_real, gap, status)
+			VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			in.RequestID, in.RequestID, in.TenantID,
+			chargeAmt.StringFixed(8), in.Amount.StringFixed(8), gap.StringFixed(8), AnomalyPending)
+	}
+	_, err = tx.ExecContext(ctx, `
+		INSERT INTO ledger (account_id, tenant_id, request_id, type, amount, currency, price_version, status)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		acct.AccountID, in.TenantID, in.RequestID, LedgerCharge, chargeAmt.StringFixed(8), acct.Currency, in.PriceVersion, LedgerConfirmed)
+	if err != nil {
+		if isDup(err) {
+			return nil
+		}
+		return err
+	}
+	return tx.Commit()
 }
 
 type TopUpReq struct {
@@ -563,6 +695,10 @@ func (s *Service) Publish(ctx context.Context, id int64, effectiveFrom time.Time
 
 func parsePriceWrite(in PriceWrite) (PricePlan, error) {
 	model := strings.TrimSpace(in.PublicModel)
+	sku := strings.TrimSpace(in.SKUCode)
+	if model == "" {
+		model = sku
+	}
 	if model == "" {
 		return PricePlan{}, ErrInvalidModel
 	}
@@ -607,9 +743,18 @@ func (s *Service) CurrentEffective(ctx context.Context) ([]PricePlan, error) {
 		if !p.HasEffective || p.EffectiveFrom.After(now) {
 			continue
 		}
-		prev, ok := best[p.PublicModel]
+		key := p.PublicModel
+		if strings.TrimSpace(p.SKUCode) != "" {
+			key = p.SKUCode
+		}
+		prev, ok := best[key]
 		if !ok || p.EffectiveFrom.After(prev.EffectiveFrom) || (p.EffectiveFrom.Equal(prev.EffectiveFrom) && p.Version > prev.Version) {
-			best[p.PublicModel] = p
+			best[key] = p
+		}
+		if p.PublicModel != key {
+			if prevM, ok := best[p.PublicModel]; !ok || p.EffectiveFrom.After(prevM.EffectiveFrom) {
+				best[p.PublicModel] = p
+			}
 		}
 	}
 	out := make([]PricePlan, 0, len(best))

@@ -13,6 +13,7 @@ import (
 	"token_system/internal/ai"
 	"token_system/internal/auth"
 	"token_system/internal/billing"
+	"token_system/internal/catalog"
 	"token_system/internal/compute"
 	"token_system/internal/objectstore"
 	"token_system/internal/routing"
@@ -46,6 +47,7 @@ type Server struct {
 	AI            *ai.Client
 	Objects       objectstore.Store
 	Signer        objectstore.Signer
+	Catalog       *catalog.Service
 }
 
 func (s *Server) Engine() *gin.Engine {
@@ -185,6 +187,28 @@ func (s *Server) Engine() *gin.Engine {
 		priv.GET("/agents/:id", s.requireCap("agent.read"), s.getAgent)
 		priv.PUT("/agents/:id", s.requireCap("agent.write"), s.updateAgent)
 		priv.DELETE("/agents/:id", s.requireCap("agent.write"), s.deleteAgent)
+
+		priv.GET("/skus", s.requireCap("sku.read"), s.listSKUs)
+		priv.POST("/skus", s.requireCap("sku.write"), s.createSKU)
+		priv.GET("/skus/:id", s.requireCap("sku.read"), s.getSKU)
+		priv.PUT("/skus/:id", s.requireCap("sku.write"), s.updateSKU)
+		priv.GET("/catalog/preview", s.requireCap("sku.read"), s.previewPlan)
+
+		priv.GET("/bundles", s.requireCap("sku.read"), s.listBundles)
+		priv.POST("/bundles", s.requireCap("bundle.write"), s.createBundle)
+		priv.GET("/bundles/:id", s.requireCap("sku.read"), s.getBundle)
+		priv.PUT("/bundles/:id", s.requireCap("bundle.write"), s.updateBundle)
+
+		priv.GET("/sku-mappings", s.requireCap("sku.read"), s.listSKUMappings)
+		priv.POST("/sku-mappings", s.requireCap("bundle.write"), s.createSKUMapping)
+		priv.PUT("/sku-mappings/:id", s.requireCap("bundle.write"), s.updateSKUMapping)
+
+		priv.GET("/provisioning", s.requireCap("provisioning.read"), s.listProvisioning)
+		priv.GET("/provisioning/:id", s.requireCap("provisioning.read"), s.getProvisioning)
+		priv.POST("/provisioning/:id/retry", s.requireCap("provisioning.retry"), s.retryProvisioning)
+
+		priv.GET("/resources", s.requireCap("sku.read"), s.listResources)
+		priv.GET("/resources/:id", s.requireCap("sku.read"), s.getResource)
 	}
 
 	if s.WebDist != "" {
@@ -596,6 +620,16 @@ func (s *Server) getSnapshot(c *gin.Context) {
 			Period:     p.Period,
 			LimitValue: p.LimitValue,
 		})
+	}
+	if s.Catalog != nil {
+		scopes, err := s.Catalog.Store.ListRunningTokenScopes(c.Request.Context())
+		if err != nil {
+			fail(c, http.StatusInternalServerError, err.Error())
+			return
+		}
+		for _, sc := range scopes {
+			snap.TenantScopes = append(snap.TenantScopes, snapshot.TenantScope{TenantID: sc.TenantID, Models: sc.Models})
+		}
 	}
 	c.JSON(http.StatusOK, snap)
 }

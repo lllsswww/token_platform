@@ -25,6 +25,10 @@ const (
 	CodeOrderStatusInvalid       = "ORDER_STATUS_INVALID"
 	CodeAgentStepLimited         = "AGENT_STEP_LIMITED"
 	CodeKnowledgeBaseUnavailable = "KNOWLEDGE_BASE_UNAVAILABLE"
+	CodeBundleBindingViolation   = "BUNDLE_BINDING_VIOLATION"
+	CodeInsufficientInventory    = "INSUFFICIENT_RESOURCE_INVENTORY"
+	CodeSKUOffShelf              = "SKU_OFF_SHELF"
+	CodeModelNotAuthorized       = "MODEL_NOT_AUTHORIZED"
 )
 
 type Body struct {
@@ -116,4 +120,23 @@ func AgentStepLimited(c *gin.Context, requestID string) {
 
 func KnowledgeBaseUnavailable(c *gin.Context, requestID string) {
 	Abort(c, http.StatusServiceUnavailable, CodeKnowledgeBaseUnavailable, "knowledge base is not ready", requestID)
+}
+
+func BundleBindingViolation(c *gin.Context, requestID, message string) {
+	if message == "" {
+		message = "bundle binding rule not satisfied"
+	}
+	Abort(c, http.StatusBadRequest, CodeBundleBindingViolation, message, requestID)
+}
+
+func InsufficientInventory(c *gin.Context, requestID string) {
+	Abort(c, http.StatusBadRequest, CodeInsufficientInventory, "resource inventory is insufficient", requestID)
+}
+
+func SKUOffShelf(c *gin.Context, requestID string) {
+	Abort(c, http.StatusBadRequest, CodeSKUOffShelf, "sku is off sale", requestID)
+}
+
+func ModelNotAuthorized(c *gin.Context, requestID string) {
+	Abort(c, http.StatusForbidden, CodeModelNotAuthorized, "model is not in the tenant allow list", requestID)
 }

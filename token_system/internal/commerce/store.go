@@ -91,9 +91,9 @@ func (s *Store) InsertOrder(ctx context.Context, tx *sql.Tx, o Order) error {
 	}
 	for _, it := range o.Items {
 		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO order_item (order_no, sku_code, quantity, unit_price, amount)
-			VALUES (?, ?, ?, ?, ?)`,
-			o.OrderNo, it.SKUCode, it.Quantity.String(), it.UnitPrice.StringFixed(8), it.Amount.StringFixed(8)); err != nil {
+			INSERT INTO order_item (order_no, sku_code, sku_id, quantity, unit_price, amount)
+			VALUES (?, ?, ?, ?, ?, ?)`,
+			o.OrderNo, it.SKUCode, nullInt64(it.SKUID), it.Quantity.String(), it.UnitPrice.StringFixed(8), it.Amount.StringFixed(8)); err != nil {
 			return err
 		}
 	}
@@ -306,9 +306,10 @@ func (s *Store) InsertBill(ctx context.Context, tx *sql.Tx, b Bill) error {
 			bill_no, tenant_id, billing_cycle, period_start, period_end, currency,
 			token_cost, compute_cost, storage_cost, network_cost, total_amount,
 			status, reconciliation_status, invoice_status
-		) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, 0, ?, ?, ?, ?)`,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		b.BillNo, b.TenantID, b.BillingCycle, b.PeriodStart, b.PeriodEnd, b.Currency,
-		b.TokenCost.StringFixed(8), b.TotalAmount.StringFixed(8), b.Status, b.ReconciliationStatus, InvoiceNone)
+		b.TokenCost.StringFixed(8), b.ComputeCost.StringFixed(8), b.StorageCost.StringFixed(8), b.NetworkCost.StringFixed(8),
+		b.TotalAmount.StringFixed(8), b.Status, b.ReconciliationStatus, InvoiceNone)
 	if err != nil {
 		return err
 	}
@@ -369,7 +370,7 @@ type queryer interface {
 
 func (s *Store) listItems(ctx context.Context, q queryer, orderNo string) ([]OrderItem, error) {
 	rows, err := q.QueryContext(ctx, `
-		SELECT id, order_no, sku_code, quantity, unit_price, amount
+		SELECT id, order_no, sku_code, sku_id, quantity, unit_price, amount, resource_instance_id
 		FROM order_item WHERE order_no = ? ORDER BY id ASC`, orderNo)
 	if err != nil {
 		return nil, err
@@ -379,8 +380,16 @@ func (s *Store) listItems(ctx context.Context, q queryer, orderNo string) ([]Ord
 	for rows.Next() {
 		var it OrderItem
 		var qty, unit, amt string
-		if err := rows.Scan(&it.ID, &it.OrderNo, &it.SKUCode, &qty, &unit, &amt); err != nil {
+		var skuID sql.NullInt64
+		var inst sql.NullString
+		if err := rows.Scan(&it.ID, &it.OrderNo, &it.SKUCode, &skuID, &qty, &unit, &amt, &inst); err != nil {
 			return nil, err
+		}
+		if skuID.Valid {
+			it.SKUID = skuID.Int64
+		}
+		if inst.Valid {
+			it.ResourceInstanceID = inst.String
 		}
 		it.Quantity = dec(qty)
 		it.UnitPrice = dec(unit)
@@ -537,6 +546,13 @@ func boolToInt(v bool) int {
 		return 1
 	}
 	return 0
+}
+
+func nullInt64(n int64) any {
+	if n <= 0 {
+		return nil
+	}
+	return n
 }
 
 func dec(s string) decimal.Decimal {

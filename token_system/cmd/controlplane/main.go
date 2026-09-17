@@ -10,6 +10,7 @@ import (
 	"token_system/internal/appconf"
 	"token_system/internal/auth"
 	"token_system/internal/billing"
+	"token_system/internal/catalog"
 	"token_system/internal/compute"
 	"token_system/internal/controlplane"
 	"token_system/internal/objectstore"
@@ -52,6 +53,25 @@ func main() {
 	if err := st.SeedAI(); err != nil {
 		log.Fatalf("ai seed: %v", err)
 	}
+	catStore := catalog.NewStore(st.DB)
+	if err := catStore.SeedCatalog(); err != nil {
+		log.Fatalf("catalog seed: %v", err)
+	}
+	cat := catalog.NewService(catStore)
+	cat.Compute = catalog.ComputeClientAlloc{Client: compute.NewClient(cfg.ComputeURL)}
+	billCLI := billing.NewClient(cfg.BillingRPCURL)
+	cat.Billing = catalog.ChargeFunc(func(ctx context.Context, in catalog.DirectChargeReq) error {
+		var out map[string]any
+		return billCLI.Post(ctx, "/internal/v1/charges", map[string]any{
+			"tenant_id":     in.TenantID,
+			"request_id":    in.RequestID,
+			"sku_code":      in.SKUCode,
+			"kind":          in.Kind,
+			"amount":        in.Amount.StringFixed(8),
+			"price_version": in.PriceVersion,
+			"strict":        in.Strict,
+		}, &out)
+	})
 	sealer, err := secret.NewLocalAES(cfg.LocalSecretKey)
 	if err != nil {
 		log.Fatalf("secret: %v", err)
@@ -108,11 +128,12 @@ func main() {
 		KafkaTopic:    cfg.KafkaTopic,
 		KafkaGroup:    cfg.KafkaGroup,
 		Producer:      producer,
-		Billing:       billing.NewClient(cfg.BillingRPCURL),
+		Billing:       billCLI,
 		Compute:       compute.NewClient(cfg.ComputeURL),
 		AI:            ai.NewClient(httpBase(cfg.AIHTTPAddr)),
 		Objects:       openControlObjects(cfg),
 		Signer:        objectstore.Signer{Secret: []byte(cfg.LocalSecretKey)},
+		Catalog:       cat,
 	}
 	log.Printf("control plane listening on %s combine=%s selector=%s kafka=%v", cfg.ControlPlaneAddr, cfg.LimitCombine, cfg.RouteSelector, kafkaBrokers)
 	if err := http.ListenAndServe(cfg.ControlPlaneAddr, srv.Engine()); err != nil {

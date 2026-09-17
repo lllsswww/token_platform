@@ -36,6 +36,7 @@ func main() {
 	reporter := &compute.Reporter{
 		Book:     st,
 		Meter:    compute.NewMeterClient(cfg.MeteringURL),
+		Lookup:   st,
 		Interval: cfg.ComputeSampleInterval,
 	}
 	go reporter.Run(ctx)

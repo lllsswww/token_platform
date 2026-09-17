@@ -3,17 +3,17 @@
     <article class="hero-card">
       <div class="stat-kicker">预付订单</div>
       <div class="hero-money">{{ items.length }}</div>
-      <p class="muted tiny">本阶段只卖预付余额，SKU 固定为 BALANCE。</p>
+      <p class="muted tiny">可买预付余额，也可从目录下单 GPU / Token SKU。</p>
     </article>
     <article class="hero-card">
       <div class="stat-kicker">待支付</div>
       <div class="hero-money">{{ createdCount }}</div>
-      <p class="muted tiny">确认支付后入账，不会开通 GPU。</p>
+      <p class="muted tiny">资源单确认支付后进入开通；预付余额会立即入账完成。</p>
     </article>
     <article class="hero-card">
       <div class="stat-kicker">已完成金额</div>
       <div class="hero-money amt-available">{{ formatMoney(completedSum) }}</div>
-      <p class="muted tiny">支付成功会发出 OrderPaid，给以后的开通编排订阅。</p>
+      <p class="muted tiny">资源单会订阅 OrderPaid 并自动开通。</p>
     </article>
   </section>
 
@@ -36,7 +36,7 @@
             <input v-model="form.amount" required inputmode="decimal" placeholder="例如 50.00" />
           </div>
         </div>
-        <p class="muted tiny" style="margin-top:10px;">商品是预付余额，不是套餐。支付走人工确认，和充值同一套 PaymentProvider。</p>
+        <p class="muted tiny" style="margin-top:10px;">默认商品仍是预付余额。GPU / 套餐请到<a href="/catalog">目录</a>下单，支付后自动开通。</p>
         <div class="actions" style="margin-top: 14px;">
           <button class="btn" type="submit" :disabled="saving">创建订单</button>
         </div>
@@ -52,12 +52,19 @@
           <div>
             <div class="account-name">{{ row.tenant_name || ('租户 #' + row.tenant_id) }}</div>
             <div class="muted tiny mono">{{ row.order_no }} · {{ skuOf(row) }}</div>
+            <div class="muted tiny" v-if="isResource(row)">资源单：支付后开通，成功才标记完成。</div>
           </div>
           <div class="order-amount">
             <div class="stat-kicker">应付</div>
             <div class="stat-value money">{{ formatMoney(row.total_amount) }}</div>
           </div>
         </header>
+        <ul v-if="row.items?.length" class="step-list" style="margin:8px 0 0;">
+          <li v-for="it in row.items" :key="it.sku_code + it.amount">
+            <strong>{{ it.sku_code }}</strong>
+            <span class="muted tiny"> × {{ it.quantity }} · {{ formatMoney(it.amount) }}</span>
+          </li>
+        </ul>
         <ol class="timeline">
           <li v-for="step in row.timeline" :key="step.key" :class="{ done: step.done }">
             <span class="timeline-dot"></span>
@@ -75,7 +82,7 @@
               type="button"
               :disabled="busy === row.order_no"
               @click="confirmRow(row)"
-            >确认支付并入账</button>
+            >{{ isResource(row) ? '确认支付并开通' : '确认支付并入账' }}</button>
           </Can>
           <Can cap="order.write">
             <button
@@ -93,6 +100,8 @@
               @click="completeRow(row)"
             >标记完成</button>
           </Can>
+          <router-link v-if="isResource(row) && (row.status === 'paid' || row.status === 'completed')" class="usage-link" to="/provisioning">查看开通</router-link>
+          <router-link v-if="row.status === 'completed' && isResource(row)" class="usage-link" to="/resources">我的资源</router-link>
         </div>
       </article>
     </div>
@@ -132,7 +141,12 @@ function formatTime(iso) {
 }
 
 function skuOf(row) {
-  return row.items?.[0]?.sku_code || 'BALANCE'
+  const codes = (row.items || []).map((x) => x.sku_code).filter(Boolean)
+  return codes.length ? codes.join(' + ') : 'BALANCE'
+}
+
+function isResource(row) {
+  return (row.items || []).some((x) => x.sku_code && x.sku_code !== 'BALANCE')
 }
 
 async function reload() {
@@ -166,13 +180,17 @@ async function create() {
 }
 
 async function confirmRow(row) {
-  if (!window.confirm(`确认订单 ${row.order_no} 已支付 ${formatMoney(row.total_amount)}？确认后立即入账。`)) return
-  busy.value = row.order_no
-  error.value = ''
-  notice.value = ''
-  try {
-    await api.confirmOrder(row.order_no)
-    notice.value = '已支付并入账，订单完成。'
+    if (isResource(row)) {
+      if (!window.confirm(`确认订单 ${row.order_no} 已支付 ${formatMoney(row.total_amount)}？确认后开始开通，包月费用从余额扣，失败会回滚。`)) return
+    } else if (!window.confirm(`确认订单 ${row.order_no} 已支付 ${formatMoney(row.total_amount)}？确认后立即入账。`)) return
+    busy.value = row.order_no
+    error.value = ''
+    notice.value = ''
+    try {
+      const out = await api.confirmOrder(row.order_no)
+      notice.value = isResource(out) || isResource(row)
+        ? '已支付，正在开通。失败原因请看开通页。'
+        : '已支付并入账，订单完成。'
     await reload()
   } catch (e) {
     error.value = e.message

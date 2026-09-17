@@ -50,6 +50,16 @@ func TestComputeChargeNoFloat(t *testing.T) {
 	}
 }
 
+func TestComputeUsageCost(t *testing.T) {
+	got := ComputeUsageCost(3600, decimal.RequireFromString("0.0001"))
+	if !got.Equal(decimal.RequireFromString("0.36000000")) {
+		t.Fatalf("got %s", got)
+	}
+	if !ComputeUsageCost(0, decimal.RequireFromString("1")).IsZero() {
+		t.Fatal("zero seconds")
+	}
+}
+
 func TestCashOnlyDeductor(t *testing.T) {
 	plan := CashOnly{}.Plan(decimal.RequireFromString("1.25"))
 	if !plan.Cash.Equal(decimal.RequireFromString("1.25")) {

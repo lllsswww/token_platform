@@ -32,6 +32,7 @@ func (h *HTTPAPI) Mux() *http.ServeMux {
 	mux.HandleFunc("/internal/v1/price-plans", h.prices)
 	mux.HandleFunc("/internal/v1/price-plans/", h.priceItem)
 	mux.HandleFunc("/internal/v1/topups", h.topups)
+	mux.HandleFunc("/internal/v1/charges", h.charges)
 	return mux
 }
 
@@ -337,6 +338,45 @@ func queryFilter(r *http.Request) ListFilter {
 		Page:      page,
 		PageSize:  size,
 	}
+}
+
+func (h *HTTPAPI) charges(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var in struct {
+		TenantID     int64  `json:"tenant_id"`
+		RequestID    string `json:"request_id"`
+		SKUCode      string `json:"sku_code"`
+		Kind         string `json:"kind"`
+		Amount       string `json:"amount"`
+		PriceVersion int    `json:"price_version"`
+		Strict       bool   `json:"strict"`
+	}
+	if err := decodeJSON(r, &in); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	amt, err := parseMoney(in.Amount)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := h.Svc.DirectCharge(r.Context(), DirectChargeReq{
+		TenantID:     in.TenantID,
+		RequestID:    in.RequestID,
+		SKUCode:      in.SKUCode,
+		Kind:         in.Kind,
+		Amount:       amt,
+		PriceVersion: in.PriceVersion,
+		Strict:       in.Strict,
+	}); err != nil {
+		code, msg := MapRPCError(err)
+		writeErr(w, code, msg)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func pageOf(r *http.Request) int {

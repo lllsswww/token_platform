@@ -1,6 +1,6 @@
 <template>
   <section class="card">
-    <p class="lead tight">对外模型名与映射页的 <span class="mono">public_model</span> 是同一个字段。Freeze / Charge 用请求里的 model 来对已发布价格。单价是每 1000 tokens。发布后不能改价，只能追加新版本。</p>
+    <p class="lead tight">Token 用对外模型名对价；GPU / 存储 / 网络用 <span class="mono">sku_code</span> 对已发布价格。按量填 <span class="mono">unit_price</span>（例如每 GPU·秒），包月也填单价。发布后不能改价，只能追加新版本。</p>
     <div v-if="error" class="alert err">{{ error }}</div>
     <div v-if="notice" class="alert ok">{{ notice }}</div>
 
@@ -30,33 +30,42 @@
           <input
             v-model="form.public_model"
             list="price-form-models"
-            required
+            :required="!form.sku_code"
             :disabled="!!form.id"
-            placeholder="从映射里点选，或输入关键词"
+            placeholder="Token 价格填映射里的对外名"
             autocomplete="off"
           />
           <datalist id="price-form-models">
             <option v-for="m in formModelHints" :key="'form-' + m" :value="m" />
           </datalist>
-          <p class="muted tiny" v-if="form.public_model && !isMapped(form.public_model)">
+          <p class="muted tiny" v-if="form.public_model && !isMapped(form.public_model) && !form.sku_code">
             这个名字还不在映射里。能存草稿，但客户端请求必须用同一个 model，否则对不上价。
           </p>
           <p class="muted tiny" v-else-if="isMapped(form.public_model)">已与映射中的对外模型对齐。</p>
+        </div>
+        <div>
+          <label>SKU 编码</label>
+          <input v-model="form.sku_code" :disabled="!!form.id" placeholder="sku-gpu-a100，资源商品必填" autocomplete="off" />
+          <p class="muted tiny">目录里的商品用这个字段找生效价，不要在 SKU 上另写一份单价。</p>
         </div>
         <div>
           <label>币种</label>
           <select v-model="form.currency">
             <option v-for="c in currencies" :key="c.code" :value="c.code">{{ c.code }} · {{ c.name }}</option>
           </select>
-          <p class="muted tiny">账户本阶段默认 CNY，也没有汇率表。选其他币种不会换算，金额会按原数字入账，请与账户币种一致。</p>
+          <p class="muted tiny">账户本阶段默认 CNY，也没有汇率表。选其他币种不会换算。</p>
         </div>
         <div>
           <label>输入价 / 1K tokens</label>
-          <input v-model="form.input_price" required inputmode="decimal" placeholder="0.0020" />
+          <input v-model="form.input_price" inputmode="decimal" placeholder="0.0020" />
         </div>
         <div>
           <label>输出价 / 1K tokens</label>
-          <input v-model="form.output_price" required inputmode="decimal" placeholder="0.0080" />
+          <input v-model="form.output_price" inputmode="decimal" placeholder="0.0080" />
+        </div>
+        <div>
+          <label>资源单价 unit_price</label>
+          <input v-model="form.unit_price" inputmode="decimal" placeholder="GPU·秒或包月规格价" />
         </div>
       </div>
       <div class="actions" style="margin-top: 14px;">
@@ -70,9 +79,10 @@
       <table>
         <thead>
           <tr>
-            <th>模型</th>
+            <th>模型 / SKU</th>
             <th class="num">输入价</th>
             <th class="num">输出价</th>
+            <th class="num">资源单价</th>
             <th>币种</th>
             <th>版本</th>
             <th>状态</th>
@@ -80,12 +90,16 @@
         </thead>
         <tbody>
           <tr v-if="filteredCurrent.length === 0">
-            <td colspan="6" class="muted">没有匹配的生效价。网关 Freeze 找不到已发布价时会拒绝请求。</td>
+            <td colspan="7" class="muted">没有匹配的生效价。网关 Freeze 找不到已发布价时会拒绝请求。</td>
           </tr>
           <tr v-for="item in filteredCurrent" :key="'cur-' + item.id">
-            <td class="mono">{{ item.public_model }}</td>
+            <td class="mono">
+              {{ item.public_model }}
+              <div class="muted tiny" v-if="item.sku_code">{{ item.sku_code }}</div>
+            </td>
             <td class="num money">{{ formatMoney(item.input_price) }}</td>
             <td class="num money">{{ formatMoney(item.output_price) }}</td>
+            <td class="num money">{{ item.unit_price ? formatMoney(item.unit_price) : '—' }}</td>
             <td class="muted">{{ item.currency }}</td>
             <td class="mono">v{{ item.version }}</td>
             <td><span class="badge tone-available">生效</span></td>
@@ -101,9 +115,10 @@
       <table>
         <thead>
           <tr>
-            <th>模型</th>
+            <th>模型 / SKU</th>
             <th class="num">输入价</th>
             <th class="num">输出价</th>
+            <th class="num">资源单价</th>
             <th>币种</th>
             <th>版本</th>
             <th>状态</th>
@@ -112,12 +127,16 @@
         </thead>
         <tbody>
           <tr v-if="filteredItems.length === 0">
-            <td :colspan="canPublish ? 7 : 6" class="muted">没有匹配的价格版本。</td>
+            <td :colspan="canPublish ? 8 : 7" class="muted">没有匹配的价格版本。</td>
           </tr>
           <tr v-for="item in filteredItems" :key="item.id">
-            <td class="mono">{{ item.public_model }}</td>
+            <td class="mono">
+              {{ item.public_model }}
+              <div class="muted tiny" v-if="item.sku_code">{{ item.sku_code }}</div>
+            </td>
             <td class="num money">{{ formatMoney(item.input_price) }}</td>
             <td class="num money">{{ formatMoney(item.output_price) }}</td>
+            <td class="num money">{{ item.unit_price ? formatMoney(item.unit_price) : '—' }}</td>
             <td class="muted">{{ item.currency }}</td>
             <td class="mono">v{{ item.version }}</td>
             <td>
@@ -160,7 +179,7 @@ const saving = ref(false)
 const modelPick = ref('')
 const modelKeyword = ref('')
 const canPublish = computed(() => hasCap('price.publish'))
-const form = reactive({ id: null, public_model: '', currency: 'CNY', input_price: '', output_price: '' })
+const form = reactive({ id: null, public_model: '', sku_code: '', currency: 'CNY', input_price: '', output_price: '', unit_price: '' })
 
 const formModelHints = computed(() => {
   const q = form.public_model.trim().toLowerCase()
@@ -168,17 +187,18 @@ const formModelHints = computed(() => {
   return mappedModels.value.filter((m) => m.toLowerCase().includes(q))
 })
 
-function matchModel(name) {
+function matchPrice(it) {
   const pick = modelPick.value.trim().toLowerCase()
   const key = modelKeyword.value.trim().toLowerCase()
-  const n = String(name || '').toLowerCase()
-  if (pick && n !== pick) return false
-  if (key && !n.includes(key)) return false
+  const n = String(it.public_model || '').toLowerCase()
+  const sku = String(it.sku_code || '').toLowerCase()
+  if (pick && n !== pick && sku !== pick) return false
+  if (key && !n.includes(key) && !sku.includes(key)) return false
   return true
 }
 
-const filteredCurrent = computed(() => current.value.filter((it) => matchModel(it.public_model)))
-const filteredItems = computed(() => items.value.filter((it) => matchModel(it.public_model)))
+const filteredCurrent = computed(() => current.value.filter((it) => matchPrice(it)))
+const filteredItems = computed(() => items.value.filter((it) => matchPrice(it)))
 
 function isMapped(name) {
   return mappedModels.value.includes(String(name || '').trim())
@@ -237,9 +257,11 @@ function startCreate() {
   Object.assign(form, {
     id: null,
     public_model: modelPick.value || '',
+    sku_code: '',
     currency: 'CNY',
     input_price: '',
     output_price: '',
+    unit_price: '',
   })
   editing.value = true
 }
@@ -249,9 +271,11 @@ function startEdit(item) {
   Object.assign(form, {
     id: item.id,
     public_model: item.public_model,
+    sku_code: item.sku_code || '',
     currency: item.currency || 'CNY',
     input_price: formatMoney(item.input_price),
     output_price: formatMoney(item.output_price),
+    unit_price: item.unit_price ? formatMoney(item.unit_price) : '',
   })
   editing.value = true
 }
@@ -261,10 +285,12 @@ async function save() {
   error.value = ''
   try {
     const body = {
-      public_model: form.public_model.trim(),
+      public_model: form.public_model.trim() || form.sku_code.trim(),
+      sku_code: form.sku_code.trim(),
       currency: form.currency.trim() || 'CNY',
-      input_price: form.input_price.trim(),
-      output_price: form.output_price.trim(),
+      input_price: form.input_price.trim() || '0',
+      output_price: form.output_price.trim() || '0',
+      unit_price: form.unit_price.trim(),
     }
     if (form.id) await api.updatePrice(form.id, body)
     else await api.createPrice(body)

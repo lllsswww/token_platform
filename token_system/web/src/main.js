@@ -31,6 +31,10 @@ import ComputeInstances from './pages/ComputeInstances.vue'
 import KnowledgeBases from './pages/KnowledgeBases.vue'
 import Tools from './pages/Tools.vue'
 import Agents from './pages/Agents.vue'
+import Catalog from './pages/Catalog.vue'
+import Bundles from './pages/Bundles.vue'
+import Provisioning from './pages/Provisioning.vue'
+import Resources from './pages/Resources.vue'
 import { api } from './api'
 import { session, applyIdentity, clearSession, hasAny } from './auth'
 import { firstAllowedPath } from './ui-registry'
@@ -70,6 +74,10 @@ const router = createRouter({
     { path: '/knowledge-bases', component: KnowledgeBases, meta: { caps: ['kb.read'] } },
     { path: '/tools', component: Tools, meta: { caps: ['tool.read'] } },
     { path: '/agents', component: Agents, meta: { caps: ['agent.read'] } },
+    { path: '/catalog', component: Catalog, meta: { caps: ['sku.read'] } },
+    { path: '/bundles', component: Bundles, meta: { caps: ['sku.read'] } },
+    { path: '/provisioning', component: Provisioning, meta: { caps: ['provisioning.read'] } },
+    { path: '/resources', component: Resources, meta: { caps: ['sku.read'] } },
   ],
 })
 

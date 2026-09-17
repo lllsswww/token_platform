@@ -1,0 +1,369 @@
+package controlplane
+
+import (
+	"net/http"
+	"strconv"
+	"strings"
+
+	"token_system/internal/catalog"
+
+	"github.com/gin-gonic/gin"
+)
+
+func (s *Server) requireCatalog(c *gin.Context) *catalog.Service {
+	if s == nil || s.Catalog == nil {
+		fail(c, http.StatusServiceUnavailable, "catalog is not configured")
+		return nil
+	}
+	return s.Catalog
+}
+
+func (s *Server) listSKUs(c *gin.Context) {
+	cat := s.requireCatalog(c)
+	if cat == nil {
+		return
+	}
+	items, err := cat.ListCatalog(c.Request.Context(), c.Query("resource_type"), c.Query("status"))
+	if err != nil {
+		failCatalog(c, err)
+		return
+	}
+	out := make([]catalog.SKUDTO, 0, len(items))
+	for _, it := range items {
+		out = append(out, it.ToDTO())
+	}
+	c.JSON(http.StatusOK, gin.H{"items": out})
+}
+
+func (s *Server) getSKU(c *gin.Context) {
+	cat := s.requireCatalog(c)
+	if cat == nil {
+		return
+	}
+	id, ok := pathID(c)
+	if !ok {
+		return
+	}
+	item, err := cat.GetSKU(c.Request.Context(), id)
+	if err != nil {
+		failCatalog(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, item.ToDTO())
+}
+
+func (s *Server) createSKU(c *gin.Context) {
+	cat := s.requireCatalog(c)
+	if cat == nil {
+		return
+	}
+	var in catalog.SKUWrite
+	if err := c.ShouldBindJSON(&in); err != nil {
+		fail(c, http.StatusBadRequest, "invalid json")
+		return
+	}
+	item, err := cat.CreateSKU(c.Request.Context(), in)
+	if err != nil {
+		failCatalog(c, err)
+		return
+	}
+	c.JSON(http.StatusCreated, item.ToDTO())
+}
+
+func (s *Server) updateSKU(c *gin.Context) {
+	cat := s.requireCatalog(c)
+	if cat == nil {
+		return
+	}
+	id, ok := pathID(c)
+	if !ok {
+		return
+	}
+	var in catalog.SKUWrite
+	if err := c.ShouldBindJSON(&in); err != nil {
+		fail(c, http.StatusBadRequest, "invalid json")
+		return
+	}
+	item, err := cat.UpdateSKU(c.Request.Context(), id, in)
+	if err != nil {
+		failCatalog(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, item.ToDTO())
+}
+
+func (s *Server) previewPlan(c *gin.Context) {
+	cat := s.requireCatalog(c)
+	if cat == nil {
+		return
+	}
+	codes := splitCSV(c.Query("sku_code"))
+	bundleID, _ := strconv.ParseInt(c.Query("bundle_id"), 10, 64)
+	plan, err := cat.PreviewPlan(c.Request.Context(), codes, bundleID)
+	if err != nil {
+		failCatalog(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"items": plan})
+}
+
+func (s *Server) listBundles(c *gin.Context) {
+	cat := s.requireCatalog(c)
+	if cat == nil {
+		return
+	}
+	items, err := cat.ListBundles(c.Request.Context())
+	if err != nil {
+		failCatalog(c, err)
+		return
+	}
+	out := make([]catalog.BundleDTO, 0, len(items))
+	for _, it := range items {
+		out = append(out, it.ToDTO())
+	}
+	c.JSON(http.StatusOK, gin.H{"items": out})
+}
+
+func (s *Server) getBundle(c *gin.Context) {
+	cat := s.requireCatalog(c)
+	if cat == nil {
+		return
+	}
+	id, ok := pathID(c)
+	if !ok {
+		return
+	}
+	item, err := cat.Store.GetBundle(c.Request.Context(), id)
+	if err != nil {
+		failCatalog(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, item.ToDTO())
+}
+
+func (s *Server) createBundle(c *gin.Context) {
+	cat := s.requireCatalog(c)
+	if cat == nil {
+		return
+	}
+	var in catalog.BundleWrite
+	if err := c.ShouldBindJSON(&in); err != nil {
+		fail(c, http.StatusBadRequest, "invalid json")
+		return
+	}
+	item, err := cat.CreateBundle(c.Request.Context(), in)
+	if err != nil {
+		failCatalog(c, err)
+		return
+	}
+	c.JSON(http.StatusCreated, item.ToDTO())
+}
+
+func (s *Server) updateBundle(c *gin.Context) {
+	cat := s.requireCatalog(c)
+	if cat == nil {
+		return
+	}
+	id, ok := pathID(c)
+	if !ok {
+		return
+	}
+	var in catalog.BundleWrite
+	if err := c.ShouldBindJSON(&in); err != nil {
+		fail(c, http.StatusBadRequest, "invalid json")
+		return
+	}
+	item, err := cat.UpdateBundle(c.Request.Context(), id, in)
+	if err != nil {
+		failCatalog(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, item.ToDTO())
+}
+
+func (s *Server) listSKUMappings(c *gin.Context) {
+	cat := s.requireCatalog(c)
+	if cat == nil {
+		return
+	}
+	items, err := cat.ListMappings(c.Request.Context())
+	if err != nil {
+		failCatalog(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"items": items})
+}
+
+func (s *Server) createSKUMapping(c *gin.Context) {
+	cat := s.requireCatalog(c)
+	if cat == nil {
+		return
+	}
+	var in catalog.MappingWrite
+	if err := c.ShouldBindJSON(&in); err != nil {
+		fail(c, http.StatusBadRequest, "invalid json")
+		return
+	}
+	item, err := cat.CreateMapping(c.Request.Context(), in)
+	if err != nil {
+		failCatalog(c, err)
+		return
+	}
+	c.JSON(http.StatusCreated, item)
+}
+
+func (s *Server) updateSKUMapping(c *gin.Context) {
+	cat := s.requireCatalog(c)
+	if cat == nil {
+		return
+	}
+	id, ok := pathID(c)
+	if !ok {
+		return
+	}
+	var in catalog.MappingWrite
+	if err := c.ShouldBindJSON(&in); err != nil {
+		fail(c, http.StatusBadRequest, "invalid json")
+		return
+	}
+	item, err := cat.UpdateMapping(c.Request.Context(), id, in)
+	if err != nil {
+		failCatalog(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, item)
+}
+
+func (s *Server) listProvisioning(c *gin.Context) {
+	cat := s.requireCatalog(c)
+	if cat == nil {
+		return
+	}
+	f := catalog.ListFilter{
+		Status: strings.TrimSpace(c.Query("status")),
+	}
+	f.Page, _ = strconv.Atoi(c.Query("page"))
+	f.PageSize, _ = strconv.Atoi(c.Query("page_size"))
+	if id, scoped := s.scopeTenantID(c); scoped {
+		f.TenantID = id
+	} else if raw := c.Query("tenant_id"); raw != "" {
+		f.TenantID, _ = strconv.ParseInt(raw, 10, 64)
+		if s.denyIfOutsideScope(c, f.TenantID) {
+			return
+		}
+	}
+	items, total, err := cat.Store.ListJobs(c.Request.Context(), f)
+	if err != nil {
+		failCatalog(c, err)
+		return
+	}
+	out := make([]catalog.JobDTO, 0, len(items))
+	for _, it := range items {
+		out = append(out, it.ToDTO())
+	}
+	c.JSON(http.StatusOK, gin.H{"items": out, "total": total})
+}
+
+func (s *Server) getProvisioning(c *gin.Context) {
+	cat := s.requireCatalog(c)
+	if cat == nil {
+		return
+	}
+	item, err := cat.Store.GetJob(c.Request.Context(), c.Param("id"))
+	if err != nil {
+		failCatalog(c, err)
+		return
+	}
+	if s.denyIfOutsideScope(c, item.TenantID) {
+		return
+	}
+	c.JSON(http.StatusOK, item.ToDTO())
+}
+
+func (s *Server) retryProvisioning(c *gin.Context) {
+	cat := s.requireCatalog(c)
+	if cat == nil {
+		return
+	}
+	cur, err := cat.Store.GetJob(c.Request.Context(), c.Param("id"))
+	if err != nil {
+		failCatalog(c, err)
+		return
+	}
+	if s.denyIfOutsideScope(c, cur.TenantID) {
+		return
+	}
+	item, err := cat.Retry(c.Request.Context(), c.Param("id"))
+	if err != nil {
+		failCatalog(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, item.ToDTO())
+}
+
+func (s *Server) listResources(c *gin.Context) {
+	cat := s.requireCatalog(c)
+	if cat == nil {
+		return
+	}
+	f := catalog.ListFilter{
+		Status:       strings.TrimSpace(c.Query("status")),
+		ResourceType: strings.TrimSpace(c.Query("resource_type")),
+	}
+	f.Page, _ = strconv.Atoi(c.Query("page"))
+	f.PageSize, _ = strconv.Atoi(c.Query("page_size"))
+	if id, scoped := s.scopeTenantID(c); scoped {
+		f.TenantID = id
+	} else if raw := c.Query("tenant_id"); raw != "" {
+		f.TenantID, _ = strconv.ParseInt(raw, 10, 64)
+		if s.denyIfOutsideScope(c, f.TenantID) {
+			return
+		}
+	}
+	items, total, err := cat.Store.ListInstances(c.Request.Context(), f)
+	if err != nil {
+		failCatalog(c, err)
+		return
+	}
+	out := make([]catalog.InstanceDTO, 0, len(items))
+	for _, it := range items {
+		out = append(out, it.ToDTO())
+	}
+	c.JSON(http.StatusOK, gin.H{"items": out, "total": total})
+}
+
+func (s *Server) getResource(c *gin.Context) {
+	cat := s.requireCatalog(c)
+	if cat == nil {
+		return
+	}
+	item, err := cat.Store.GetInstance(c.Request.Context(), c.Param("id"))
+	if err != nil {
+		failCatalog(c, err)
+		return
+	}
+	if s.denyIfOutsideScope(c, item.TenantID) {
+		return
+	}
+	c.JSON(http.StatusOK, item.ToDTO())
+}
+
+func failCatalog(c *gin.Context, err error) {
+	status, code, msg := catalog.MapError(err)
+	c.JSON(status, gin.H{"error": msg, "code": code})
+}
+
+func splitCSV(s string) []string {
+	if strings.TrimSpace(s) == "" {
+		return nil
+	}
+	parts := strings.Split(s, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}

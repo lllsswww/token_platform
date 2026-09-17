@@ -12,6 +12,13 @@ type Snapshot struct {
 	LimitCombine  string                   `json:"limit_combine,omitempty"`
 	RouteSelector string                   `json:"route_selector,omitempty"`
 	Channels      []ChannelMeta            `json:"channels,omitempty"`
+	TenantScopes  []TenantScope            `json:"tenant_scopes,omitempty"`
+}
+
+// TenantScope is written after provisioning. Empty Models means no extra restriction.
+type TenantScope struct {
+	TenantID int64    `json:"tenant_id"`
+	Models   []string `json:"models,omitempty"`
 }
 
 // RateLimitRule is an enabled threshold. ScopeID is 0 for global.
@@ -62,6 +69,18 @@ func (s *Snapshot) Enabled(publicModel string) []RouteTarget {
 		return nil
 	}
 	return s.Routes[publicModel]
+}
+
+func (s *Snapshot) ModelsOf(tenantID int64) []string {
+	if s == nil || tenantID <= 0 {
+		return nil
+	}
+	for _, sc := range s.TenantScopes {
+		if sc.TenantID == tenantID {
+			return sc.Models
+		}
+	}
+	return nil
 }
 
 func Empty() Snapshot {

@@ -126,6 +126,17 @@ export const api = {
   createAgent: (body) => request('/api/v1/agents', { method: 'POST', body: JSON.stringify(body) }),
   updateAgent: (id, body) => request(`/api/v1/agents/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
   deleteAgent: (id) => request(`/api/v1/agents/${id}`, { method: 'DELETE' }),
+  listSKUs: (qs) => request(`/api/v1/skus${qs ? '?' + qs : ''}`),
+  createSKU: (body) => request('/api/v1/skus', { method: 'POST', body: JSON.stringify(body) }),
+  updateSKU: (id, body) => request(`/api/v1/skus/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
+  previewPlan: (qs) => request(`/api/v1/catalog/preview${qs ? '?' + qs : ''}`),
+  listBundles: () => request('/api/v1/bundles'),
+  createBundle: (body) => request('/api/v1/bundles', { method: 'POST', body: JSON.stringify(body) }),
+  updateBundle: (id, body) => request(`/api/v1/bundles/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
+  listSKUMappings: () => request('/api/v1/sku-mappings'),
+  listProvisioning: (qs) => request(`/api/v1/provisioning${qs ? '?' + qs : ''}`),
+  retryProvisioning: (id) => request(`/api/v1/provisioning/${encodeURIComponent(id)}/retry`, { method: 'POST', body: '{}' }),
+  listResources: (qs) => request(`/api/v1/resources${qs ? '?' + qs : ''}`),
 }
 
 async function upload(path, file) {

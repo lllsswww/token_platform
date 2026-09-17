@@ -14,11 +14,16 @@ import (
 type Reporter struct {
 	Book     Book
 	Meter    *MeterClient
+	Lookup   TenantLookup
 	Interval time.Duration
 	Now      func() time.Time
 
 	mu     sync.Mutex
 	lastAt map[string]time.Time
+}
+
+type TenantLookup interface {
+	ResourceTenant(ctx context.Context, instanceID string) (tenantID int64, sku string, ok bool)
 }
 
 func (r *Reporter) now() time.Time {
@@ -99,6 +104,12 @@ func (r *Reporter) reportOne(ctx context.Context, inst store.ComputeInstance) er
 		StatusCode:    200,
 		ExtraUsage:    usage.ExtraWithCompute(cu),
 		CreatedAt:     to,
+	}
+	if r.Lookup != nil {
+		if tenantID, sku, ok := r.Lookup.ResourceTenant(ctx, inst.InstanceID); ok {
+			ev.TenantID = tenantID
+			ev.SKUCode = sku
+		}
 	}
 	if r.Meter != nil {
 		if err := r.Meter.Report(ctx, ev); err != nil {

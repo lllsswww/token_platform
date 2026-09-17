@@ -26,12 +26,13 @@
       </div>
     </form>
 
+    <p class="lead tight">预置四角色够日常运营：平台侧两人（能改 / 只能看），客户侧两人（管理员 / 开发者）。不够用时在这里新建，再去「能力映射」勾码。</p>
     <table>
       <thead>
         <tr>
-          <th>code</th>
-          <th>名称</th>
-          <th>状态</th>
+          <th>角色</th>
+          <th>给谁</th>
+          <th>范围</th>
           <th>绑定用户</th>
           <th v-if="canWrite">操作</th>
         </tr>
@@ -41,9 +42,13 @@
           <td :colspan="canWrite ? 5 : 4" class="muted">还没有角色</td>
         </tr>
         <tr v-for="item in items" :key="item.id">
-          <td class="mono">{{ item.code }}</td>
-          <td>{{ item.name }}</td>
-          <td><span class="badge" :class="item.status === 'active' ? 'on' : 'off'">{{ item.status }}</span></td>
+          <td>
+            <div>{{ item.name }}</div>
+            <div class="mono muted tiny">{{ item.code }}</div>
+            <div class="muted tiny">{{ hintFor(item.code).summary }}</div>
+          </td>
+          <td>{{ hintFor(item.code).audience }}</td>
+          <td><span class="badge" :class="item.status === 'active' ? 'on' : 'off'">{{ hintFor(item.code).scope }}</span></td>
           <td>{{ item.user_count || 0 }}</td>
           <td v-if="canWrite">
             <button
@@ -64,6 +69,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { api } from '../api'
 import { hasCap } from '../auth'
 import Can from '../components/Can.vue'
+import { hintFor } from '../role-hints'
 
 const items = ref([])
 const error = ref('')

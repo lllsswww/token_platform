@@ -109,8 +109,74 @@ func TestPhase10ComputeTables(t *testing.T) {
 			t.Fatalf("compute_instance missing %s", col)
 		}
 	}
-	if tableDDL(schemaSQL, "resource_instance") != "" {
-		t.Fatal("resource_instance belongs to phase 12")
+}
+
+func TestPhase12CatalogTables(t *testing.T) {
+	if tableDDL(schemaSQL, "pricing_config") != "" {
+		t.Fatal("pricing_config must not be created")
+	}
+	if tableDDL(schemaSQL, "product_package") != "" {
+		t.Fatal("product_package must not be created")
+	}
+	if tableDDL(schemaSQL, "tenant_tier") != "" {
+		t.Fatal("tenant_tier must not be created")
+	}
+	sku := tableDDL(schemaSQL, "resource_sku")
+	if sku == "" {
+		t.Fatal("resource_sku missing")
+	}
+	for _, col := range []string{"sku_code", "name", "resource_type", "delivery_mode", "spec_json", "billing_mode", "status", "effective_from", "effective_to"} {
+		if !strings.Contains(sku, col) {
+			t.Fatalf("resource_sku missing %s", col)
+		}
+	}
+	if strings.Contains(strings.ToLower(sku), "unit_price") && strings.Contains(sku, "unit_price") {
+		t.Fatal("resource_sku must not store a permanent unit price; use price_plan")
+	}
+	inst := tableDDL(schemaSQL, "resource_instance")
+	if inst == "" {
+		t.Fatal("resource_instance missing")
+	}
+	for _, col := range []string{"instance_id", "provisioning_id", "order_item_id", "tenant_id", "sku_code", "resource_type", "spec_json", "status", "bound_instance_ids", "released_at"} {
+		if !strings.Contains(inst, col) {
+			t.Fatalf("resource_instance missing %s", col)
+		}
+	}
+	if strings.Contains(inst, "PARTIAL") {
+		t.Fatal("provisioning status must not include PARTIAL this phase")
+	}
+	job := tableDDL(schemaSQL, "provisioning_job")
+	if job == "" {
+		t.Fatal("provisioning_job missing")
+	}
+	for _, col := range []string{"provisioning_id", "order_id", "tenant_id", "plan_json", "status", "retry_count", "rollback_reason"} {
+		if !strings.Contains(job, col) {
+			t.Fatalf("provisioning_job missing %s", col)
+		}
+	}
+	if strings.Contains(job, "PARTIAL") {
+		t.Fatal("provisioning_job must not have PARTIAL this phase")
+	}
+	if tableDDL(schemaSQL, "resource_binding") == "" {
+		t.Fatal("resource_binding missing")
+	}
+	if tableDDL(schemaSQL, "bundle") == "" || tableDDL(schemaSQL, "bundle_item") == "" {
+		t.Fatal("bundle / bundle_item missing")
+	}
+	mapping := tableDDL(schemaSQL, "bundle_resource_mapping")
+	if mapping == "" {
+		t.Fatal("bundle_resource_mapping missing")
+	}
+	for _, col := range []string{"source_sku_id", "target_sku_id", "relation_type", "binding_rule", "enabled"} {
+		if !strings.Contains(mapping, col) {
+			t.Fatalf("bundle_resource_mapping missing %s", col)
+		}
+	}
+	item := tableDDL(schemaSQL, "order_item")
+	for _, col := range []string{"sku_id", "quantity", "unit_price", "amount", "resource_instance_id"} {
+		if !strings.Contains(item, col) {
+			t.Fatalf("order_item missing %s", col)
+		}
 	}
 }
 

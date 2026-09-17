@@ -99,6 +99,13 @@ func EstimateCost(prompt, completion int64, price PriceSnapshot) decimal.Decimal
 	return tokensCost(prompt, price.InputPrice).Add(tokensCost(completion, price.OutputPrice))
 }
 
+func ComputeUsageCost(gpuSeconds float64, unitPrice decimal.Decimal) decimal.Decimal {
+	if gpuSeconds <= 0 || unitPrice.LessThanOrEqual(zero) {
+		return zero
+	}
+	return decimal.NewFromFloat(gpuSeconds).Mul(unitPrice).RoundBank(exp8)
+}
+
 // DeductPlan is the reserved deduction-order hook. This phase only uses cash.
 type DeductPlan struct {
 	Cash decimal.Decimal

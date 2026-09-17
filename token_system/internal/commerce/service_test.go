@@ -3,6 +3,8 @@ package commerce
 import (
 	"testing"
 
+	"token_system/internal/catalog"
+
 	"github.com/shopspring/decimal"
 )
 
@@ -22,9 +24,17 @@ func TestMapErrorCodes(t *testing.T) {
 	if status != 402 || code != "ORDER_PAYMENT_REQUIRED" {
 		t.Fatalf("%d %s", status, code)
 	}
-	status, code, _ = MapError(ErrOrderStatusInvalid)
-	if status != 400 || code != "ORDER_STATUS_INVALID" {
-		t.Fatalf("%d %s", status, code)
+	status, code, _ = MapError(catalog.ErrBindingViolation)
+	if status != 400 || code != "BUNDLE_BINDING_VIOLATION" {
+		t.Fatalf("bind %d %s", status, code)
+	}
+	status, code, _ = MapError(catalog.ErrInventory)
+	if status != 400 || code != "INSUFFICIENT_RESOURCE_INVENTORY" {
+		t.Fatalf("inv %d %s", status, code)
+	}
+	status, code, _ = MapError(catalog.ErrOffShelf)
+	if status != 400 || code != "SKU_OFF_SHELF" {
+		t.Fatalf("shelf %d %s", status, code)
 	}
 }
 
