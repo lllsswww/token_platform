@@ -1,0 +1,97 @@
+# 1→N：骨架之后的建设路径
+
+阶段 01–13 已打通平台骨架。本文档目录是 [0到1完成后-待实现能力.md](../0到1完成后-待实现能力.md) 的**可施工拆分**：一阶段一个系统，含边界、数据、错误码、验收。
+
+表名、字段、枚举仍以建设路径为准，不要按 [`字段汇总.md`](../../字段汇总.md) 直接建表。硬约束与 0→1 相同，见 [阶段提示词.md](阶段提示词.md)。
+
+---
+
+## 为什么必须拆
+
+原待实现文件按「域」罗列、再粗分成批次 A–E。对照 `token_system` 与 01–13 的写法，这样落地会再次变成「一个阶段做两个系统」：
+
+| 问题 | 原文件怎么写 | 拆分后怎么写 |
+|------|----------------|--------------|
+| 粒度 | 批次 A 同时含真支付、SSO、内容安全、白名单、Key 生命周期 | 每项单独成阶段，各有验收 |
+| 接口 | 只写「已留接口」，没有表/错误码/UI | 对齐现有包名与空槽，写出增量列 |
+| 依赖 | 发票、欠费、抢卡的先后关系藏在批次里 | 编号即顺序：先填闸门与支付，再商务，再合规，再调度 |
+| 漏挂 | [其余待优化项.md](../其余待优化项.md) 的协议子集、QPS、KYC 用户表未进阶段 | 挂到 14 / 24 / 20 / 26 |
+
+**不要**把 14–36 塞回 0→1，也不要并行开第二套账本或旁路鉴权。
+
+---
+
+## 建议顺序（五波）
+
+先补「能对外给真实客户用」，再补商务规则，再补合规密钥，再补调度与产品广度，最后补规模。
+
+| 波次 | 阶段 | 对应原批次 | 这一波结束时平台能做什么 |
+|------|------|------------|--------------------------|
+| A 对外运营 | 14–19 | A + 欠费 | 请求可审可拒、Key 可冻可换、能收款、欠费可停、能接企业 IdP |
+| B 商务复杂度 | 20–25 | B + 门户/通知 | 客户自助、通知、峰谷价、套餐抵扣、细限流、租户渠道包 |
+| C 合规密钥 | 26–28 | C | KYC、发票、KMS/配置中心 |
+| D 算力广度 | 29–33 | D | GPU 口径不双计、按请求抢卡、多集群、真 VPC/OSS、微调 |
+| E 规模 | 34–36 | E + 拓扑/项目 | 日志留存、生产拓扑、项目空间、多地域与归因 |
+
+阶段号从 **14** 起，避免与 0→1 的 01–13 打架。必须按号施工；标了「可后移」的验收项不要提前做。
+
+---
+
+## 阶段索引
+
+| 阶段 | 文件 | 填哪块已有代码 | 原条目 |
+|------|------|----------------|--------|
+| 14 | [请求预校验与协议子集](阶段14-请求预校验与协议子集.md) | `middleware.Validate`（映射存在性之后） | 2.2；G3；completions/embeddings |
+| 15 | [内容安全](阶段15-内容安全.md) | Validate 内独立审核器，不与 14 缠成一个函数 | 2.1 |
+| 16 | [Token 完整生命周期](阶段16-Token完整生命周期.md) | `tokenstore` + `token.status` | 2.3 |
+| 17 | [真支付](阶段17-真支付.md) | `commerce.PaymentProvider`（现为 Manual） | 4.1 |
+| 18 | [欠费与宽限期](阶段18-欠费与宽限期.md) | `tenant.status`；网关只读 | 2.4；账单 overdue |
+| 19 | [SSO](阶段19-SSO.md) | `auth.Provider` | 2.5 |
+| 20 | [客户自助门户](阶段20-客户自助门户.md) | 阶段03 渲染器 + 09 充值/订单/账单页 | 4.6；客户 user |
+| 21 | [通知中心](阶段21-通知中心.md) | 阶段04 阈值回调；不要并进告警页 | 4.7 |
+| 22 | [定价规则中心](阶段22-定价规则中心.md) | `billing.ComputeCharge`；只追加 `price_plan` | 4.2；5.6 |
+| 23 | [赠送额度与套餐抵扣](阶段23-赠送额度与套餐抵扣.md) | `billing.Deductor`（现为 CashOnly） | 4.3 |
+| 24 | [细限流与降级](阶段24-细限流与降级.md) | `admission.Limiter.Allow` 维度数组 | 3.1；QPS；Key×Model |
+| 25 | [智能选路与租户渠道包](阶段25-智能选路与租户渠道包.md) | `routing.Selector`；`model_route` | 3.2 |
+| 26 | [KYC 与签约主体](阶段26-KYC与签约主体.md) | `ObjectStore`；`idempotency_record` | 4.5；签约主体 |
+| 27 | [发票与税务](阶段27-发票与税务.md) | `billing_record.invoice_status` | 4.4 |
+| 28 | [生产密钥与配置中心](阶段28-生产密钥与配置中心.md) | `secret.Resolver`；快照推送 | 2.6 |
+| 29 | [GPU 时长口径统一](阶段29-GPU时长口径统一.md) | `extra_usage.compute_usage`；Charge 纯函数 | 5.4 |
+| 30 | [每请求抢卡](阶段30-每请求抢卡.md) | `compute.Allocator`（现为常驻副本） | 5.1 |
+| 31 | [多集群联邦](阶段31-多集群联邦.md) | `compute_pool.cluster_ref` | 5.2 |
+| 32 | [真网络与存储交付](阶段32-真网络与存储交付.md) | `catalog.NetworkProvider` / `StorageProvider` Fake | 5.3；知识库容量 |
+| 33 | [模型微调与 Prompt 模板](阶段33-模型微调与Prompt模板.md) | 渠道 + mapping；AI 层不计量 | 5.5；`prompt_template` |
+| 34 | [日志留存与生产拓扑](阶段34-日志留存与生产拓扑.md) | 阶段13 观测与副本 | 6.1；6.5 |
+| 35 | [项目与工作空间](阶段35-项目与工作空间.md) | `/auth/me` 的 `data_scope` | 6.4 |
+| 36 | [多地域容灾与成本归因](阶段36-多地域容灾与成本归因.md) | 无状态网关；Usage 四类用量 | 6.2；6.3；95 峰值 |
+
+落地时按阶段复制提示词：[阶段提示词.md](阶段提示词.md)。
+
+---
+
+## 相对 `token_system` 的空槽（不要新开平行实现）
+
+| 空槽 | 当前实现 | 谁来填 |
+|------|----------|--------|
+| `middleware.Validate` | 无 enabled 映射 → 404；`TenantScopes` 非空时已能 `MODEL_NOT_AUTHORIZED` | 14、15 |
+| `token.status` | 只执行 `active` / `revoked` | 16 |
+| `PaymentProvider` | `ManualProvider`，Callback 返回 unsupported | 17 |
+| `tenant.status` | `active` / `disabled` | 18 迁到需求词 |
+| `auth.Provider` | 本地账号密码 | 19 |
+| `billing.ComputeCharge` | 仅 prompt/completion × 千 tokens 价 | 22 |
+| `billing.Deductor` | `CashOnly` | 23 |
+| `admission.Limiter` | global / tenant / token × RPM/TPM/并发 | 24 |
+| `routing.Selector` | 仅 `weighted_rr` | 25 |
+| `secret.Resolver` | `LocalAES` | 28 |
+| `compute.Allocator` | 常驻副本 `Local` | 30、31 |
+| Fake Storage/Network | 只写记录 | 32 |
+
+中间件顺序**仍然不得改**：`RequestID → Auth → RateLimit → Quota → Validate → Route → Freeze → Forward`。
+
+---
+
+## 0→1 已具备、后续只扩展
+
+不要重做：网关中间件顺序与空槽；能力码渲染（只追加码）；`UsageEmitter` → Kafka → 请求级结算；`accounts` / `holds` / `ledger`；`channel` + `model_route`；`PaymentProvider` / `AuthProvider` / `ObjectStore` / `Allocate` 的接口形状。
+
+禁止纳入内核：自研完整 IaaS；推理引擎旁路业务 API；第二套客户账本或 `tenant.balance`；按客户 id 写死免审/免绑定/免计费；恢复 `pricing_config` 或请求级带金额的 `usage_record`。

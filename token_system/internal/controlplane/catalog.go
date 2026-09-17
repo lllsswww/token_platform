@@ -92,6 +92,22 @@ func (s *Server) updateSKU(c *gin.Context) {
 	c.JSON(http.StatusOK, item.ToDTO())
 }
 
+func (s *Server) deleteSKU(c *gin.Context) {
+	cat := s.requireCatalog(c)
+	if cat == nil {
+		return
+	}
+	id, ok := pathID(c)
+	if !ok {
+		return
+	}
+	if err := cat.DeleteSKU(c.Request.Context(), id); err != nil {
+		failCatalog(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"ok": true})
+}
+
 func (s *Server) previewPlan(c *gin.Context) {
 	cat := s.requireCatalog(c)
 	if cat == nil {

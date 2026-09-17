@@ -88,6 +88,37 @@ func (s *Store) UpdateSKUSpec(ctx context.Context, tx *sql.Tx, id int64, spec js
 	return err
 }
 
+func (s *Store) SKURefCounts(ctx context.Context, id int64, code string) (bundles, mappings, instances, orders int, err error) {
+	err = s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM bundle_item WHERE sku_id = ?`, id).Scan(&bundles)
+	if err != nil {
+		return
+	}
+	err = s.DB.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM bundle_resource_mapping WHERE source_sku_id = ? OR target_sku_id = ?`, id, id).Scan(&mappings)
+	if err != nil {
+		return
+	}
+	err = s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM resource_instance WHERE sku_code = ?`, code).Scan(&instances)
+	if err != nil {
+		return
+	}
+	err = s.DB.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM order_item WHERE sku_id = ? OR sku_code = ?`, id, code).Scan(&orders)
+	return
+}
+
+func (s *Store) DeleteSKU(ctx context.Context, id int64) error {
+	res, err := s.DB.ExecContext(ctx, `DELETE FROM resource_sku WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 func (s *Store) ListMappings(ctx context.Context, enabledOnly bool) ([]Mapping, error) {
 	q := mappingSelect + ` WHERE 1=1`
 	args := []any{}
@@ -546,9 +577,9 @@ func (s *Store) BindOrderItemInstance(ctx context.Context, itemID int64, instanc
 
 func (s *Store) CurrentSKUPrices(ctx context.Context, at time.Time) (map[string]DisplayPrice, error) {
 	rows, err := s.DB.QueryContext(ctx, `
-		SELECT sku_code, public_model, currency, input_price, output_price, unit_price, version
+		SELECT sku_code, public_model, currency, input_price, output_price, unit_price, version, status
 		FROM price_plan
-		WHERE status = 'published' AND sku_code IS NOT NULL AND sku_code <> ''
+		WHERE status IN ('published', 'retired') AND sku_code IS NOT NULL AND sku_code <> ''
 		  AND effective_from IS NOT NULL AND effective_from <= ?
 		ORDER BY sku_code ASC, effective_from DESC, version DESC`, at)
 	if err != nil {
@@ -556,14 +587,19 @@ func (s *Store) CurrentSKUPrices(ctx context.Context, at time.Time) (map[string]
 	}
 	defer rows.Close()
 	out := map[string]DisplayPrice{}
+	seen := map[string]struct{}{}
 	for rows.Next() {
-		var sku, model, currency, inP, outP string
+		var sku, model, currency, inP, outP, status string
 		var unit sql.NullString
 		var version int
-		if err := rows.Scan(&sku, &model, &currency, &inP, &outP, &unit, &version); err != nil {
+		if err := rows.Scan(&sku, &model, &currency, &inP, &outP, &unit, &version, &status); err != nil {
 			return nil, err
 		}
-		if _, ok := out[sku]; ok {
+		if _, ok := seen[sku]; ok {
+			continue
+		}
+		seen[sku] = struct{}{}
+		if status != "published" {
 			continue
 		}
 		p := DisplayPrice{

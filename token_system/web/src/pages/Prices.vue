@@ -1,6 +1,6 @@
 <template>
   <section class="card">
-    <p class="lead tight">Token 用对外模型名对价；GPU / 存储 / 网络用 <span class="mono">sku_code</span> 对已发布价格。按量填 <span class="mono">unit_price</span>（例如每 GPU·秒），包月也填单价。发布后不能改价，只能追加新版本。</p>
+    <p class="lead tight">Token 用对外模型名对价；GPU / 存储 / 网络用 <span class="mono">sku_code</span> 对已发布价格。按量填 <span class="mono">unit_price</span>（例如每 GPU·秒），包月也填单价。已发布价不能改、不能删（账本要按当时单价对账）。产品不卖了请「停售」：Freeze 不再取这份价，历史版本还在，也可以重新开售。</p>
     <div v-if="error" class="alert err">{{ error }}</div>
     <div v-if="notice" class="alert ok">{{ notice }}</div>
 
@@ -86,11 +86,12 @@
             <th>币种</th>
             <th>版本</th>
             <th>状态</th>
+            <th v-if="canPublish">操作</th>
           </tr>
         </thead>
         <tbody>
           <tr v-if="filteredCurrent.length === 0">
-            <td colspan="7" class="muted">没有匹配的生效价。网关 Freeze 找不到已发布价时会拒绝请求。</td>
+            <td :colspan="canPublish ? 8 : 7" class="muted">没有匹配的生效价。网关 Freeze 找不到已发布价时会拒绝请求。</td>
           </tr>
           <tr v-for="item in filteredCurrent" :key="'cur-' + item.id">
             <td class="mono">
@@ -103,6 +104,10 @@
             <td class="muted">{{ item.currency }}</td>
             <td class="mono">v{{ item.version }}</td>
             <td><span class="badge tone-available">生效</span></td>
+            <td v-if="canPublish">
+              <button class="btn link" type="button" @click="startFrom(item)">调价</button>
+              <button class="btn link" type="button" @click="retire(item)">停售</button>
+            </td>
           </tr>
         </tbody>
       </table>
@@ -140,7 +145,7 @@
             <td class="muted">{{ item.currency }}</td>
             <td class="mono">v{{ item.version }}</td>
             <td>
-              <span class="badge" :class="item.status === 'published' ? 'tone-available' : 'off'">{{ item.status === 'published' ? '已发布' : '草稿' }}</span>
+              <span class="badge" :class="statusTone(item.status)">{{ statusLabel(item.status) }}</span>
               <div class="muted tiny" v-if="item.effective_from">{{ formatTime(item.effective_from) }} 起</div>
             </td>
             <td v-if="canPublish">
@@ -148,6 +153,10 @@
               <Can cap="price.publish">
                 <button v-if="item.status === 'draft'" class="btn link" type="button" @click="publish(item)">发布</button>
               </Can>
+              <button v-if="item.status === 'draft'" class="btn link" type="button" @click="removeDraft(item)">删除</button>
+              <button v-if="item.status === 'published'" class="btn link" type="button" @click="startFrom(item)">以此新建草稿</button>
+              <button v-if="item.status === 'retired'" class="btn link" type="button" @click="restore(item)">重新开售</button>
+              <button v-if="item.status === 'retired'" class="btn link" type="button" @click="startFrom(item)">以此新建草稿</button>
             </td>
           </tr>
         </tbody>
@@ -218,6 +227,17 @@ function formatTime(iso) {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
 }
 
+function statusLabel(status) {
+  if (status === 'published') return '已发布'
+  if (status === 'retired') return '已停售'
+  return '草稿'
+}
+
+function statusTone(status) {
+  if (status === 'published') return 'tone-available'
+  return 'off'
+}
+
 function onPickModel() {
   if (modelPick.value) modelKeyword.value = ''
 }
@@ -280,6 +300,20 @@ function startEdit(item) {
   editing.value = true
 }
 
+function startFrom(item) {
+  notice.value = '基于当前价新建草稿。发布后才会替换生效版本，历史价保留。'
+  Object.assign(form, {
+    id: null,
+    public_model: item.public_model,
+    sku_code: item.sku_code || '',
+    currency: item.currency || 'CNY',
+    input_price: formatMoney(item.input_price),
+    output_price: formatMoney(item.output_price),
+    unit_price: item.unit_price ? formatMoney(item.unit_price) : '',
+  })
+  editing.value = true
+}
+
 async function save() {
   saving.value = true
   error.value = ''
@@ -310,6 +344,44 @@ async function publish(item) {
   try {
     await api.publishPrice(item.id, { effective_from: new Date().toISOString() })
     notice.value = `${item.public_model} v${item.version} 已发布并立即生效。`
+    await load()
+  } catch (e) {
+    error.value = e.message
+  }
+}
+
+async function removeDraft(item) {
+  if (!confirm(`删除草稿「${item.public_model} v${item.version}」？已发布的价格不能删。`)) return
+  error.value = ''
+  notice.value = ''
+  try {
+    await api.deletePrice(item.id)
+    notice.value = '草稿已删除'
+    await load()
+  } catch (e) {
+    error.value = e.message
+  }
+}
+
+async function retire(item) {
+  if (!confirm(`停售「${item.public_model}」当前生效价？网关将无法 Freeze，历史版本和已发生的扣费都保留。`)) return
+  error.value = ''
+  notice.value = ''
+  try {
+    await api.retirePrice(item.id)
+    notice.value = `${item.public_model} 已停售。全部版本里可以重新开售，或再发一个新版本。`
+    await load()
+  } catch (e) {
+    error.value = e.message
+  }
+}
+
+async function restore(item) {
+  error.value = ''
+  notice.value = ''
+  try {
+    await api.restorePrice(item.id)
+    notice.value = `${item.public_model} v${item.version} 已重新开售。`
     await load()
   } catch (e) {
     error.value = e.message

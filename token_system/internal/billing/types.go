@@ -25,6 +25,7 @@ const (
 
 	PriceDraft     = "draft"
 	PricePublished = "published"
+	PriceRetired   = "retired"
 
 	AnomalyPending = "pending"
 
@@ -39,6 +40,8 @@ var (
 	ErrHoldNotFound        = errors.New("hold not found")
 	ErrNotDraft            = errors.New("only draft price plans can be edited")
 	ErrAlreadyPublished    = errors.New("published price plans are append-only")
+	ErrNotPublished        = errors.New("only published price plans can be retired")
+	ErrNotRetired          = errors.New("only retired price plans can be restored")
 	ErrInvalidAmount       = errors.New("invalid amount")
 	ErrInvalidModel        = errors.New("public_model is required")
 	ErrTestTopupDisabled   = errors.New("test topup is disabled; use recharge")

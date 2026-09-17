@@ -116,6 +116,21 @@ func (s *Service) UpdateSKU(ctx context.Context, id int64, in SKUWrite) (SKU, er
 	return s.GetSKU(ctx, id)
 }
 
+func (s *Service) DeleteSKU(ctx context.Context, id int64) error {
+	cur, err := s.Store.GetSKU(ctx, id)
+	if err != nil {
+		return err
+	}
+	bundles, mappings, instances, orders, err := s.Store.SKURefCounts(ctx, cur.ID, cur.SKUCode)
+	if err != nil {
+		return err
+	}
+	if bundles > 0 || mappings > 0 || instances > 0 || orders > 0 {
+		return fmt.Errorf("%w: 仍被套餐、绑定规则、订单或已开通实例引用，请先解绑或下架", ErrInUse)
+	}
+	return s.Store.DeleteSKU(ctx, id)
+}
+
 func parseSKUWrite(in SKUWrite) (SKU, error) {
 	code := strings.TrimSpace(in.SKUCode)
 	name := strings.TrimSpace(in.Name)

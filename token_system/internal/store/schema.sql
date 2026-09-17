@@ -236,7 +236,7 @@ CREATE TABLE IF NOT EXISTS price_plan (
   output_price DECIMAL(20,8) NOT NULL DEFAULT 0,
   unit_price DECIMAL(20,8) NULL,
   version INT NOT NULL,
-  status VARCHAR(16) NOT NULL DEFAULT 'draft',
+  status VARCHAR(16) NOT NULL DEFAULT 'draft', -- draft / published / retired
   effective_from DATETIME(3) NULL,
   created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),

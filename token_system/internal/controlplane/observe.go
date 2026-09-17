@@ -266,6 +266,10 @@ func auditMeta(c *gin.Context) (action, targetType, targetID string) {
 		return verbAction(c.Request.Method, "token"), "token", id
 	case strings.Contains(path, "/price-plans") && strings.Contains(path, "/publish"):
 		return "price.publish", "price_plan", id
+	case strings.Contains(path, "/price-plans") && strings.Contains(path, "/retire"):
+		return "price.retire", "price_plan", id
+	case strings.Contains(path, "/price-plans") && strings.Contains(path, "/restore"):
+		return "price.restore", "price_plan", id
 	case strings.Contains(path, "/price-plans"):
 		return verbAction(c.Request.Method, "price"), "price_plan", id
 	case strings.Contains(path, "/recharges") && strings.Contains(path, "/confirm"):

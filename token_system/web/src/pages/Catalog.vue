@@ -21,6 +21,9 @@
     <div v-if="error" class="alert err">{{ error }}</div>
     <div v-if="notice" class="alert ok">{{ notice }}</div>
     <div class="toolbar">
+      <Can cap="sku.write">
+        <button class="btn" type="button" @click="startCreate">新建 SKU</button>
+      </Can>
       <label class="inline-filter">
         类型
         <select v-model="typeFilter">
@@ -38,8 +41,59 @@
       <router-link class="usage-link" to="/prices">价格版本</router-link>
       <router-link class="usage-link" to="/bundles">套餐</router-link>
     </div>
+    <form v-if="editing" class="inset-form" @submit.prevent="save">
+      <div class="grid2">
+        <div>
+          <label>名称</label>
+          <input v-model="form.name" required placeholder="GPU H100 实例" />
+        </div>
+        <div>
+          <label>SKU 编码</label>
+          <input v-model="form.sku_code" required placeholder="sku-gpu-h100" autocomplete="off" />
+        </div>
+        <div>
+          <label>类型</label>
+          <select v-model="form.resource_type" @change="onTypeChange">
+            <option value="token">Token</option>
+            <option value="compute">GPU</option>
+            <option value="storage">存储</option>
+            <option value="network">网络</option>
+          </select>
+        </div>
+        <div>
+          <label>计费</label>
+          <select v-model="form.billing_mode">
+            <option value="metered">按量</option>
+            <option value="subscription">包月</option>
+          </select>
+        </div>
+        <div>
+          <label>交付</label>
+          <select v-model="form.delivery_mode">
+            <option value="entitlement">权益开通</option>
+            <option value="provisioned">开通实例</option>
+          </select>
+        </div>
+        <div>
+          <label>状态</label>
+          <select v-model="form.status">
+            <option value="on_sale">在售</option>
+            <option value="off_sale">下架</option>
+          </select>
+        </div>
+        <div style="grid-column: 1 / -1;">
+          <label>规格 JSON（可选）</label>
+          <input v-model="form.spec_text" placeholder='{"gpu_type":"H100","gpu_count":1}' autocomplete="off" />
+        </div>
+      </div>
+      <p class="muted tiny" style="margin-top:10px;">单价不在这里填。保存后到价格页用同一个 sku_code 发布版本，目录才会显示生效价。</p>
+      <div class="actions" style="margin-top:14px;">
+        <button class="btn secondary" type="button" @click="editing = false">取消</button>
+        <button class="btn" type="submit" :disabled="saving">保存</button>
+      </div>
+    </form>
     <div v-if="!filtered.length" class="empty-board" style="padding:28px 8px;">
-      <p class="lead">还没有可售 SKU。启动控制面后会预置 Token 与 GPU；也可以到价格页发布对应 sku_code。</p>
+      <p class="lead">还没有可售 SKU。用「新建 SKU」添加，或启动控制面写入预置 Token / GPU。</p>
     </div>
     <div class="sku-grid">
       <article v-for="item in filtered" :key="item.id" class="sku-card" :class="{ off: item.status !== 'on_sale' }">
@@ -79,6 +133,7 @@
             <button class="btn link" type="button" @click="toggleShelf(item)">
               {{ item.status === 'on_sale' ? '下架' : '重新上架' }}
             </button>
+            <button class="btn link" type="button" @click="remove(item)">删除</button>
           </Can>
           <Can cap="price.publish">
             <router-link class="usage-link" to="/prices">改价</router-link>
@@ -136,7 +191,22 @@ const checkoutTenant = ref('')
 const preview = ref([])
 const previewError = ref('')
 const submitting = ref(false)
+const editing = ref(false)
+const saving = ref(false)
 const canPickTenant = computed(() => hasCap('tenant.read') && session.data_scope?.type !== 'tenant')
+
+function emptyForm() {
+  return {
+    sku_code: '',
+    name: '',
+    resource_type: 'compute',
+    billing_mode: 'metered',
+    delivery_mode: 'provisioned',
+    status: 'on_sale',
+    spec_text: '',
+  }
+}
+const form = ref(emptyForm())
 
 const filtered = computed(() => {
   const q = keyword.value.trim().toLowerCase()
@@ -248,6 +318,75 @@ async function toggleShelf(item) {
       status: item.status === 'on_sale' ? 'off_sale' : 'on_sale',
     })
     notice.value = item.status === 'on_sale' ? '已下架' : '已重新上架'
+    await reload()
+  } catch (e) {
+    error.value = e.message
+  }
+}
+
+function startCreate() {
+  error.value = ''
+  notice.value = ''
+  form.value = emptyForm()
+  editing.value = true
+}
+
+function onTypeChange() {
+  if (form.value.resource_type === 'token') {
+    form.value.billing_mode = 'metered'
+    form.value.delivery_mode = 'entitlement'
+    return
+  }
+  if (form.value.resource_type === 'compute') {
+    form.value.billing_mode = 'metered'
+    form.value.delivery_mode = 'provisioned'
+    return
+  }
+  form.value.billing_mode = 'subscription'
+  form.value.delivery_mode = 'provisioned'
+}
+
+function parseSpec(text) {
+  const t = (text || '').trim()
+  if (!t) return {}
+  const obj = JSON.parse(t)
+  if (typeof obj !== 'object' || Array.isArray(obj) || obj == null) {
+    throw new Error('规格必须是 JSON 对象')
+  }
+  return obj
+}
+
+async function save() {
+  saving.value = true
+  error.value = ''
+  notice.value = ''
+  try {
+    await api.createSKU({
+      sku_code: form.value.sku_code,
+      name: form.value.name,
+      resource_type: form.value.resource_type,
+      delivery_mode: form.value.delivery_mode,
+      billing_mode: form.value.billing_mode,
+      status: form.value.status,
+      spec: parseSpec(form.value.spec_text),
+    })
+    editing.value = false
+    notice.value = '已创建 SKU。到价格页用同一个编码发布单价后，目录才会显示价格。'
+    await reload()
+  } catch (e) {
+    error.value = e.message
+  } finally {
+    saving.value = false
+  }
+}
+
+async function remove(item) {
+  if (!confirm(`删除 SKU「${item.name}」？已被套餐、订单或实例引用时无法删除。`)) return
+  error.value = ''
+  notice.value = ''
+  try {
+    await api.deleteSKU(item.id)
+    notice.value = '已删除'
     await reload()
   } catch (e) {
     error.value = e.message

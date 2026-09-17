@@ -300,6 +300,15 @@ func (h *HTTPAPI) priceItem(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, p.ToDTO())
 		return
 	}
+	if len(parts) == 1 && r.Method == http.MethodDelete {
+		if err := h.Svc.DeleteDraft(r.Context(), id); err != nil {
+			code, msg := MapRPCError(err)
+			writeErr(w, code, msg)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		return
+	}
 	if len(parts) == 2 && parts[1] == "publish" && r.Method == http.MethodPost {
 		var in struct {
 			EffectiveFrom string `json:"effective_from"`
@@ -313,6 +322,26 @@ func (h *HTTPAPI) priceItem(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		p, err := h.Svc.Publish(r.Context(), id, at)
+		if err != nil {
+			code, msg := MapRPCError(err)
+			writeErr(w, code, msg)
+			return
+		}
+		writeJSON(w, http.StatusOK, p.ToDTO())
+		return
+	}
+	if len(parts) == 2 && parts[1] == "retire" && r.Method == http.MethodPost {
+		p, err := h.Svc.Retire(r.Context(), id)
+		if err != nil {
+			code, msg := MapRPCError(err)
+			writeErr(w, code, msg)
+			return
+		}
+		writeJSON(w, http.StatusOK, p.ToDTO())
+		return
+	}
+	if len(parts) == 2 && parts[1] == "restore" && r.Method == http.MethodPost {
+		p, err := h.Svc.Restore(r.Context(), id)
 		if err != nil {
 			code, msg := MapRPCError(err)
 			writeErr(w, code, msg)

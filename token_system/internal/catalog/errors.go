@@ -15,6 +15,7 @@ var (
 	ErrNotFound         = errors.New("not found")
 	ErrInvalid          = errors.New("invalid request")
 	ErrJobStatus        = errors.New("provisioning job cannot be retried")
+	ErrInUse            = errors.New("sku is still referenced")
 )
 
 func MapError(err error) (int, string, string) {
@@ -31,6 +32,8 @@ func MapError(err error) (int, string, string) {
 		return http.StatusNotFound, "NOT_FOUND", err.Error()
 	case errors.Is(err, ErrJobStatus), errors.Is(err, ErrInvalid):
 		return http.StatusBadRequest, "INVALID_REQUEST", err.Error()
+	case errors.Is(err, ErrInUse):
+		return http.StatusConflict, "SKU_IN_USE", err.Error()
 	default:
 		msg := err.Error()
 		if strings.Contains(strings.ToLower(msg), "not found") {

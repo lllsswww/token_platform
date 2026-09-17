@@ -151,6 +151,48 @@ func (s *Server) publishPrice(c *gin.Context) {
 	c.JSON(http.StatusOK, out)
 }
 
+func (s *Server) retirePrice(c *gin.Context) {
+	s.postPriceAction(c, "retire")
+}
+
+func (s *Server) restorePrice(c *gin.Context) {
+	s.postPriceAction(c, "restore")
+}
+
+func (s *Server) postPriceAction(c *gin.Context, action string) {
+	cli := s.requireBilling(c)
+	if cli == nil {
+		return
+	}
+	id, ok := pathID(c)
+	if !ok {
+		return
+	}
+	var out billing.PricePlanDTO
+	if err := cli.Post(c.Request.Context(), "/internal/v1/price-plans/"+strconv.FormatInt(id, 10)+"/"+action, map[string]any{}, &out); err != nil {
+		failBilling(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}
+
+func (s *Server) deletePrice(c *gin.Context) {
+	cli := s.requireBilling(c)
+	if cli == nil {
+		return
+	}
+	id, ok := pathID(c)
+	if !ok {
+		return
+	}
+	var out gin.H
+	if err := cli.Delete(c.Request.Context(), "/internal/v1/price-plans/"+strconv.FormatInt(id, 10), &out); err != nil {
+		failBilling(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}
+
 func (s *Server) proxyBillingGet(c *gin.Context, path string, scoped bool) {
 	cli := s.requireBilling(c)
 	if cli == nil {
@@ -193,7 +235,7 @@ func failBilling(c *gin.Context, err error) {
 	switch {
 	case errors.Is(err, billing.ErrInsufficientBalance):
 		fail(c, http.StatusPaymentRequired, err.Error())
-	case errors.Is(err, billing.ErrInvalidAmount), errors.Is(err, billing.ErrInvalidModel), errors.Is(err, billing.ErrNotDraft), errors.Is(err, billing.ErrAlreadyPublished):
+	case errors.Is(err, billing.ErrInvalidAmount), errors.Is(err, billing.ErrInvalidModel), errors.Is(err, billing.ErrNotDraft), errors.Is(err, billing.ErrAlreadyPublished), errors.Is(err, billing.ErrNotPublished), errors.Is(err, billing.ErrNotRetired):
 		fail(c, http.StatusBadRequest, err.Error())
 	case errors.Is(err, billing.ErrTestTopupDisabled):
 		fail(c, http.StatusGone, err.Error())

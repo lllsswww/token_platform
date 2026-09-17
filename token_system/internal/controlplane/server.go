@@ -153,6 +153,9 @@ func (s *Server) Engine() *gin.Engine {
 		priv.POST("/price-plans", s.requireCap("price.publish"), s.createPrice)
 		priv.PUT("/price-plans/:id", s.requireCap("price.publish"), s.updatePrice)
 		priv.POST("/price-plans/:id/publish", s.requireCap("price.publish"), s.publishPrice)
+		priv.POST("/price-plans/:id/retire", s.requireCap("price.publish"), s.retirePrice)
+		priv.POST("/price-plans/:id/restore", s.requireCap("price.publish"), s.restorePrice)
+		priv.DELETE("/price-plans/:id", s.requireCap("price.publish"), s.deletePrice)
 
 		priv.GET("/recharges", s.requireCap("recharge.read"), s.listRecharges)
 		priv.POST("/recharges", s.requireCap("recharge.read"), s.createRecharge)
@@ -206,6 +209,7 @@ func (s *Server) Engine() *gin.Engine {
 		priv.POST("/skus", s.requireCap("sku.write"), s.createSKU)
 		priv.GET("/skus/:id", s.requireCap("sku.read"), s.getSKU)
 		priv.PUT("/skus/:id", s.requireCap("sku.write"), s.updateSKU)
+		priv.DELETE("/skus/:id", s.requireCap("sku.write"), s.deleteSKU)
 		priv.GET("/catalog/preview", s.requireCap("sku.read"), s.previewPlan)
 
 		priv.GET("/bundles", s.requireCap("sku.read"), s.listBundles)

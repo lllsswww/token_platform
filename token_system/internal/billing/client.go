@@ -68,6 +68,10 @@ func (c *Client) Put(ctx context.Context, path string, body any, dest any) error
 	return c.do(ctx, http.MethodPut, path, body, dest)
 }
 
+func (c *Client) Delete(ctx context.Context, path string, dest any) error {
+	return c.do(ctx, http.MethodDelete, path, nil, dest)
+}
+
 func (c *Client) do(ctx context.Context, method, path string, body, dest any) error {
 	if c == nil || c.Base == "" {
 		return fmt.Errorf("billing client not configured")

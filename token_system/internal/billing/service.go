@@ -90,6 +90,9 @@ func (s *Service) Freeze(ctx context.Context, in FreezeReq) (FreezeReply, error)
 		}
 		return FreezeReply{}, err
 	}
+	if price.Status != PricePublished {
+		return FreezeReply{}, ErrPriceUnavailable
+	}
 	if in.PromptTokens < 0 {
 		in.PromptTokens = 0
 	}
@@ -693,6 +696,45 @@ func (s *Service) Publish(ctx context.Context, id int64, effectiveFrom time.Time
 	return s.Store.GetPrice(ctx, id)
 }
 
+func (s *Service) DeleteDraft(ctx context.Context, id int64) error {
+	cur, err := s.Store.GetPrice(ctx, id)
+	if err != nil {
+		return err
+	}
+	if cur.Status != PriceDraft {
+		return ErrAlreadyPublished
+	}
+	return s.Store.DeleteDraft(ctx, id)
+}
+
+func (s *Service) Retire(ctx context.Context, id int64) (PricePlan, error) {
+	cur, err := s.Store.GetPrice(ctx, id)
+	if err != nil {
+		return PricePlan{}, err
+	}
+	if cur.Status != PricePublished {
+		return PricePlan{}, ErrNotPublished
+	}
+	if err := s.Store.SetPriceStatus(ctx, id, PricePublished, PriceRetired); err != nil {
+		return PricePlan{}, err
+	}
+	return s.Store.GetPrice(ctx, id)
+}
+
+func (s *Service) Restore(ctx context.Context, id int64) (PricePlan, error) {
+	cur, err := s.Store.GetPrice(ctx, id)
+	if err != nil {
+		return PricePlan{}, err
+	}
+	if cur.Status != PriceRetired {
+		return PricePlan{}, ErrNotRetired
+	}
+	if err := s.Store.SetPriceStatus(ctx, id, PriceRetired, PricePublished); err != nil {
+		return PricePlan{}, err
+	}
+	return s.Store.GetPrice(ctx, id)
+}
+
 func parsePriceWrite(in PriceWrite) (PricePlan, error) {
 	model := strings.TrimSpace(in.PublicModel)
 	sku := strings.TrimSpace(in.SKUCode)
@@ -733,13 +775,16 @@ func parsePriceWrite(in PriceWrite) (PricePlan, error) {
 }
 
 func (s *Service) CurrentEffective(ctx context.Context) ([]PricePlan, error) {
-	all, err := s.Store.ListPrices(ctx, "", PricePublished)
+	all, err := s.Store.ListPrices(ctx, "", "")
 	if err != nil {
 		return nil, err
 	}
 	now := s.now()
 	best := map[string]PricePlan{}
 	for _, p := range all {
+		if p.Status != PricePublished && p.Status != PriceRetired {
+			continue
+		}
 		if !p.HasEffective || p.EffectiveFrom.After(now) {
 			continue
 		}
@@ -752,13 +797,16 @@ func (s *Service) CurrentEffective(ctx context.Context) ([]PricePlan, error) {
 			best[key] = p
 		}
 		if p.PublicModel != key {
-			if prevM, ok := best[p.PublicModel]; !ok || p.EffectiveFrom.After(prevM.EffectiveFrom) {
+			if prevM, ok := best[p.PublicModel]; !ok || p.EffectiveFrom.After(prevM.EffectiveFrom) || (p.EffectiveFrom.Equal(prevM.EffectiveFrom) && p.Version > prevM.Version) {
 				best[p.PublicModel] = p
 			}
 		}
 	}
 	out := make([]PricePlan, 0, len(best))
 	for _, p := range best {
+		if p.Status != PricePublished {
+			continue
+		}
 		out = append(out, p)
 	}
 	return out, nil
@@ -774,7 +822,7 @@ func MapRPCError(err error) (int, string) {
 		return 503, err.Error()
 	case errors.Is(err, ErrAccountSuspended):
 		return 403, err.Error()
-	case errors.Is(err, ErrNotDraft), errors.Is(err, ErrAlreadyPublished), errors.Is(err, ErrInvalidAmount), errors.Is(err, ErrInvalidModel):
+	case errors.Is(err, ErrNotDraft), errors.Is(err, ErrAlreadyPublished), errors.Is(err, ErrNotPublished), errors.Is(err, ErrNotRetired), errors.Is(err, ErrInvalidAmount), errors.Is(err, ErrInvalidModel):
 		return 400, err.Error()
 	case errors.Is(err, ErrTestTopupDisabled):
 		return 410, err.Error()

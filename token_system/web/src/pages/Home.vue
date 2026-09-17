@@ -1,13 +1,14 @@
 <template>
-  <section class="card empty-board" style="text-align:left; padding: 28px 28px 20px;">
+  <section class="card home-hero">
+    <p class="eyebrow">控制面</p>
     <h1>总览</h1>
-    <p v-if="menuCount" class="lead">你好，{{ session.user?.name }}。当前范围：{{ scope }}。点下面的模块进入；之后可点左上角或导航里的「总览」随时回来。</p>
+    <p v-if="menuCount" class="lead">你好，{{ session.user?.name }}。当前范围：{{ scope }}。点下面的模块进入；之后可点侧栏「总览」随时回来。</p>
     <p v-else class="lead">当前账号没有可显示的菜单。请联系管理员勾选能力码后重新登录。</p>
   </section>
 
   <section v-for="g in groups" :key="g.name">
     <h2 class="section-label">{{ g.name }}</h2>
-    <div class="home-grid">
+    <div class="home-grid" :data-cols="colCount(g.items.length)">
       <router-link v-for="item in g.items" :key="item.path" class="home-tile" :to="item.path">
         <strong>{{ item.name }}</strong>
         <span>{{ item.blurb }}</span>
@@ -37,4 +38,11 @@ const groups = computed(() => {
   }
   return out
 })
+
+function colCount(n) {
+  if (n <= 1) return 1
+  if (n === 2) return 2
+  if (n === 4) return 4
+  return 3
+}
 </script>

@@ -471,13 +471,7 @@ func (s *Store) ListTopups(ctx context.Context, tenantID int64, limit int) ([]Te
 }
 
 func (s *Store) EffectivePrice(ctx context.Context, model string, at time.Time) (PricePlan, error) {
-	return scanPrice(s.DB.QueryRowContext(ctx, `
-		SELECT id, public_model, IFNULL(sku_code, ''), currency, input_price, output_price, unit_price,
-		       version, status, effective_from, created_at, updated_at
-		FROM price_plan
-		WHERE public_model = ? AND status = ? AND effective_from IS NOT NULL AND effective_from <= ?
-		ORDER BY effective_from DESC, version DESC
-		LIMIT 1`, model, PricePublished, at))
+	return s.latestPrice(ctx, "public_model", model, at)
 }
 
 func (s *Store) EffectivePriceBySKU(ctx context.Context, skuCode string, at time.Time) (PricePlan, error) {
@@ -485,13 +479,21 @@ func (s *Store) EffectivePriceBySKU(ctx context.Context, skuCode string, at time
 	if skuCode == "" {
 		return PricePlan{}, sql.ErrNoRows
 	}
-	return scanPrice(s.DB.QueryRowContext(ctx, `
+	return s.latestPrice(ctx, "sku_code", skuCode, at)
+}
+
+func (s *Store) latestPrice(ctx context.Context, col, value string, at time.Time) (PricePlan, error) {
+	if col != "public_model" && col != "sku_code" {
+		return PricePlan{}, fmt.Errorf("invalid price lookup column")
+	}
+	q := `
 		SELECT id, public_model, IFNULL(sku_code, ''), currency, input_price, output_price, unit_price,
 		       version, status, effective_from, created_at, updated_at
 		FROM price_plan
-		WHERE sku_code = ? AND status = ? AND effective_from IS NOT NULL AND effective_from <= ?
+		WHERE ` + col + ` = ? AND status IN (?, ?) AND effective_from IS NOT NULL AND effective_from <= ?
 		ORDER BY effective_from DESC, version DESC
-		LIMIT 1`, skuCode, PricePublished, at))
+		LIMIT 1`
+	return scanPrice(s.DB.QueryRowContext(ctx, q, value, PricePublished, PriceRetired, at))
 }
 
 func (s *Store) ListPrices(ctx context.Context, model, status string) ([]PricePlan, error) {
@@ -577,6 +579,33 @@ func (s *Store) PublishPrice(ctx context.Context, id int64, at time.Time) error 
 	n, _ := res.RowsAffected()
 	if n == 0 {
 		return ErrAlreadyPublished
+	}
+	return nil
+}
+
+func (s *Store) DeleteDraft(ctx context.Context, id int64) error {
+	res, err := s.DB.ExecContext(ctx, `DELETE FROM price_plan WHERE id = ? AND status = ?`, id, PriceDraft)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return ErrNotDraft
+	}
+	return nil
+}
+
+func (s *Store) SetPriceStatus(ctx context.Context, id int64, from, to string) error {
+	res, err := s.DB.ExecContext(ctx, `UPDATE price_plan SET status = ? WHERE id = ? AND status = ?`, to, id, from)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		if to == PriceRetired {
+			return ErrNotPublished
+		}
+		return ErrNotRetired
 	}
 	return nil
 }

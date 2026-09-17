@@ -1,26 +1,32 @@
 <template>
   <section class="auth-card">
     <div class="brand-block auth-brand">
-      <div class="brand-mark">T</div>
+      <div class="brand-mark" aria-hidden="true">T</div>
       <div>
         <div class="brand">Token 运营平台</div>
         <div class="brand-sub">管理端登录 · 与网关 sk- Key 分开</div>
       </div>
     </div>
+    <p class="eyebrow">控制面</p>
     <p class="lead">用账号密码进入控制面。试调用仍需单独填写签发的 Key。</p>
     <div v-if="error" class="alert err">{{ error }}</div>
-    <form @submit.prevent="submit">
+    <form class="field-stack" @submit.prevent="submit">
       <div>
         <label>账号</label>
         <input v-model="name" required autocomplete="username" placeholder="请输入账号" />
       </div>
-      <div style="margin-top: 12px;">
+      <div>
         <label>密码</label>
         <input v-model="password" type="password" required autocomplete="current-password" placeholder="至少 6 位" />
       </div>
-      <div class="actions" style="margin-top: 18px;">
-        <button class="btn" type="submit" :disabled="saving" style="width:100%;">{{ saving ? '登录中…' : '登录' }}</button>
-      </div>
+      <button class="btn btn-cta" type="submit" :disabled="saving">
+        <span>{{ saving ? '登录中…' : '登录' }}</span>
+        <span class="btn-ico" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+            <path d="M3 8h10M9 4l4 4-4 4" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </span>
+      </button>
     </form>
   </section>
 </template>
