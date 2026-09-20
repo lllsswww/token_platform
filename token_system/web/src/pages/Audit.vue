@@ -85,6 +85,7 @@ const actions = [
   'iam.capability.map', 'iam.update', 'iam.create',
   'ratelimit.create', 'ratelimit.update', 'quota.create', 'quota.update',
   'validate.create', 'validate.update', 'validate.delete',
+  'safety.create', 'safety.update', 'safety.delete',
   'tenant.create', 'tenant.update',
 ]
 

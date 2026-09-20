@@ -153,6 +153,42 @@ CREATE TABLE IF NOT EXISTS request_validate_policy (
   UNIQUE KEY uk_validate_policy_scope (scope, scope_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
+-- Phase 15: content safety. Gateway reads rules/words from the snapshot, not this table on the hot path.
+CREATE TABLE IF NOT EXISTS safety_wordlist (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  name VARCHAR(128) NOT NULL,
+  status VARCHAR(16) NOT NULL DEFAULT 'enabled',
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS safety_word (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  list_id BIGINT NOT NULL,
+  word VARCHAR(128) NOT NULL,
+  status VARCHAR(16) NOT NULL DEFAULT 'enabled',
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  UNIQUE KEY uk_safety_word (list_id, word),
+  INDEX idx_safety_word_list (list_id, status),
+  CONSTRAINT fk_safety_word_list FOREIGN KEY (list_id) REFERENCES safety_wordlist (id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS safety_rule (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  scope VARCHAR(16) NOT NULL,
+  scope_id BIGINT NOT NULL DEFAULT 0,
+  public_model VARCHAR(128) NULL,
+  kind VARCHAR(16) NOT NULL,
+  action VARCHAR(16) NOT NULL,
+  check_output TINYINT(1) NOT NULL DEFAULT 0,
+  extra JSON NULL,
+  status VARCHAR(16) NOT NULL DEFAULT 'enabled',
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  INDEX idx_safety_rule_scope (scope, scope_id, status)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
 -- Phase 06/07: request-level usage facts. No cost_amount. Extra metrics go in extra_usage JSON.
 -- status is filled by the metering consumer (collected). Unique key stays on request_id.
 CREATE TABLE IF NOT EXISTS usage_event (

@@ -139,6 +139,20 @@ func (s *Server) Engine() *gin.Engine {
 		priv.PUT("/validate-policies/:id", s.requireCap("validate.write"), s.updateValidatePolicy)
 		priv.DELETE("/validate-policies/:id", s.requireCap("validate.write"), s.deleteValidatePolicy)
 
+		priv.GET("/safety/wordlists", s.requireCap("safety.read"), s.listSafetyWordlists)
+		priv.POST("/safety/wordlists", s.requireCap("safety.write"), s.createSafetyWordlist)
+		priv.PUT("/safety/wordlists/:id", s.requireCap("safety.write"), s.updateSafetyWordlist)
+		priv.DELETE("/safety/wordlists/:id", s.requireCap("safety.write"), s.deleteSafetyWordlist)
+		priv.GET("/safety/wordlists/:id/words", s.requireCap("safety.read"), s.listSafetyWords)
+		priv.POST("/safety/wordlists/:id/words", s.requireCap("safety.write"), s.addSafetyWords)
+		priv.PUT("/safety/words/:id", s.requireCap("safety.write"), s.updateSafetyWord)
+		priv.DELETE("/safety/words/:id", s.requireCap("safety.write"), s.deleteSafetyWord)
+		priv.GET("/safety/rules", s.requireCap("safety.read"), s.listSafetyRules)
+		priv.POST("/safety/rules", s.requireCap("safety.write"), s.createSafetyRule)
+		priv.PUT("/safety/rules/:id", s.requireCap("safety.write"), s.updateSafetyRule)
+		priv.DELETE("/safety/rules/:id", s.requireCap("safety.write"), s.deleteSafetyRule)
+		priv.GET("/safety/hits", s.requireCap("safety.read"), s.listSafetyHits)
+
 		priv.GET("/usage", s.requireCap("usage.read"), s.listUsage)
 		priv.GET("/usage/:request_id", s.requireCap("usage.read"), s.getUsage)
 
@@ -692,6 +706,31 @@ func (s *Server) getSnapshot(c *gin.Context) {
 			AllowTools:      p.AllowTools,
 			AllowMultimodal: p.AllowMultimodal,
 		})
+	}
+	srules, err := s.Store.ListEnabledSafetyRules()
+	if err != nil {
+		fail(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	for _, r := range srules {
+		snap.SafetyRules = append(snap.SafetyRules, snapshot.SafetyRule{
+			ID:          r.ID,
+			Scope:       r.Scope,
+			ScopeID:     r.ScopeID,
+			PublicModel: r.PublicModel,
+			Kind:        r.Kind,
+			Action:      r.Action,
+			CheckOutput: r.CheckOutput,
+			Extra:       r.Extra,
+		})
+	}
+	swords, err := s.Store.ListEnabledSafetyWords()
+	if err != nil {
+		fail(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	for _, w := range swords {
+		snap.SafetyWords = append(snap.SafetyWords, snapshot.SafetyWord{ListID: w.ListID, Word: w.Word})
 	}
 	s.Observe.Publish(c.Request.Context(), snap.Version)
 	c.JSON(http.StatusOK, snap)

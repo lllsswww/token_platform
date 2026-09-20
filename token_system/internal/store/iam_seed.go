@@ -27,6 +27,8 @@ var capabilityCatalog = []capSeed{
 	{"quota.write", "编辑配额", "quota"},
 	{"validate.read", "查看请求校验规则", "validate"},
 	{"validate.write", "编辑请求校验规则", "validate"},
+	{"safety.read", "查看内容安全", "safety"},
+	{"safety.write", "编辑内容安全", "safety"},
 	{"channel.health.read", "查看渠道探活", "channel"},
 	{"route.weight.write", "调整映射权重", "route"},
 	{"usage.read", "查看用量", "usage"},
@@ -84,7 +86,7 @@ func readAndPlaygroundCodes() []string {
 
 func tenantUserCodes() []string {
 	return []string{
-		"token.read", "playground.execute", "ratelimit.read", "quota.read", "validate.read", "usage.read",
+		"token.read", "playground.execute", "ratelimit.read", "quota.read", "validate.read", "safety.read", "usage.read",
 		"account.read", "ledger.read",
 		"recharge.read", "order.read", "order.write", "bill.read",
 		"kb.read", "kb.write", "tool.read", "agent.read", "agent.write",
@@ -100,6 +102,7 @@ func tenantAdminCodes() []string {
 		"ratelimit.read", "ratelimit.write",
 		"quota.read", "quota.write",
 		"validate.read", "validate.write",
+		"safety.read", "safety.write",
 		"usage.read",
 		"account.read", "ledger.read", "hold.read", "price.read",
 		"recharge.read", "order.read", "order.write", "bill.read",

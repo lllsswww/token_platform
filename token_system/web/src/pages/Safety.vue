@@ -1,0 +1,554 @@
+<template>
+  <section class="card">
+    <p class="lead tight">
+      输入审核在校验通过之后、选路之前；输出审核只包装响应流。改词库后新请求按新规则生效。
+    </p>
+    <div v-if="error" class="alert err">{{ error }}</div>
+    <div v-if="notice" class="alert ok">{{ notice }}</div>
+
+    <div class="toolbar">
+      <button class="btn" :class="tab === 'words' ? '' : 'secondary'" type="button" @click="tab = 'words'">词库</button>
+      <button class="btn" :class="tab === 'rules' ? '' : 'secondary'" type="button" @click="tab = 'rules'">规则</button>
+      <button class="btn" :class="tab === 'hits' ? '' : 'secondary'" type="button" @click="tab = 'hits'">命中</button>
+    </div>
+
+    <div v-show="tab === 'words'">
+      <div class="toolbar">
+        <Can cap="safety.write">
+          <button v-if="canGlobal" class="btn" type="button" @click="startList">新建词库</button>
+        </Can>
+      </div>
+      <form v-if="editingList" class="inset-form" @submit.prevent="saveList">
+        <div class="grid2">
+          <div>
+            <label>名称</label>
+            <input v-model="listForm.name" required maxlength="128" />
+          </div>
+          <div>
+            <label>状态</label>
+            <select v-model="listForm.status">
+              <option value="enabled">启用</option>
+              <option value="disabled">停用</option>
+            </select>
+          </div>
+        </div>
+        <div class="actions" style="margin-top: 14px;">
+          <button class="btn secondary" type="button" @click="editingList = false">取消</button>
+          <button class="btn" type="submit" :disabled="saving">保存</button>
+        </div>
+      </form>
+      <table>
+        <thead>
+          <tr>
+            <th>名称</th>
+            <th>词条数</th>
+            <th>状态</th>
+            <th>操作</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-if="lists.length === 0">
+            <td colspan="4" class="muted">还没有词库。不要把敏感词写进代码仓库。</td>
+          </tr>
+          <tr v-for="item in lists" :key="item.id">
+            <td>{{ item.name }}</td>
+            <td class="mono">{{ item.word_count }}</td>
+            <td><span class="badge" :class="item.status === 'enabled' ? 'on' : 'off'">{{ item.status === 'enabled' ? '启用' : '停用' }}</span></td>
+            <td>
+              <button class="btn link" type="button" @click="openWords(item)">词条</button>
+              <Can cap="safety.write">
+                <template v-if="canGlobal">
+                  <button class="btn link" type="button" @click="startEditList(item)">编辑</button>
+                  <button class="btn link" type="button" @click="removeList(item)">删除</button>
+                </template>
+              </Can>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+
+      <div v-if="activeList" class="cap-group" style="margin-top: 18px;">
+        <h2>{{ activeList.name }} 的词条</h2>
+        <p class="muted" style="margin: 0 0 10px; font-size: 13px;">
+          填<b>会原样出现在用户/系统文本里的词</b>，一行一个，最长 128 字。审核按子串命中，不是正则。
+          手机号、身份证请到「规则」里建正则，不要把表达式写进词库。
+          {{ wordsMasked ? '无写权限只显示脱敏词条。' : '重复词会重新启用。' }}
+        </p>
+        <form v-if="canWrite && canGlobal" class="inset-form" @submit.prevent="addWords">
+          <label>增量词条（一行一个）</label>
+          <textarea v-model="wordText" rows="5" placeholder="违禁词A&#10;内部代号B&#10;# 以 # 开头的行会忽略"></textarea>
+          <div class="actions" style="margin-top: 10px;">
+            <button class="btn" type="submit" :disabled="saving">追加</button>
+            <label class="btn secondary" style="cursor:pointer;">
+              导入 txt / csv
+              <input type="file" hidden accept=".txt,.csv,text/plain,text/csv" @change="onImportFile" />
+            </label>
+          </div>
+        </form>
+        <table>
+          <thead>
+            <tr>
+              <th>词</th>
+              <th>状态</th>
+              <th v-if="canWrite && canGlobal">操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-if="words.length === 0">
+              <td :colspan="canWrite && canGlobal ? 3 : 2" class="muted">这个词库还是空的</td>
+            </tr>
+            <tr v-for="w in words" :key="w.id">
+              <td class="mono">{{ w.word }}</td>
+              <td><span class="badge" :class="w.status === 'enabled' ? 'on' : 'off'">{{ w.status === 'enabled' ? '启用' : '停用' }}</span></td>
+              <td v-if="canWrite && canGlobal">
+                <button class="btn link" type="button" @click="toggleWord(w)">{{ w.status === 'enabled' ? '停用' : '启用' }}</button>
+                <button class="btn link" type="button" @click="removeWord(w)">删除</button>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div v-show="tab === 'rules'">
+      <div class="toolbar">
+        <Can cap="safety.write">
+          <button class="btn" type="button" @click="startRule">新建规则</button>
+        </Can>
+      </div>
+      <form v-if="editingRule" class="inset-form" @submit.prevent="saveRule">
+        <div class="hint-row">范围用配置，不要按租户 id 写死。输出审核勾选后只检 completion。</div>
+        <div class="grid2">
+          <div>
+            <label>范围</label>
+            <select v-model="ruleForm.scope" :disabled="!!ruleForm.id" @change="onRuleScope">
+              <option v-if="canGlobal" value="global">全平台</option>
+              <option value="tenant">租户</option>
+              <option v-if="canGlobal" value="model">模型</option>
+            </select>
+          </div>
+          <div v-if="ruleForm.scope === 'tenant'">
+            <label>租户</label>
+            <select v-model.number="ruleForm.scope_id" required>
+              <option disabled value="0">请选择租户</option>
+              <option v-for="t in tenants" :key="t.id" :value="t.id">{{ t.name }}</option>
+            </select>
+          </div>
+          <div v-if="ruleForm.scope === 'model' || ruleForm.scope === 'global' || ruleForm.scope === 'tenant'">
+            <label>public_model（空=全部）</label>
+            <input v-model="ruleForm.public_model" placeholder="可空" />
+          </div>
+          <div>
+            <label>类型</label>
+            <select v-model="ruleForm.kind">
+              <option value="keyword">敏感词</option>
+              <option value="regex">正则</option>
+              <option value="model_review">审核模型</option>
+            </select>
+          </div>
+          <div>
+            <label>动作</label>
+            <select v-model="ruleForm.action">
+              <option value="block">拦截</option>
+              <option value="replace">替换</option>
+              <option value="alert">告警放行</option>
+            </select>
+          </div>
+          <div v-if="ruleForm.kind === 'keyword'">
+            <label>词库</label>
+            <select v-model.number="ruleForm.wordlist_id" required>
+              <option disabled value="0">请选择词库</option>
+              <option v-for="l in lists" :key="l.id" :value="l.id">{{ l.name }}</option>
+            </select>
+          </div>
+          <div v-if="ruleForm.kind === 'regex'">
+            <label>正则</label>
+            <input v-model="ruleForm.pattern" required placeholder="例如 1\\d{10}" />
+          </div>
+          <div v-if="ruleForm.action === 'replace'">
+            <label>替换为</label>
+            <input v-model="ruleForm.replace" placeholder="***" />
+          </div>
+          <div v-if="ruleForm.kind === 'model_review'">
+            <label>审核渠道 ID</label>
+            <input v-model.number="ruleForm.review_channel_id" type="number" min="1" required />
+          </div>
+          <div v-if="ruleForm.kind === 'model_review'">
+            <label>超时（毫秒）</label>
+            <input v-model.number="ruleForm.timeout_ms" type="number" min="50" placeholder="800" />
+          </div>
+          <div v-if="ruleForm.kind === 'model_review'">
+            <label>超时策略</label>
+            <select v-model="ruleForm.timeout_policy">
+              <option value="fail_open">失败放行</option>
+              <option value="fail_closed">失败拒绝</option>
+            </select>
+          </div>
+          <div v-if="ruleForm.kind === 'model_review'">
+            <label>风险处理</label>
+            <select v-model="ruleForm.on_risk">
+              <option value="reject">风险即拒（CONTENT_RISKY）</option>
+              <option value="alert">告警放行</option>
+            </select>
+          </div>
+          <div>
+            <label>状态</label>
+            <select v-model="ruleForm.status">
+              <option value="enabled">启用</option>
+              <option value="disabled">停用</option>
+            </select>
+          </div>
+          <div class="check-col">
+            <label class="check"><input v-model="ruleForm.check_output" type="checkbox" /> 同时检输出</label>
+            <label v-if="ruleForm.scope === 'tenant'" class="check">
+              <input v-model="ruleForm.input_enabled" type="checkbox" /> 启用该租户输入审核
+            </label>
+          </div>
+        </div>
+        <div class="actions" style="margin-top: 14px;">
+          <button class="btn secondary" type="button" @click="editingRule = false">取消</button>
+          <button class="btn" type="submit" :disabled="saving">保存</button>
+        </div>
+      </form>
+      <table>
+        <thead>
+          <tr>
+            <th>范围</th>
+            <th>类型 / 动作</th>
+            <th>输出</th>
+            <th>状态</th>
+            <th v-if="canWrite">操作</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-if="rules.length === 0">
+            <td :colspan="canWrite ? 5 : 4" class="muted">还没有规则。没有规则时请求照常转发。</td>
+          </tr>
+          <tr v-for="item in rules" :key="item.id">
+            <td>{{ item.scope_name || item.scope }} <span v-if="item.public_model" class="muted">· {{ item.public_model }}</span></td>
+            <td class="muted">{{ kindLabel(item.kind) }} / {{ actionLabel(item.action) }}</td>
+            <td>{{ item.check_output ? '是' : '否' }}</td>
+            <td><span class="badge" :class="item.status === 'enabled' ? 'on' : 'off'">{{ item.status === 'enabled' ? '启用' : '停用' }}</span></td>
+            <td v-if="canWrite">
+              <template v-if="canEditRule(item)">
+                <button class="btn link" type="button" @click="startEditRule(item)">编辑</button>
+                <button class="btn link" type="button" @click="removeRule(item)">删除</button>
+              </template>
+              <span v-else class="muted">平台规则</span>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div v-show="tab === 'hits'">
+      <p class="muted" style="margin: 0 0 10px; font-size: 13px;">只读最近命中。日志不含原文命中片段。网关没有 Redis 时这里为空。</p>
+      <table>
+        <thead>
+          <tr>
+            <th>时间</th>
+            <th>request_id</th>
+            <th>规则</th>
+            <th>动作</th>
+            <th>累计</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-if="hits.length === 0">
+            <td colspan="5" class="muted">{{ hitsHint }}</td>
+          </tr>
+          <tr v-for="(h, i) in hits" :key="h.request_id + i">
+            <td>{{ h.at }}</td>
+            <td class="mono">{{ h.request_id }}</td>
+            <td class="mono">#{{ h.rule_id }} {{ h.kind }}{{ h.output ? ' · 输出' : '' }}</td>
+            <td>{{ actionLabel(h.action) }}</td>
+            <td class="mono">{{ h.count || 1 }}</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+</template>
+
+<script setup>
+import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { api } from '../api'
+import { hasCap, session } from '../auth'
+import Can from '../components/Can.vue'
+
+const tab = ref('words')
+const lists = ref([])
+const words = ref([])
+const wordsMasked = ref(true)
+const rules = ref([])
+const hits = ref([])
+const hitsHint = ref('暂无命中')
+const tenants = ref([])
+const activeList = ref(null)
+const error = ref('')
+const notice = ref('')
+const editingList = ref(false)
+const editingRule = ref(false)
+const saving = ref(false)
+const wordText = ref('')
+const canWrite = computed(() => hasCap('safety.write'))
+const canGlobal = computed(() => session.data_scope?.type !== 'tenant')
+const listForm = reactive({ id: null, name: '', status: 'enabled' })
+const ruleForm = reactive(emptyRule())
+
+function emptyRule() {
+  return {
+    id: null,
+    scope: canGlobal.value ? 'global' : 'tenant',
+    scope_id: 0,
+    public_model: '',
+    kind: 'keyword',
+    action: 'block',
+    check_output: false,
+    input_enabled: true,
+    wordlist_id: 0,
+    pattern: '',
+    replace: '***',
+    review_channel_id: 0,
+    timeout_ms: 800,
+    timeout_policy: 'fail_open',
+    on_risk: 'reject',
+    status: 'enabled',
+  }
+}
+
+function kindLabel(k) {
+  return { keyword: '敏感词', regex: '正则', model_review: '审核模型' }[k] || k
+}
+function actionLabel(a) {
+  return { block: '拦截', replace: '替换', alert: '告警放行' }[a] || a
+}
+function canEditRule(item) {
+  if (!canWrite.value) return false
+  if (item.scope !== 'tenant' && !canGlobal.value) return false
+  return true
+}
+
+async function load() {
+  lists.value = (await api.listSafetyWordlists()).items || []
+  rules.value = (await api.listSafetyRules()).items || []
+  if (hasCap('tenant.read')) {
+    try { tenants.value = (await api.listTenants()).items || [] } catch { tenants.value = [] }
+  }
+  if (activeList.value) {
+    const found = lists.value.find((l) => l.id === activeList.value.id)
+    if (found) activeList.value = found
+    await openWords(activeList.value)
+  }
+}
+
+async function loadHits() {
+  const data = await api.listSafetyHits()
+  hits.value = data.items || []
+  hitsHint.value = data.redis ? '暂无命中' : '网关未接 Redis，命中只打结构化日志'
+}
+
+function startList() {
+  Object.assign(listForm, { id: null, name: '', status: 'enabled' })
+  editingList.value = true
+}
+function startEditList(item) {
+  Object.assign(listForm, { id: item.id, name: item.name, status: item.status })
+  editingList.value = true
+}
+async function saveList() {
+  saving.value = true
+  error.value = ''
+  try {
+    const body = { name: listForm.name, status: listForm.status }
+    if (listForm.id) await api.updateSafetyWordlist(listForm.id, body)
+    else await api.createSafetyWordlist(body)
+    editingList.value = false
+    notice.value = '已保存，约 2 秒内对新请求生效'
+    await load()
+  } catch (e) { error.value = e.message }
+  finally { saving.value = false }
+}
+async function removeList(item) {
+  if (!confirm(`删除词库「${item.name}」及其词条？`)) return
+  try {
+    await api.deleteSafetyWordlist(item.id)
+    if (activeList.value?.id === item.id) {
+      activeList.value = null
+      words.value = []
+    }
+    notice.value = '已删除'
+    await load()
+  } catch (e) { error.value = e.message }
+}
+
+async function openWords(item) {
+  activeList.value = item
+  const data = await api.listSafetyWords(item.id)
+  words.value = data.items || []
+  wordsMasked.value = !!data.masked
+}
+
+function parseWordText(raw) {
+  return String(raw || '')
+    .split(/\r?\n/)
+    .map((line) => {
+      const trimmed = line.trim()
+      if (!trimmed || trimmed.startsWith('#')) return ''
+      const first = trimmed.includes(',') ? trimmed.split(',')[0].trim() : trimmed
+      if (/^(word|词条|敏感词)$/i.test(first)) return ''
+      return first
+    })
+    .filter(Boolean)
+}
+
+async function submitWords(raw, source) {
+  const items = parseWordText(raw)
+  if (!items.length) {
+    error.value = '没有可导入的词条。请一行一个词，空行和 # 注释会跳过。'
+    return
+  }
+  saving.value = true
+  error.value = ''
+  try {
+    const data = await api.addSafetyWords(activeList.value.id, { words: items })
+    wordText.value = ''
+    notice.value = `已从${source}追加 ${data.added ?? items.length} 条，约 2 秒内对新请求生效`
+    await load()
+  } catch (e) { error.value = e.message }
+  finally { saving.value = false }
+}
+
+async function addWords() {
+  await submitWords(wordText.value, '粘贴')
+}
+
+async function onImportFile(ev) {
+  const file = ev.target.files?.[0]
+  ev.target.value = ''
+  if (!file) return
+  if (file.size > 2 * 1024 * 1024) {
+    error.value = '词库文件请小于 2MB'
+    return
+  }
+  try {
+    await submitWords(await file.text(), file.name)
+  } catch (e) { error.value = e.message }
+}
+async function toggleWord(w) {
+  try {
+    await api.updateSafetyWord(w.id, { status: w.status === 'enabled' ? 'disabled' : 'enabled' })
+    notice.value = '已更新'
+    await openWords(activeList.value)
+    await load()
+  } catch (e) { error.value = e.message }
+}
+async function removeWord(w) {
+  try {
+    await api.deleteSafetyWord(w.id)
+    await openWords(activeList.value)
+    await load()
+  } catch (e) { error.value = e.message }
+}
+
+function onRuleScope() {
+  ruleForm.scope_id = 0
+  if (ruleForm.scope === 'tenant' && tenants.value[0]) ruleForm.scope_id = tenants.value[0].id
+}
+function startRule() {
+  Object.assign(ruleForm, emptyRule())
+  onRuleScope()
+  if (lists.value[0]) ruleForm.wordlist_id = lists.value[0].id
+  editingRule.value = true
+}
+function extraOf(item) {
+  const e = item.extra || {}
+  return typeof e === 'string' ? JSON.parse(e || '{}') : e
+}
+function startEditRule(item) {
+  const extra = extraOf(item)
+  Object.assign(ruleForm, {
+    id: item.id,
+    scope: item.scope,
+    scope_id: item.scope_id,
+    public_model: item.public_model || '',
+    kind: item.kind,
+    action: item.action,
+    check_output: !!item.check_output,
+    input_enabled: extra.input_enabled !== false,
+    wordlist_id: extra.wordlist_id || 0,
+    pattern: extra.pattern || '',
+    replace: extra.replace || '***',
+    review_channel_id: extra.review_channel_id || 0,
+    timeout_ms: extra.timeout_ms || 800,
+    timeout_policy: extra.timeout_policy || 'fail_open',
+    on_risk: extra.on_risk || 'reject',
+    status: item.status,
+  })
+  editingRule.value = true
+}
+async function saveRule() {
+  saving.value = true
+  error.value = ''
+  try {
+    const extra = {}
+    if (ruleForm.kind === 'keyword') extra.wordlist_id = Number(ruleForm.wordlist_id)
+    if (ruleForm.kind === 'regex') extra.pattern = ruleForm.pattern
+    if (ruleForm.action === 'replace') extra.replace = ruleForm.replace || '***'
+    if (ruleForm.kind === 'model_review') {
+      extra.review_channel_id = Number(ruleForm.review_channel_id)
+      extra.timeout_ms = Number(ruleForm.timeout_ms) || 800
+      extra.timeout_policy = ruleForm.timeout_policy
+      extra.on_risk = ruleForm.on_risk
+    }
+    if (ruleForm.scope === 'tenant') extra.input_enabled = !!ruleForm.input_enabled
+    const body = {
+      scope: ruleForm.scope,
+      scope_id: ruleForm.scope === 'tenant' ? Number(ruleForm.scope_id) : 0,
+      public_model: ruleForm.public_model,
+      kind: ruleForm.kind,
+      action: ruleForm.action,
+      check_output: !!ruleForm.check_output,
+      extra,
+      status: ruleForm.status,
+    }
+    if (ruleForm.id) await api.updateSafetyRule(ruleForm.id, body)
+    else await api.createSafetyRule(body)
+    editingRule.value = false
+    notice.value = '已保存，约 2 秒内对新请求生效'
+    await load()
+  } catch (e) { error.value = e.message }
+  finally { saving.value = false }
+}
+async function removeRule(item) {
+  if (!confirm('删除这条内容安全规则？')) return
+  try {
+    await api.deleteSafetyRule(item.id)
+    notice.value = '已删除'
+    await load()
+  } catch (e) { error.value = e.message }
+}
+
+watch(tab, async (v) => {
+  if (v === 'hits') {
+    try { await loadHits() } catch (e) { error.value = e.message }
+  }
+})
+
+onMounted(async () => {
+  try { await load() } catch (e) { error.value = e.message }
+})
+</script>
+
+<style scoped>
+.check-col {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  justify-content: center;
+}
+textarea {
+  width: 100%;
+  font: inherit;
+}
+</style>

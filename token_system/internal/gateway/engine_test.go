@@ -921,3 +921,101 @@ func TestEmbeddingsUsageGoesToPromptTokens(t *testing.T) {
 		t.Fatalf("%+v ok=%v", ev, ok)
 	}
 }
+
+func TestContentBlockDoesNotForward(t *testing.T) {
+	hit := false
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hit = true
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"id":"should-not-run"}`))
+	}))
+	defer up.Close()
+	h := holder.New()
+	h.Swap(snapshot.Snapshot{
+		Version: "s1",
+		Routes: map[string][]snapshot.RouteTarget{
+			"demo-model": {{ChannelID: 1, UpstreamModel: "inner", BaseURL: up.URL + "/v1", Credential: "x"}},
+		},
+		SafetyWords: []snapshot.SafetyWord{{ListID: 1, Word: "违禁"}},
+		SafetyRules: []snapshot.SafetyRule{{
+			ID: 1, Scope: "global", Kind: "keyword", Action: "block",
+			Extra: json.RawMessage(`{"wordlist_id":1}`),
+		}},
+	})
+	r := testEngine(h)
+	w := authedPost(r, "/v1/chat/completions", `{"model":"demo-model","messages":[{"role":"user","content":"含违禁"}]}`, testKey)
+	if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), httperr.CodeContentBlocked) {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	if hit {
+		t.Fatal("blocked input must not be forwarded")
+	}
+}
+
+func TestContentWordlistHotUpdateOnNewRequest(t *testing.T) {
+	var hits int
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"ok"}`))
+	}))
+	defer up.Close()
+	h := holder.New()
+	base := snapshot.Snapshot{
+		Version: "before",
+		Routes: map[string][]snapshot.RouteTarget{
+			"demo-model": {{ChannelID: 1, UpstreamModel: "inner", BaseURL: up.URL + "/v1", Credential: "x"}},
+		},
+		SafetyRules: []snapshot.SafetyRule{{
+			ID: 1, Scope: "global", Kind: "keyword", Action: "block",
+			Extra: json.RawMessage(`{"wordlist_id":1}`),
+		}},
+	}
+	h.Swap(base)
+	r := testEngine(h)
+	ok := authedPost(r, "/v1/chat/completions", `{"model":"demo-model","messages":[{"role":"user","content":"hello 新词"}]}`, testKey)
+	if ok.Code != http.StatusOK {
+		t.Fatalf("before update status=%d body=%s", ok.Code, ok.Body.String())
+	}
+	base.Version = "after"
+	base.SafetyWords = []snapshot.SafetyWord{{ListID: 1, Word: "新词"}}
+	h.Swap(base)
+	blocked := authedPost(r, "/v1/chat/completions", `{"model":"demo-model","messages":[{"role":"user","content":"hello 新词"}]}`, testKey)
+	if blocked.Code != http.StatusForbidden || !strings.Contains(blocked.Body.String(), httperr.CodeContentBlocked) {
+		t.Fatalf("after update status=%d body=%s", blocked.Code, blocked.Body.String())
+	}
+	if hits != 1 {
+		t.Fatalf("upstream hits=%d", hits)
+	}
+}
+
+func TestContentReplaceForwardsRewrittenBody(t *testing.T) {
+	var got string
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		got = string(b)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"ok"}`))
+	}))
+	defer up.Close()
+	h := holder.New()
+	h.Swap(snapshot.Snapshot{
+		Version: "rep",
+		Routes: map[string][]snapshot.RouteTarget{
+			"demo-model": {{ChannelID: 1, UpstreamModel: "inner", BaseURL: up.URL + "/v1", Credential: "x"}},
+		},
+		SafetyWords: []snapshot.SafetyWord{{ListID: 2, Word: "13800138000"}},
+		SafetyRules: []snapshot.SafetyRule{{
+			ID: 2, Scope: "global", Kind: "keyword", Action: "replace",
+			Extra: json.RawMessage(`{"wordlist_id":2,"replace":"[PHONE]"}`),
+		}},
+	})
+	r := testEngine(h)
+	w := authedPost(r, "/v1/chat/completions", `{"model":"demo-model","messages":[{"role":"user","content":"call 13800138000"}]}`, testKey)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(got, "[PHONE]") || strings.Contains(got, "13800138000") {
+		t.Fatalf("upstream body=%s", got)
+	}
+}

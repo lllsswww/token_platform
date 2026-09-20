@@ -156,6 +156,7 @@ func buildSpans(c *gin.Context, status int, latency int64, gate, channel string)
 	add("ratelimit", "ratelimit", 0)
 	add("quota", "quota", 0)
 	add("validate", "validate", 0)
+	add("safety", "safety", 0)
 	add("route", "route", 0)
 	add("freeze", "freeze", 0)
 	add("forward", "forward", 0)
@@ -163,7 +164,7 @@ func buildSpans(c *gin.Context, status int, latency int64, gate, channel string)
 }
 
 func nextMark(c *gin.Context, mark string) time.Time {
-	order := []string{"auth", "ratelimit", "quota", "validate", "route", "freeze", "forward"}
+	order := []string{"auth", "ratelimit", "quota", "validate", "safety", "route", "freeze", "forward"}
 	seen := false
 	for _, name := range order {
 		if name == mark {

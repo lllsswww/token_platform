@@ -16,6 +16,8 @@ type Snapshot struct {
 	TokenScopes      []TokenScope             `json:"token_scopes,omitempty"`
 	OfflineModels    []string                 `json:"offline_models,omitempty"`
 	ValidatePolicies []ValidatePolicy         `json:"validate_policies,omitempty"`
+	SafetyRules      []SafetyRule             `json:"safety_rules,omitempty"`
+	SafetyWords      []SafetyWord             `json:"safety_words,omitempty"`
 }
 
 // TenantScope is written after provisioning. Empty Models means no extra restriction.
@@ -205,6 +207,24 @@ func mergeValidate(dst *ResolvedValidate, p ValidatePolicy) {
 	dst.AllowMultimodal = p.AllowMultimodal
 }
 
+// SafetyRule is an enabled content-safety rule pushed into the snapshot.
+type SafetyRule struct {
+	ID          int64           `json:"id"`
+	Scope       string          `json:"scope"`
+	ScopeID     int64           `json:"scope_id"`
+	PublicModel string          `json:"public_model,omitempty"`
+	Kind        string          `json:"kind"`
+	Action      string          `json:"action"`
+	CheckOutput bool            `json:"check_output"`
+	Extra       json.RawMessage `json:"extra,omitempty"`
+}
+
+// SafetyWord is an enabled word from an enabled wordlist.
+type SafetyWord struct {
+	ListID int64  `json:"list_id"`
+	Word   string `json:"word"`
+}
+
 func Empty() Snapshot {
 	return Snapshot{
 		Version:          "0",
@@ -215,5 +235,7 @@ func Empty() Snapshot {
 		TokenScopes:      []TokenScope{},
 		OfflineModels:    []string{},
 		ValidatePolicies: []ValidatePolicy{},
+		SafetyRules:      []SafetyRule{},
+		SafetyWords:      []SafetyWord{},
 	}
 }

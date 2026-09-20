@@ -245,6 +245,39 @@ func TestPhase14ValidatePolicyTable(t *testing.T) {
 	}
 }
 
+func TestPhase15SafetyTables(t *testing.T) {
+	list := tableDDL(schemaSQL, "safety_wordlist")
+	if list == "" {
+		t.Fatal("safety_wordlist missing")
+	}
+	for _, col := range []string{"id", "name", "status", "updated_at"} {
+		if !strings.Contains(list, col) {
+			t.Fatalf("safety_wordlist missing %s", col)
+		}
+	}
+	word := tableDDL(schemaSQL, "safety_word")
+	if word == "" {
+		t.Fatal("safety_word missing")
+	}
+	for _, col := range []string{"word", "list_id", "status"} {
+		if !strings.Contains(word, col) {
+			t.Fatalf("safety_word missing %s", col)
+		}
+	}
+	rule := tableDDL(schemaSQL, "safety_rule")
+	if rule == "" {
+		t.Fatal("safety_rule missing")
+	}
+	for _, col := range []string{"scope", "scope_id", "public_model", "kind", "action", "check_output", "extra", "status"} {
+		if !strings.Contains(rule, col) {
+			t.Fatalf("safety_rule missing %s", col)
+		}
+	}
+	if strings.Contains(strings.ToLower(rule), "ledger") || strings.Contains(strings.ToLower(list), "amount") {
+		t.Fatal("safety tables must not hold ledger amounts")
+	}
+}
+
 func TestPhase13AdminAuditTable(t *testing.T) {
 	body := tableDDL(schemaSQL, "admin_audit")
 	if body == "" {
@@ -258,7 +291,7 @@ func TestPhase13AdminAuditTable(t *testing.T) {
 }
 
 func tableDDL(sql, name string) string {
-	needle := "CREATE TABLE IF NOT EXISTS " + name
+	needle := "CREATE TABLE IF NOT EXISTS " + name + " ("
 	i := strings.Index(sql, needle)
 	if i < 0 {
 		return ""

@@ -20,6 +20,7 @@ import (
 	"token_system/internal/ha"
 	"token_system/internal/observe"
 	"token_system/internal/routing"
+	"token_system/internal/safety"
 	"token_system/internal/secret"
 	"token_system/internal/tokenstore"
 	"token_system/internal/usage"
@@ -114,6 +115,9 @@ func main() {
 	col.Steps = steps
 	fwd.OnComplete = col.OnComplete
 
+	hits := safety.NewRedisHits(rdb)
+	guard := safety.New(hits, safety.NewHTTPReviewer())
+
 	var book routing.Book
 	if rdb != nil {
 		book = routing.NewRedisBook(rdb)
@@ -154,6 +158,7 @@ func main() {
 		Tracer:      tracer,
 		Instance:    instance,
 		FailPolicy:  cfg.RedisFailPolicy,
+		Safety:      guard,
 	})
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

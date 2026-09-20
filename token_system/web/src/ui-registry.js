@@ -263,6 +263,14 @@ export const registry = [
     menu: true,
   },
   {
+    path: '/safety',
+    name: '内容安全',
+    group: '准入',
+    blurb: '词库、规则与命中。输入拦截不转发；输出审核只包装响应。无写权限看不到完整敏感词。',
+    caps: ['safety.read'],
+    menu: true,
+  },
+  {
     path: '/counters',
     name: '计数',
     group: '准入',

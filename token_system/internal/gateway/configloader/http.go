@@ -57,6 +57,12 @@ func (l *HTTPLoader) LoadSnapshot() (snapshot.Snapshot, error) {
 	if wire.OfflineModels == nil {
 		wire.OfflineModels = []string{}
 	}
+	if wire.SafetyRules == nil {
+		wire.SafetyRules = []snapshot.SafetyRule{}
+	}
+	if wire.SafetyWords == nil {
+		wire.SafetyWords = []snapshot.SafetyWord{}
+	}
 	for model, routes := range wire.Routes {
 		for i := range routes {
 			cred, err := l.Resolver.Resolve(routes[i].CredentialRef)

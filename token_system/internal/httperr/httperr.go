@@ -33,6 +33,9 @@ const (
 	CodeModelNotAuthorized       = "MODEL_NOT_AUTHORIZED"
 	CodeValidationError          = "VALIDATION_ERROR"
 	CodeModelOffline             = "MODEL_OFFLINE"
+	CodeContentBlocked           = "CONTENT_BLOCKED"
+	CodeContentRisky             = "CONTENT_RISKY"
+	CodeOutputBlocked            = "OUTPUT_BLOCKED"
 )
 
 type Body struct {
@@ -165,4 +168,25 @@ func ValidationError(c *gin.Context, requestID, message string) {
 
 func ModelOffline(c *gin.Context, requestID string) {
 	Abort(c, http.StatusForbidden, CodeModelOffline, "model is offline", requestID)
+}
+
+func ContentBlocked(c *gin.Context, requestID, message string) {
+	if message == "" {
+		message = "request blocked by content safety"
+	}
+	Abort(c, http.StatusForbidden, CodeContentBlocked, message, requestID)
+}
+
+func ContentRisky(c *gin.Context, requestID, message string) {
+	if message == "" {
+		message = "request rejected as risky content"
+	}
+	Abort(c, http.StatusForbidden, CodeContentRisky, message, requestID)
+}
+
+func OutputBlocked(c *gin.Context, requestID, message string) {
+	if message == "" {
+		message = "response blocked by content safety"
+	}
+	Abort(c, http.StatusForbidden, CodeOutputBlocked, message, requestID)
 }

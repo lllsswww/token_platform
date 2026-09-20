@@ -17,6 +17,7 @@ import (
 	"token_system/internal/gateway/middleware"
 	"token_system/internal/gateway/routepicker"
 	"token_system/internal/observe"
+	"token_system/internal/safety"
 	"token_system/internal/tokenstore"
 	"token_system/internal/usage"
 
@@ -41,6 +42,7 @@ type Deps struct {
 	Tracer      *observe.Tracer
 	Instance    string
 	FailPolicy  string
+	Safety      *safety.Guard
 }
 
 func NewEngine(h *holder.Holder, picker routepicker.Picker, fwd *forward.Forwarder, tokens tokenstore.Store, touch tokenstore.Toucher, stack *admission.Stack) *gin.Engine {
@@ -77,6 +79,10 @@ func New(d Deps) *gin.Engine {
 		c.String(http.StatusOK, observe.PrometheusText(d.Metrics.Snapshot()))
 	})
 
+	guard := d.Safety
+	if guard == nil {
+		guard = safety.New(nil, nil)
+	}
 	v1 := r.Group("/v1")
 	v1.Use(middleware.RequestID(), middleware.AuthOpts(d.Tokens, d.Touch, auth.Options{
 		InternalKey: d.InternalKey,
@@ -88,8 +94,10 @@ func New(d Deps) *gin.Engine {
 			middleware.RateLimit(d.Holder, d.Stack),
 			middleware.Quota(d.Holder, d.Stack),
 			middleware.Validate(d.Holder),
+			middleware.ContentInput(d.Holder, guard),
 			middleware.Route(d.Holder, d.Picker),
 			middleware.Freeze(d.Billing, d.Redis, d.HoldTTL, d.Heartbeat),
+			middleware.ContentOutput(d.Holder, guard),
 			d.Forward.Handle,
 		}
 		v1.POST("/chat/completions", chain...)
