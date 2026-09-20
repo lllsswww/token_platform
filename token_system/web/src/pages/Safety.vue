@@ -72,10 +72,20 @@
         <p class="muted" style="margin: 0 0 10px; font-size: 13px;">
           填<b>会原样出现在用户/系统文本里的词</b>，一行一个，最长 128 字。审核按子串命中，不是正则。
           手机号、身份证请到「规则」里建正则，不要把表达式写进词库。
+          也可导入 txt / csv（一行一词，<code>#</code> 注释忽略，csv 只取第一列）。
           {{ wordsMasked ? '无写权限只显示脱敏词条。' : '重复词会重新启用。' }}
         </p>
-        <form v-if="canWrite && canGlobal" class="inset-form" @submit.prevent="addWords">
-          <label>增量词条（一行一个）</label>
+        <form
+          v-if="canWrite && canGlobal"
+          class="inset-form drop-zone"
+          :class="{ 'is-over': wordDrag > 0 }"
+          @submit.prevent="addWords"
+          @dragenter.prevent="wordDrag++"
+          @dragover.prevent
+          @dragleave.prevent="wordDrag = Math.max(0, wordDrag - 1)"
+          @drop.prevent="onDropWords"
+        >
+          <label>增量词条（一行一个，也可把 txt / csv 拖进这里）</label>
           <textarea v-model="wordText" rows="5" placeholder="违禁词A&#10;内部代号B&#10;# 以 # 开头的行会忽略"></textarea>
           <div class="actions" style="margin-top: 10px;">
             <button class="btn" type="submit" :disabled="saving">追加</button>
@@ -291,6 +301,7 @@ const editingList = ref(false)
 const editingRule = ref(false)
 const saving = ref(false)
 const wordText = ref('')
+const wordDrag = ref(0)
 const canWrite = computed(() => hasCap('safety.write'))
 const canGlobal = computed(() => session.data_scope?.type !== 'tenant')
 const listForm = reactive({ id: null, name: '', status: 'enabled' })
@@ -423,9 +434,7 @@ async function addWords() {
   await submitWords(wordText.value, '粘贴')
 }
 
-async function onImportFile(ev) {
-  const file = ev.target.files?.[0]
-  ev.target.value = ''
+async function importWordFile(file) {
   if (!file) return
   if (file.size > 2 * 1024 * 1024) {
     error.value = '词库文件请小于 2MB'
@@ -434,6 +443,17 @@ async function onImportFile(ev) {
   try {
     await submitWords(await file.text(), file.name)
   } catch (e) { error.value = e.message }
+}
+
+async function onImportFile(ev) {
+  const file = ev.target.files?.[0]
+  ev.target.value = ''
+  await importWordFile(file)
+}
+
+async function onDropWords(ev) {
+  wordDrag.value = 0
+  await importWordFile(ev.dataTransfer?.files?.[0])
 }
 async function toggleWord(w) {
   try {

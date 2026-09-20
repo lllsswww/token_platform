@@ -1,4 +1,13 @@
 <template>
+  <div class="app-root" :class="{ 'is-auth': isPublic }">
+    <div ref="ambientEl" class="ambient" aria-hidden="true">
+      <div class="layer layer-a"><span class="orb orb-a"></span></div>
+      <div class="layer layer-b"><span class="orb orb-b"></span></div>
+      <div class="layer layer-c"><span class="orb orb-c"></span></div>
+      <div class="layer layer-spot"><span class="orb orb-spot"></span></div>
+      <div class="layer layer-mesh"><span class="mesh"></span></div>
+      <span class="sheen"></span>
+    </div>
   <div v-if="isPublic" class="auth-shell">
     <router-view />
   </div>
@@ -61,10 +70,11 @@
       <router-view />
     </main>
   </div>
+  </div>
 </template>
 
 <script setup>
-import { computed, reactive, watch } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api } from './api'
 import { session, hasAny, clearSession, scopeLabel } from './auth'
@@ -74,6 +84,71 @@ const OPEN_KEY = 'nav-open-groups'
 const route = useRoute()
 const router = useRouter()
 const openGroups = reactive(loadOpenGroups())
+const ambientEl = ref(null)
+
+const pointer = {
+  tx: 0.5,
+  ty: 0.38,
+  x: 0.5,
+  y: 0.38,
+  lastX: 0.5,
+  lastY: 0.38,
+  raf: 0,
+}
+
+function prefersReducedMotion() {
+  return window.matchMedia('(prefers-reduced-motion: reduce)').matches
+}
+
+function setAmbientVars() {
+  const el = ambientEl.value
+  if (!el) return
+  const px = (pointer.x - 0.5) * 2
+  const py = (pointer.y - 0.5) * 2
+  const vx = (pointer.x - pointer.lastX) * 28
+  const vy = (pointer.y - pointer.lastY) * 28
+  const speed = Math.min(1, Math.hypot(vx, vy) * 1.4)
+  el.style.setProperty('--mx', `${(pointer.x * 100).toFixed(3)}%`)
+  el.style.setProperty('--my', `${(pointer.y * 100).toFixed(3)}%`)
+  el.style.setProperty('--px', px.toFixed(4))
+  el.style.setProperty('--py', py.toFixed(4))
+  el.style.setProperty('--speed', speed.toFixed(4))
+}
+
+function tickAmbient() {
+  pointer.x += (pointer.tx - pointer.x) * 0.28
+  pointer.y += (pointer.ty - pointer.y) * 0.28
+  setAmbientVars()
+  pointer.lastX = pointer.x
+  pointer.lastY = pointer.y
+  pointer.raf = requestAnimationFrame(tickAmbient)
+}
+
+function onPointerMove(ev) {
+  if (ev.pointerType === 'touch') return
+  pointer.tx = ev.clientX / Math.max(1, window.innerWidth)
+  pointer.ty = ev.clientY / Math.max(1, window.innerHeight)
+  ambientEl.value?.classList.add('is-live')
+}
+
+function onPointerLeave() {
+  pointer.tx = 0.5
+  pointer.ty = 0.38
+  ambientEl.value?.classList.remove('is-live')
+}
+
+onMounted(() => {
+  if (prefersReducedMotion()) return
+  window.addEventListener('pointermove', onPointerMove, { passive: true })
+  document.documentElement.addEventListener('mouseleave', onPointerLeave)
+  pointer.raf = requestAnimationFrame(tickAmbient)
+})
+
+onUnmounted(() => {
+  window.removeEventListener('pointermove', onPointerMove)
+  document.documentElement.removeEventListener('mouseleave', onPointerLeave)
+  if (pointer.raf) cancelAnimationFrame(pointer.raf)
+})
 
 const isPublic = computed(() => !!route.meta.public)
 const menuItems = computed(() => registry.filter((p) => p.menu && hasAny(p.caps)))

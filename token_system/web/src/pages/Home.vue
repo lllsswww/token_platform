@@ -4,6 +4,14 @@
     <h1>总览</h1>
     <p v-if="menuCount" class="lead">你好，{{ session.user?.name }}。当前范围：{{ scope }}。点下面的模块进入；之后可点侧栏「总览」随时回来。</p>
     <p v-else class="lead">当前账号没有可显示的菜单。请联系管理员勾选能力码后重新登录。</p>
+    <ol class="pipe-chips" aria-label="网关处理顺序">
+      <li>鉴权</li>
+      <li>限流</li>
+      <li>配额</li>
+      <li>校验</li>
+      <li>审核</li>
+      <li>转发</li>
+    </ol>
   </section>
 
   <section v-for="g in groups" :key="g.name">
