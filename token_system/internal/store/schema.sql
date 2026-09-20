@@ -47,6 +47,7 @@ CREATE TABLE IF NOT EXISTS token (
   status VARCHAR(16) NOT NULL DEFAULT 'active',
   expire_at DATETIME(3) NULL,
   last_used_at DATETIME(3) NULL,
+  allowed_models JSON NULL,
   created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
   revoked_at DATETIME(3) NULL,
@@ -131,6 +132,25 @@ CREATE TABLE IF NOT EXISTS quota_policy (
   created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
   UNIQUE KEY uk_quota_scope_period (scope, scope_id, period)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- Phase 14: request pre-validation. Hot path reads the snapshot, not this table.
+CREATE TABLE IF NOT EXISTS request_validate_policy (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  scope VARCHAR(16) NOT NULL,
+  scope_id BIGINT NOT NULL DEFAULT 0,
+  max_tokens_limit INT NULL,
+  temperature_min DECIMAL(8,4) NULL,
+  temperature_max DECIMAL(8,4) NULL,
+  top_p_min DECIMAL(8,4) NULL,
+  top_p_max DECIMAL(8,4) NULL,
+  allow_sse TINYINT(1) NOT NULL DEFAULT 1,
+  allow_tools TINYINT(1) NOT NULL DEFAULT 1,
+  allow_multimodal TINYINT(1) NOT NULL DEFAULT 1,
+  status VARCHAR(16) NOT NULL DEFAULT 'enabled',
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  UNIQUE KEY uk_validate_policy_scope (scope, scope_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- Phase 06/07: request-level usage facts. No cost_amount. Extra metrics go in extra_usage JSON.

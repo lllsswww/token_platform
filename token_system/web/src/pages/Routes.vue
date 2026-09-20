@@ -10,7 +10,7 @@
     </div>
 
     <form v-if="editing" class="inset-form" @submit.prevent="save">
-      <div class="hint-row">同一对外模型可以挂多条渠道。权重越大，被选中的机会越高。</div>
+      <div class="hint-row">同一对外模型可以挂多条渠道。权重越大，被选中的机会越高。渠道「下架」会使该模型在校验闸返回 MODEL_OFFLINE，不是探活失败。</div>
       <div class="grid2">
         <div>
           <label>对外模型名 public_model</label>

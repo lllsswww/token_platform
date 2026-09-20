@@ -14,38 +14,45 @@ import (
 )
 
 type tokenWrite struct {
-	TenantID int64  `json:"tenant_id"`
-	Name     string `json:"name"`
-	ExpireAt string `json:"expire_at"`
+	TenantID      int64    `json:"tenant_id"`
+	Name          string   `json:"name"`
+	ExpireAt      string   `json:"expire_at"`
+	AllowedModels []string `json:"allowed_models"`
 }
 
 type tokenDTO struct {
-	ID          int64      `json:"id"`
-	TenantID    int64      `json:"tenant_id"`
-	TenantName  string     `json:"tenant_name"`
-	Name        string     `json:"name"`
-	TokenPrefix string     `json:"token_prefix"`
-	Status      string     `json:"status"`
-	ExpireAt    *time.Time `json:"expire_at,omitempty"`
-	LastUsedAt  *time.Time `json:"last_used_at,omitempty"`
-	CreatedAt   time.Time  `json:"created_at"`
-	RevokedAt   *time.Time `json:"revoked_at,omitempty"`
-	Plaintext   string     `json:"plaintext,omitempty"`
+	ID            int64      `json:"id"`
+	TenantID      int64      `json:"tenant_id"`
+	TenantName    string     `json:"tenant_name"`
+	Name          string     `json:"name"`
+	TokenPrefix   string     `json:"token_prefix"`
+	Status        string     `json:"status"`
+	ExpireAt      *time.Time `json:"expire_at,omitempty"`
+	LastUsedAt    *time.Time `json:"last_used_at,omitempty"`
+	AllowedModels []string   `json:"allowed_models"`
+	CreatedAt     time.Time  `json:"created_at"`
+	RevokedAt     *time.Time `json:"revoked_at,omitempty"`
+	Plaintext     string     `json:"plaintext,omitempty"`
 }
 
 func toTokenDTO(tok store.Token, plaintext string) tokenDTO {
+	models := tok.AllowedModels
+	if models == nil {
+		models = []string{}
+	}
 	return tokenDTO{
-		ID:          tok.ID,
-		TenantID:    tok.TenantID,
-		TenantName:  tok.TenantName,
-		Name:        tok.Name,
-		TokenPrefix: tok.TokenPrefix,
-		Status:      tok.Status,
-		ExpireAt:    tok.ExpireAt,
-		LastUsedAt:  tok.LastUsedAt,
-		CreatedAt:   tok.CreatedAt,
-		RevokedAt:   tok.RevokedAt,
-		Plaintext:   plaintext,
+		ID:            tok.ID,
+		TenantID:      tok.TenantID,
+		TenantName:    tok.TenantName,
+		Name:          tok.Name,
+		TokenPrefix:   tok.TokenPrefix,
+		Status:        tok.Status,
+		ExpireAt:      tok.ExpireAt,
+		LastUsedAt:    tok.LastUsedAt,
+		AllowedModels: models,
+		CreatedAt:     tok.CreatedAt,
+		RevokedAt:     tok.RevokedAt,
+		Plaintext:     plaintext,
 	}
 }
 
@@ -114,12 +121,13 @@ func (s *Server) createToken(c *gin.Context) {
 		return
 	}
 	id, err := s.Store.CreateToken(store.Token{
-		TenantID:    in.TenantID,
-		Name:        name,
-		TokenHash:   hash,
-		TokenPrefix: prefix,
-		Status:      "active",
-		ExpireAt:    expireAt,
+		TenantID:      in.TenantID,
+		Name:          name,
+		TokenHash:     hash,
+		TokenPrefix:   prefix,
+		Status:        "active",
+		ExpireAt:      expireAt,
+		AllowedModels: in.AllowedModels,
 	})
 	if err != nil {
 		fail(c, http.StatusInternalServerError, err.Error())
@@ -131,6 +139,44 @@ func (s *Server) createToken(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusCreated, toTokenDTO(tok, plain))
+}
+
+type tokenUpdate struct {
+	AllowedModels []string `json:"allowed_models"`
+}
+
+func (s *Server) updateToken(c *gin.Context) {
+	id, ok := pathID(c)
+	if !ok {
+		return
+	}
+	tok, err := s.Store.GetToken(id)
+	if err != nil {
+		notFoundOr500(c, err)
+		return
+	}
+	if s.denyIfOutsideScope(c, tok.TenantID) {
+		return
+	}
+	if tok.Status == "revoked" {
+		fail(c, http.StatusBadRequest, "revoked token cannot be updated")
+		return
+	}
+	var in tokenUpdate
+	if err := c.ShouldBindJSON(&in); err != nil {
+		fail(c, http.StatusBadRequest, "invalid json")
+		return
+	}
+	if err := s.Store.UpdateTokenModels(id, in.AllowedModels); err != nil {
+		notFoundOr500(c, err)
+		return
+	}
+	out, err := s.Store.GetToken(id)
+	if err != nil {
+		fail(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	c.JSON(http.StatusOK, toTokenDTO(out, ""))
 }
 
 func (s *Server) revokeToken(c *gin.Context) {

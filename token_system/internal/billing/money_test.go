@@ -79,3 +79,34 @@ func TestTestTopupDisabledByDefault(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 }
+
+func TestSettleFromUsageFailedEventReleases(t *testing.T) {
+	kind, reason := settleFromUsage(UsageFact{StatusCode: 504, PromptTokens: 3, TotalTokens: 3}, Hold{Status: HoldActive})
+	if kind != settleRelease || reason != "upstream_failed" {
+		t.Fatalf("kind=%d reason=%s", kind, reason)
+	}
+	kind, _ = settleFromUsage(UsageFact{StatusCode: 502, TotalTokens: 9}, Hold{Status: HoldReleased})
+	if kind != settleSkip {
+		t.Fatalf("already released hold must skip, kind=%d", kind)
+	}
+}
+
+func TestSettleFromUsageDisconnectWithTokensCharges(t *testing.T) {
+	kind, _ := settleFromUsage(UsageFact{
+		StatusCode:       200,
+		UsageIncomplete:  true,
+		PromptTokens:     4,
+		CompletionTokens: 6,
+		TotalTokens:      10,
+	}, Hold{Status: HoldActive})
+	if kind != settleCharge {
+		t.Fatalf("200 disconnect with tokens must Charge, kind=%d", kind)
+	}
+}
+
+func TestSettleFromUsageIncompleteZeroTokensReleases(t *testing.T) {
+	kind, reason := settleFromUsage(UsageFact{StatusCode: 200, UsageIncomplete: true}, Hold{Status: HoldActive})
+	if kind != settleRelease || reason != "usage_incomplete" {
+		t.Fatalf("kind=%d reason=%s", kind, reason)
+	}
+}

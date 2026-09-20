@@ -2,6 +2,8 @@
 
 阶段 01–13 已打通平台骨架。本文档目录是 [0到1完成后-待实现能力.md](../0到1完成后-待实现能力.md) 的**可施工拆分**：一阶段一个系统，含边界、数据、错误码、验收。
 
+热路径与闸门以 [`API-Gateway统一请求处理流程.md`](../../API-Gateway统一请求处理流程.md)（V2.3）为准。01–13 原文不改，读法与骨架增量见 [0到1完成后-架构口径补充.md](../0到1完成后-架构口径补充.md)。
+
 表名、字段、枚举仍以建设路径为准，不要按 [`字段汇总.md`](../../字段汇总.md) 直接建表。硬约束与 0→1 相同，见 [阶段提示词.md](阶段提示词.md)。
 
 ---
@@ -42,7 +44,7 @@
 | 阶段 | 文件 | 填哪块已有代码 | 原条目 |
 |------|------|----------------|--------|
 | 14 | [请求预校验与协议子集](阶段14-请求预校验与协议子集.md) | `middleware.Validate`（映射存在性之后） | 2.2；G3；completions/embeddings |
-| 15 | [内容安全](阶段15-内容安全.md) | Validate 内独立审核器，不与 14 缠成一个函数 | 2.1 |
+| 15 | [内容安全](阶段15-内容安全.md) | 输入：Validate 后、Route 前；输出：Forward 响应路径 | 2.1 |
 | 16 | [Token 完整生命周期](阶段16-Token完整生命周期.md) | `tokenstore` + `token.status` | 2.3 |
 | 17 | [真支付](阶段17-真支付.md) | `commerce.PaymentProvider`（现为 Manual） | 4.1 |
 | 18 | [欠费与宽限期](阶段18-欠费与宽限期.md) | `tenant.status`；网关只读 | 2.4；账单 overdue |
@@ -73,7 +75,9 @@
 
 | 空槽 | 当前实现 | 谁来填 |
 |------|----------|--------|
-| `middleware.Validate` | 无 enabled 映射 → 404；`TenantScopes` 非空时已能 `MODEL_NOT_AUTHORIZED` | 14、15 |
+| `middleware.Validate` | 无 enabled 映射 → 404；`TenantScopes` 非空时已能 `MODEL_NOT_AUTHORIZED` | 14（schema/授权）；15 输入安全挂在其后 |
+| Forward 响应路径 | 透传上游 | 15 输出安全包装流，不前移到 Route 前 |
+| UsageEmitter | 阶段06 以成功请求为主 | 进 14 前按口径补充改为终态采集 |
 | `token.status` | 只执行 `active` / `revoked` | 16 |
 | `PaymentProvider` | `ManualProvider`，Callback 返回 unsupported | 17 |
 | `tenant.status` | `active` / `disabled` | 18 迁到需求词 |
@@ -86,12 +90,14 @@
 | `compute.Allocator` | 常驻副本 `Local` | 30、31 |
 | Fake Storage/Network | 只写记录 | 32 |
 
-中间件顺序**仍然不得改**：`RequestID → Auth → RateLimit → Quota → Validate → Route → Freeze → Forward`。
+中间件**槽名与相对顺序不得改、不得合并**：`RequestID → Auth → RateLimit → Quota → Validate → Route → Freeze → Forward`。
+
+增量挂载（V2.3）：输入安全在 Validate 与 Route 之间；输出安全在 Forward 的响应路径上。不要把输出审核挪到 G4 之前，不要在 G2 返回 402。G2 只管限流/配额；钱只走 Freeze。转发目标是 Channel，不是「算力层」下一跳。
 
 ---
 
 ## 0→1 已具备、后续只扩展
 
-不要重做：网关中间件顺序与空槽；能力码渲染（只追加码）；`UsageEmitter` → Kafka → 请求级结算；`accounts` / `holds` / `ledger`；`channel` + `model_route`；`PaymentProvider` / `AuthProvider` / `ObjectStore` / `Allocate` 的接口形状。
+不要重做：网关中间件顺序与空槽；能力码渲染（只追加码）；`UsageEmitter` → Kafka → 请求级结算（进 14 前按口径补充改为终态采集，不是另起采集器）；`accounts` / `holds` / `ledger`；`channel` + `model_route`；`PaymentProvider` / `AuthProvider` / `ObjectStore` / `Allocate` 的接口形状。
 
 禁止纳入内核：自研完整 IaaS；推理引擎旁路业务 API；第二套客户账本或 `tenant.balance`；按客户 id 写死免审/免绑定/免计费；恢复 `pricing_config` 或请求级带金额的 `usage_record`。

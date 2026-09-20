@@ -65,6 +65,8 @@ func TestAuthStatuses(t *testing.T) {
 		code string
 	}{
 		{"revoked", tokenstore.Record{TokenID: 1, TenantID: 1, Status: tokenstore.StatusRevoked, TenantStatus: tokenstore.TenantActive}, httperr.CodeTokenRevoked},
+		{"frozen", tokenstore.Record{TokenID: 1, TenantID: 1, Status: tokenstore.StatusFrozen, TenantStatus: tokenstore.TenantActive}, httperr.CodeTokenFrozen},
+		{"unknown", tokenstore.Record{TokenID: 1, TenantID: 1, Status: "disabled", TenantStatus: tokenstore.TenantActive}, httperr.CodeTokenInvalid},
 		{"expired", tokenstore.Record{TokenID: 1, TenantID: 1, Status: tokenstore.StatusActive, ExpireAt: &expired, TenantStatus: tokenstore.TenantActive}, httperr.CodeTokenExpired},
 		{"tenant", tokenstore.Record{TokenID: 1, TenantID: 1, Status: tokenstore.StatusActive, TenantStatus: tokenstore.TenantDisabled}, httperr.CodeTenantInactive},
 		{"ok", tokenstore.Record{TokenID: 9, TenantID: 8, Status: tokenstore.StatusActive, TenantStatus: tokenstore.TenantActive}, ""},

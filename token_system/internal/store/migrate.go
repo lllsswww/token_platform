@@ -23,6 +23,7 @@ func (s *Store) migrateColumns() error {
 		{"order_item", "resource_instance_id", "ALTER TABLE order_item ADD COLUMN resource_instance_id VARCHAR(64) NULL"},
 		{"price_plan", "sku_code", "ALTER TABLE price_plan ADD COLUMN sku_code VARCHAR(64) NULL"},
 		{"price_plan", "unit_price", "ALTER TABLE price_plan ADD COLUMN unit_price DECIMAL(20,8) NULL"},
+		{"token", "allowed_models", "ALTER TABLE token ADD COLUMN allowed_models JSON NULL"},
 	}
 	for _, a := range adds {
 		ok, err := s.hasColumn(a.table, a.column)

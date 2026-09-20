@@ -13,7 +13,7 @@
 
 - 表 `fine_tune_job`、`prompt_template`
 - 任务队列（Kafka 或已有作业框架）；状态 queued/running/succeeded/failed
-- 产物：对象存储权重 + 新建 mapping（public_model 可新可挂原模型别名）
+- 产物：对象存储权重 + 新建 mapping（public_model 可新可挂原模型别名）；请求仍 Forward 到该 Channel，不把微调 Worker 串进热路径
 - Prompt 模板 CRUD，试调用可引用 template_id（Control Plane 展开后仍打网关）
 
 **明确不包含：**
@@ -34,7 +34,7 @@
 ### 3.2 Prompt 模板
 
 - 租户级模板，变量替换在 Control Plane 或 AI 层，**网关不解析模板语言**。
-- 展开后的请求仍过完整闸门。
+- 展开后的请求仍过完整闸门（含 Freeze）。若模板试调用走 AI 内部回打，跳过二次 Freeze，用量归父 `request_id`。
 
 ### 3.3 界面
 

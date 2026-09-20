@@ -40,6 +40,7 @@ type Cache interface {
 const (
 	StatusActive     = "active"
 	StatusRevoked    = "revoked"
+	StatusFrozen     = "frozen"
 	TenantActive     = "active"
 	TenantDisabled   = "disabled"
 	CacheKeyPrefix   = "token:"

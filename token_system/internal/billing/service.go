@@ -378,7 +378,18 @@ func (s *Service) ChargeFromUsage(ctx context.Context, requestID string) error {
 		return err
 	}
 	hold, err := s.Store.GetHoldByRequest(ctx, requestID)
-	if err == nil {
+	if err != nil {
+		if !isNoRows(err) {
+			return err
+		}
+		return s.chargeResourceUsage(ctx, requestID, fact)
+	}
+	kind, reason := settleFromUsage(fact, hold)
+	switch kind {
+	case settleRelease:
+		_, err := s.Release(ctx, ReleaseReq{RequestID: requestID, Reason: reason})
+		return err
+	case settleCharge:
 		return s.Charge(ctx, ChargeReq{
 			RequestID:        requestID,
 			TenantID:         hold.TenantID,
@@ -386,11 +397,37 @@ func (s *Service) ChargeFromUsage(ctx context.Context, requestID string) error {
 			PromptTokens:     fact.PromptTokens,
 			CompletionTokens: fact.CompletionTokens,
 		})
+	default:
+		return nil
 	}
-	if !isNoRows(err) {
-		return err
+}
+
+type usageSettle int
+
+const (
+	settleSkip usageSettle = iota
+	settleCharge
+	settleRelease
+)
+
+func usageStatusOK(code int) bool {
+	return code >= 200 && code < 400
+}
+
+// settleFromUsage decides Charge vs Release from the usage event.
+// Failed events never Charge. Incomplete 0-token events only Release.
+// Client disconnect after 200 with captured tokens still Charges.
+func settleFromUsage(fact UsageFact, hold Hold) (usageSettle, string) {
+	if hold.Status != HoldActive {
+		return settleSkip, ""
 	}
-	return s.chargeResourceUsage(ctx, requestID, fact)
+	if !usageStatusOK(fact.StatusCode) {
+		return settleRelease, "upstream_failed"
+	}
+	if fact.UsageIncomplete && fact.tokenCount() == 0 {
+		return settleRelease, "usage_incomplete"
+	}
+	return settleCharge, ""
 }
 
 func (s *Service) chargeResourceUsage(ctx context.Context, requestID string, fact UsageFact) error {

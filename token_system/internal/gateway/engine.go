@@ -12,6 +12,7 @@ import (
 	"token_system/internal/gateway/auth"
 	"token_system/internal/gateway/configloader"
 	"token_system/internal/gateway/forward"
+	"token_system/internal/gateway/gwctx"
 	"token_system/internal/gateway/holder"
 	"token_system/internal/gateway/middleware"
 	"token_system/internal/gateway/routepicker"
@@ -83,14 +84,17 @@ func New(d Deps) *gin.Engine {
 	}))
 	{
 		v1.GET("/models", listModels(d.Holder))
-		v1.POST("/chat/completions",
+		chain := []gin.HandlerFunc{
 			middleware.RateLimit(d.Holder, d.Stack),
 			middleware.Quota(d.Holder, d.Stack),
 			middleware.Validate(d.Holder),
 			middleware.Route(d.Holder, d.Picker),
 			middleware.Freeze(d.Billing, d.Redis, d.HoldTTL, d.Heartbeat),
 			d.Forward.Handle,
-		)
+		}
+		v1.POST("/chat/completions", chain...)
+		v1.POST("/completions", chain...)
+		v1.POST("/embeddings", chain...)
 	}
 
 	return r
@@ -102,9 +106,13 @@ func listModels(h *holder.Holder) gin.HandlerFunc {
 		names := make([]string, 0)
 		if snap != nil {
 			for name, routes := range snap.Routes {
-				if len(routes) > 0 {
-					names = append(names, name)
+				if len(routes) == 0 {
+					continue
 				}
+				if !gwctx.InternalStep(c) && !snap.ModelAuthorized(gwctx.TenantID(c), gwctx.TokenID(c), name) {
+					continue
+				}
+				names = append(names, name)
 			}
 		}
 		sort.Strings(names)

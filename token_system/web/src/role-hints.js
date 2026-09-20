@@ -8,17 +8,17 @@ export const roleHints = {
   ops_readonly: {
     audience: '值班巡检',
     scope: '全平台只读',
-    summary: '能看配置、用量、账单，并试调用。不能改价、签发 Key、确认充值。',
+    summary: '能看配置、用量、账单，并试调用。不能改价、签发 API Key、确认充值。',
   },
   tenant_admin: {
     audience: '客户管理员',
     scope: '本租户',
-    summary: '能给本租户签发 Token、下单、管知识库。不能改全局渠道、价格或 IAM。',
+    summary: '能给本租户签发 API Key、下单、管知识库。不能改全局渠道、价格或 IAM。',
   },
   tenant_user: {
     audience: '客户开发者',
     scope: '本租户',
-    summary: '能试调用、看用量和下单。不能签发 Key，也不能改限流配额。',
+    summary: '能试调用、看用量和下单。不能签发 API Key，也不能改限流配额。',
   },
 }
 

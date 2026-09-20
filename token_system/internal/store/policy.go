@@ -244,3 +244,182 @@ func (s *Store) ListEnabledQuotas() ([]QuotaPolicy, error) {
 	}
 	return out, rows.Err()
 }
+
+type ValidatePolicy struct {
+	ID              int64     `json:"id"`
+	Scope           string    `json:"scope"`
+	ScopeID         int64     `json:"scope_id"`
+	ScopeName       string    `json:"scope_name,omitempty"`
+	MaxTokensLimit  *int64    `json:"max_tokens_limit,omitempty"`
+	TemperatureMin  *float64  `json:"temperature_min,omitempty"`
+	TemperatureMax  *float64  `json:"temperature_max,omitempty"`
+	TopPMin         *float64  `json:"top_p_min,omitempty"`
+	TopPMax         *float64  `json:"top_p_max,omitempty"`
+	AllowSSE        bool      `json:"allow_sse"`
+	AllowTools      bool      `json:"allow_tools"`
+	AllowMultimodal bool      `json:"allow_multimodal"`
+	Status          string    `json:"status"`
+	CreatedAt       time.Time `json:"created_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
+}
+
+const validatePolicySelect = `
+		SELECT p.id, p.scope, p.scope_id, p.max_tokens_limit, p.temperature_min, p.temperature_max,
+		       p.top_p_min, p.top_p_max, p.allow_sse, p.allow_tools, p.allow_multimodal,
+		       p.status, p.created_at, p.updated_at,
+		       CASE
+		         WHEN p.scope = 'global' THEN '全平台'
+		         WHEN p.scope = 'tenant' THEN IFNULL(t.name, '')
+		         WHEN p.scope = 'token' THEN IFNULL(CONCAT('sk-', k.token_prefix), '')
+		         ELSE ''
+		       END AS scope_name
+		FROM request_validate_policy p
+		LEFT JOIN tenant t ON p.scope = 'tenant' AND t.id = p.scope_id
+		LEFT JOIN token k ON p.scope = 'token' AND k.id = p.scope_id`
+
+func (s *Store) ListValidatePolicies() ([]ValidatePolicy, error) {
+	rows, err := s.DB.Query(validatePolicySelect + ` ORDER BY FIELD(p.scope, 'global', 'tenant', 'token'), p.scope_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]ValidatePolicy, 0)
+	for rows.Next() {
+		p, err := scanValidatePolicy(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) GetValidatePolicy(id int64) (ValidatePolicy, error) {
+	return scanValidatePolicy(s.DB.QueryRow(validatePolicySelect+` WHERE p.id = ?`, id))
+}
+
+func (s *Store) CreateValidatePolicy(p ValidatePolicy) (int64, error) {
+	res, err := s.DB.Exec(`
+		INSERT INTO request_validate_policy (
+			scope, scope_id, max_tokens_limit, temperature_min, temperature_max, top_p_min, top_p_max,
+			allow_sse, allow_tools, allow_multimodal, status
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		p.Scope, p.ScopeID, nullInt64Ptr(p.MaxTokensLimit), nullFloat(p.TemperatureMin), nullFloat(p.TemperatureMax),
+		nullFloat(p.TopPMin), nullFloat(p.TopPMax), boolInt(p.AllowSSE), boolInt(p.AllowTools), boolInt(p.AllowMultimodal), p.Status)
+	if err != nil {
+		if isDupErr(err) {
+			return 0, ErrDuplicate
+		}
+		return 0, err
+	}
+	return res.LastInsertId()
+}
+
+func (s *Store) UpdateValidatePolicy(p ValidatePolicy) error {
+	res, err := s.DB.Exec(`
+		UPDATE request_validate_policy
+		SET scope = ?, scope_id = ?, max_tokens_limit = ?, temperature_min = ?, temperature_max = ?,
+		    top_p_min = ?, top_p_max = ?, allow_sse = ?, allow_tools = ?, allow_multimodal = ?, status = ?
+		WHERE id = ?`,
+		p.Scope, p.ScopeID, nullInt64Ptr(p.MaxTokensLimit), nullFloat(p.TemperatureMin), nullFloat(p.TemperatureMax),
+		nullFloat(p.TopPMin), nullFloat(p.TopPMax), boolInt(p.AllowSSE), boolInt(p.AllowTools), boolInt(p.AllowMultimodal), p.Status, p.ID)
+	if err != nil {
+		if isDupErr(err) {
+			return ErrDuplicate
+		}
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		var exists int
+		if err := s.DB.QueryRow(`SELECT COUNT(*) FROM request_validate_policy WHERE id = ?`, p.ID).Scan(&exists); err != nil {
+			return err
+		}
+		if exists == 0 {
+			return sql.ErrNoRows
+		}
+	}
+	return nil
+}
+
+func (s *Store) DeleteValidatePolicy(id int64) error {
+	res, err := s.DB.Exec(`DELETE FROM request_validate_policy WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+func (s *Store) ListEnabledValidatePolicies() ([]ValidatePolicy, error) {
+	rows, err := s.DB.Query(`
+		SELECT id, scope, scope_id, max_tokens_limit, temperature_min, temperature_max,
+		       top_p_min, top_p_max, allow_sse, allow_tools, allow_multimodal,
+		       status, created_at, updated_at, ''
+		FROM request_validate_policy WHERE status = 'enabled'
+		ORDER BY id ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]ValidatePolicy, 0)
+	for rows.Next() {
+		p, err := scanValidatePolicy(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+func scanValidatePolicy(sc scanner) (ValidatePolicy, error) {
+	var p ValidatePolicy
+	var maxTok sql.NullInt64
+	var tMin, tMax, pMin, pMax sql.NullFloat64
+	var sse, tools, multi int
+	err := sc.Scan(
+		&p.ID, &p.Scope, &p.ScopeID, &maxTok, &tMin, &tMax, &pMin, &pMax,
+		&sse, &tools, &multi, &p.Status, &p.CreatedAt, &p.UpdatedAt, &p.ScopeName,
+	)
+	if err != nil {
+		return ValidatePolicy{}, err
+	}
+	if maxTok.Valid {
+		v := maxTok.Int64
+		p.MaxTokensLimit = &v
+	}
+	p.TemperatureMin = floatPtr(tMin)
+	p.TemperatureMax = floatPtr(tMax)
+	p.TopPMin = floatPtr(pMin)
+	p.TopPMax = floatPtr(pMax)
+	p.AllowSSE = sse != 0
+	p.AllowTools = tools != 0
+	p.AllowMultimodal = multi != 0
+	return p, nil
+}
+
+func floatPtr(n sql.NullFloat64) *float64 {
+	if !n.Valid {
+		return nil
+	}
+	v := n.Float64
+	return &v
+}
+
+func nullInt64Ptr(v *int64) any {
+	if v == nil {
+		return nil
+	}
+	return *v
+}
+
+func nullFloat(v *float64) any {
+	if v == nil {
+		return nil
+	}
+	return *v
+}

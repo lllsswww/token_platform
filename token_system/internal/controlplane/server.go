@@ -108,6 +108,7 @@ func (s *Server) Engine() *gin.Engine {
 
 		priv.GET("/tokens", s.requireCap("token.read"), s.listTokens)
 		priv.POST("/tokens", s.requireCap("token.issue"), s.createToken)
+		priv.PUT("/tokens/:id", s.requireCap("token.issue"), s.updateToken)
 		priv.POST("/tokens/:id/revoke", s.requireCap("token.revoke"), s.revokeToken)
 
 		priv.GET("/iam/users", s.requireCap("iam.read"), s.listUsers)
@@ -132,6 +133,11 @@ func (s *Server) Engine() *gin.Engine {
 		priv.POST("/quotas", s.requireCap("quota.write"), s.createQuota)
 		priv.PUT("/quotas/:id", s.requireCap("quota.write"), s.updateQuota)
 		priv.DELETE("/quotas/:id", s.requireCap("quota.write"), s.deleteQuota)
+
+		priv.GET("/validate-policies", s.requireCap("validate.read"), s.listValidatePolicies)
+		priv.POST("/validate-policies", s.requireCap("validate.write"), s.createValidatePolicy)
+		priv.PUT("/validate-policies/:id", s.requireCap("validate.write"), s.updateValidatePolicy)
+		priv.DELETE("/validate-policies/:id", s.requireCap("validate.write"), s.deleteValidatePolicy)
 
 		priv.GET("/usage", s.requireCap("usage.read"), s.listUsage)
 		priv.GET("/usage/:request_id", s.requireCap("usage.read"), s.getUsage)
@@ -654,6 +660,39 @@ func (s *Server) getSnapshot(c *gin.Context) {
 			snap.TenantScopes = append(snap.TenantScopes, snapshot.TenantScope{TenantID: sc.TenantID, Models: sc.Models})
 		}
 	}
+	tokenScopes, err := s.Store.ListTokenScopes()
+	if err != nil {
+		fail(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	for _, sc := range tokenScopes {
+		snap.TokenScopes = append(snap.TokenScopes, snapshot.TokenScope{TokenID: sc.TokenID, Models: sc.Models})
+	}
+	offline, err := s.Store.LoadOfflineModels()
+	if err != nil {
+		fail(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	snap.OfflineModels = offline
+	vpolicies, err := s.Store.ListEnabledValidatePolicies()
+	if err != nil {
+		fail(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	for _, p := range vpolicies {
+		snap.ValidatePolicies = append(snap.ValidatePolicies, snapshot.ValidatePolicy{
+			Scope:           p.Scope,
+			ScopeID:         p.ScopeID,
+			MaxTokensLimit:  p.MaxTokensLimit,
+			TemperatureMin:  p.TemperatureMin,
+			TemperatureMax:  p.TemperatureMax,
+			TopPMin:         p.TopPMin,
+			TopPMax:         p.TopPMax,
+			AllowSSE:        p.AllowSSE,
+			AllowTools:      p.AllowTools,
+			AllowMultimodal: p.AllowMultimodal,
+		})
+	}
 	s.Observe.Publish(c.Request.Context(), snap.Version)
 	c.JSON(http.StatusOK, snap)
 }
@@ -702,8 +741,8 @@ func validateChannel(in channelWrite, requireCred bool) error {
 	if requireCred && strings.TrimSpace(in.Credential) == "" {
 		return errors.New("credential is required")
 	}
-	if in.Status != "" && in.Status != "enabled" && in.Status != "disabled" {
-		return errors.New("status must be enabled or disabled")
+	if in.Status != "" && in.Status != "enabled" && in.Status != "disabled" && in.Status != "offline" {
+		return errors.New("status must be enabled, disabled or offline")
 	}
 	if in.ChannelType != "" && in.ChannelType != "openai_compat" && in.ChannelType != "self_hosted" && in.ChannelType != "custom" {
 		return errors.New("channel_type must be openai_compat, self_hosted or custom")

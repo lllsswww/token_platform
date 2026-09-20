@@ -10,8 +10,6 @@ import (
 	"token_system/internal/snapshot"
 )
 
-const successStatus = 200
-
 // CompleteInfo is filled by Forward after the client has the response.
 // Collector owns JSON/SSE parsing — Forward must not extract usage itself.
 type CompleteInfo struct {
@@ -55,7 +53,7 @@ func (c *Collector) OnComplete(info CompleteInfo) {
 			log.Printf("usage collector panic: %v", rec)
 		}
 	}()
-	if info.StatusCode != successStatus || info.IsRetry {
+	if info.IsRetry {
 		return
 	}
 	if strings.TrimSpace(info.RequestID) == "" {

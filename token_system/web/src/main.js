@@ -18,6 +18,7 @@ import Roles from './pages/Roles.vue'
 import CapabilityMap from './pages/CapabilityMap.vue'
 import RateLimits from './pages/RateLimits.vue'
 import Quotas from './pages/Quotas.vue'
+import Validate from './pages/Validate.vue'
 import Counters from './pages/Counters.vue'
 import Accounts from './pages/Accounts.vue'
 import Ledger from './pages/Ledger.vue'
@@ -65,6 +66,7 @@ const router = createRouter({
     { path: '/capabilities', component: CapabilityMap, meta: { caps: ['iam.write'] } },
     { path: '/rate-limits', component: RateLimits, meta: { caps: ['ratelimit.read'] } },
     { path: '/quotas', component: Quotas, meta: { caps: ['quota.read'] } },
+    { path: '/validate', component: Validate, meta: { caps: ['validate.read'] } },
     { path: '/counters', component: Counters, meta: { caps: ['ratelimit.read', 'quota.read'] } },
     { path: '/accounts', component: Accounts, meta: { caps: ['account.read'] } },
     { path: '/ledger', component: Ledger, meta: { caps: ['ledger.read'] } },

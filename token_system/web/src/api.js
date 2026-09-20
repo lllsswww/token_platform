@@ -42,6 +42,7 @@ export const api = {
     return request(`/api/v1/tokens${q}`)
   },
   createToken: (body) => request('/api/v1/tokens', { method: 'POST', body: JSON.stringify(body) }),
+  updateToken: (id, body) => request(`/api/v1/tokens/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
   revokeToken: (id) => request(`/api/v1/tokens/${id}/revoke`, { method: 'POST' }),
   listUsers: () => request('/api/v1/iam/users'),
   createUser: (body) => request('/api/v1/iam/users', { method: 'POST', body: JSON.stringify(body) }),
@@ -63,6 +64,10 @@ export const api = {
   createQuota: (body) => request('/api/v1/quotas', { method: 'POST', body: JSON.stringify(body) }),
   updateQuota: (id, body) => request(`/api/v1/quotas/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
   deleteQuota: (id) => request(`/api/v1/quotas/${id}`, { method: 'DELETE' }),
+  listValidatePolicies: () => request('/api/v1/validate-policies'),
+  createValidatePolicy: (body) => request('/api/v1/validate-policies', { method: 'POST', body: JSON.stringify(body) }),
+  updateValidatePolicy: (id, body) => request(`/api/v1/validate-policies/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
+  deleteValidatePolicy: (id) => request(`/api/v1/validate-policies/${id}`, { method: 'DELETE' }),
   admissionMeta: () => request('/api/v1/admission/meta'),
   getCounters: (qs) => request(`/api/v1/counters${qs ? '?' + qs : ''}`),
   listUsage: (qs) => request(`/api/v1/usage${qs ? '?' + qs : ''}`),

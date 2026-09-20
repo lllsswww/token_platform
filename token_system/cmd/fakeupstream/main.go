@@ -111,6 +111,90 @@ func main() {
 			"usage": usage,
 		})
 	})
+	mux.HandleFunc("/v1/completions", func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var req map[string]any
+		_ = json.Unmarshal(raw, &req)
+		model, _ := req["model"].(string)
+		stream, _ := req["stream"].(bool)
+		prompt, _ := req["prompt"].(string)
+		text := "fake-upstream completion"
+		if prompt != "" {
+			text = "fake-upstream completion prompt=" + prompt
+		}
+		promptTokens := tokensOf(raw)
+		if promptTokens < 1 {
+			promptTokens = 1
+		}
+		completionTokens := tokensOf([]byte(text))
+		if completionTokens < 1 {
+			completionTokens = 1
+		}
+		usage := map[string]int{
+			"prompt_tokens":     promptTokens,
+			"completion_tokens": completionTokens,
+			"total_tokens":      promptTokens + completionTokens,
+		}
+		if stream {
+			w.Header().Set("Content-Type", "text/event-stream")
+			fl := w.(http.Flusher)
+			chunk, _ := json.Marshal(map[string]any{
+				"id":      "cmpl-fake",
+				"object":  "text_completion",
+				"choices": []map[string]any{{"index": 0, "text": text}},
+			})
+			_, _ = io.WriteString(w, "data: "+string(chunk)+"\n\n")
+			fl.Flush()
+			end, _ := json.Marshal(map[string]any{
+				"id":      "cmpl-fake",
+				"object":  "text_completion",
+				"choices": []map[string]any{{"index": 0, "text": "", "finish_reason": "stop"}},
+				"usage":   usage,
+			})
+			_, _ = io.WriteString(w, "data: "+string(end)+"\n\n")
+			fl.Flush()
+			_, _ = io.WriteString(w, "data: [DONE]\n\n")
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id":      "cmpl-fake",
+			"object":  "text_completion",
+			"created": time.Now().Unix(),
+			"model":   model,
+			"choices": []map[string]any{{
+				"index":         0,
+				"text":          text,
+				"finish_reason": "stop",
+			}},
+			"usage": usage,
+		})
+	})
+	mux.HandleFunc("/v1/embeddings", func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var req map[string]any
+		_ = json.Unmarshal(raw, &req)
+		model, _ := req["model"].(string)
+		promptTokens := tokensOf(raw)
+		if promptTokens < 1 {
+			promptTokens = 1
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"object": "list",
+			"data": []map[string]any{{
+				"object":    "embedding",
+				"embedding": []float64{0.01, 0.02, 0.03},
+				"index":     0,
+			}},
+			"model": model,
+			"usage": map[string]int{
+				"prompt_tokens":     promptTokens,
+				"completion_tokens": 0,
+				"total_tokens":      promptTokens,
+			},
+		})
+	})
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{"ok":true}`)

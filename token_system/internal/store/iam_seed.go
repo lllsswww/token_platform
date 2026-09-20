@@ -16,15 +16,17 @@ var capabilityCatalog = []capSeed{
 	{"playground.execute", "试调用", "playground"},
 	{"tenant.read", "查看租户", "tenant"},
 	{"tenant.write", "编辑租户", "tenant"},
-	{"token.read", "查看 Token", "token"},
-	{"token.issue", "签发 Token", "token"},
-	{"token.revoke", "吊销 Token", "token"},
+	{"token.read", "查看 API Key", "token"},
+	{"token.issue", "签发 API Key", "token"},
+	{"token.revoke", "吊销 API Key", "token"},
 	{"iam.read", "查看用户与角色", "iam"},
 	{"iam.write", "配置用户与角色", "iam"},
 	{"ratelimit.read", "查看限流", "ratelimit"},
 	{"ratelimit.write", "编辑限流", "ratelimit"},
 	{"quota.read", "查看配额", "quota"},
 	{"quota.write", "编辑配额", "quota"},
+	{"validate.read", "查看请求校验规则", "validate"},
+	{"validate.write", "编辑请求校验规则", "validate"},
 	{"channel.health.read", "查看渠道探活", "channel"},
 	{"route.weight.write", "调整映射权重", "route"},
 	{"usage.read", "查看用量", "usage"},
@@ -82,7 +84,7 @@ func readAndPlaygroundCodes() []string {
 
 func tenantUserCodes() []string {
 	return []string{
-		"token.read", "playground.execute", "ratelimit.read", "quota.read", "usage.read",
+		"token.read", "playground.execute", "ratelimit.read", "quota.read", "validate.read", "usage.read",
 		"account.read", "ledger.read",
 		"recharge.read", "order.read", "order.write", "bill.read",
 		"kb.read", "kb.write", "tool.read", "agent.read", "agent.write",
@@ -97,6 +99,7 @@ func tenantAdminCodes() []string {
 		"playground.execute",
 		"ratelimit.read", "ratelimit.write",
 		"quota.read", "quota.write",
+		"validate.read", "validate.write",
 		"usage.read",
 		"account.read", "ledger.read", "hold.read", "price.read",
 		"recharge.read", "order.read", "order.write", "bill.read",
@@ -107,7 +110,9 @@ func tenantAdminCodes() []string {
 
 func (s *Store) SeedIAM(bootstrapPasswordHash string) error {
 	for _, c := range capabilityCatalog {
-		if _, err := s.DB.Exec(`INSERT IGNORE INTO capability (code, name, module) VALUES (?, ?, ?)`, c.Code, c.Name, c.Module); err != nil {
+		if _, err := s.DB.Exec(`
+			INSERT INTO capability (code, name, module) VALUES (?, ?, ?)
+			ON DUPLICATE KEY UPDATE name = VALUES(name), module = VALUES(module)`, c.Code, c.Name, c.Module); err != nil {
 			return err
 		}
 	}

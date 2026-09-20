@@ -225,6 +225,26 @@ func TestPhase11AITables(t *testing.T) {
 	}
 }
 
+func TestPhase14ValidatePolicyTable(t *testing.T) {
+	body := tableDDL(schemaSQL, "request_validate_policy")
+	if body == "" {
+		t.Fatal("request_validate_policy missing")
+	}
+	for _, col := range []string{"scope", "scope_id", "max_tokens_limit", "temperature_min", "temperature_max", "allow_sse", "allow_tools", "allow_multimodal", "status"} {
+		if !strings.Contains(body, col) {
+			t.Fatalf("request_validate_policy missing %s", col)
+		}
+	}
+	tok := tableDDL(schemaSQL, "token")
+	if !strings.Contains(tok, "allowed_models") {
+		t.Fatal("token.allowed_models missing")
+	}
+	lower := strings.ToLower(tok)
+	if strings.Contains(lower, "rpm_limit") || strings.Contains(lower, "tpm_limit") {
+		t.Fatal("token must not execute rpm/tpm columns this phase")
+	}
+}
+
 func TestPhase13AdminAuditTable(t *testing.T) {
 	body := tableDDL(schemaSQL, "admin_audit")
 	if body == "" {

@@ -48,6 +48,15 @@ func (l *HTTPLoader) LoadSnapshot() (snapshot.Snapshot, error) {
 	if wire.Channels == nil {
 		wire.Channels = []snapshot.ChannelMeta{}
 	}
+	if wire.ValidatePolicies == nil {
+		wire.ValidatePolicies = []snapshot.ValidatePolicy{}
+	}
+	if wire.TokenScopes == nil {
+		wire.TokenScopes = []snapshot.TokenScope{}
+	}
+	if wire.OfflineModels == nil {
+		wire.OfflineModels = []string{}
+	}
 	for model, routes := range wire.Routes {
 		for i := range routes {
 			cred, err := l.Resolver.Resolve(routes[i].CredentialRef)

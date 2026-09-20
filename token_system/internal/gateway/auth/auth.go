@@ -70,6 +70,9 @@ func MiddlewareOpts(tokens tokenstore.Store, touch tokenstore.Toucher, opts Opti
 		case rec.Status == tokenstore.StatusRevoked:
 			httperr.TokenRevoked(c, rid)
 			return
+		case rec.Status == tokenstore.StatusFrozen:
+			httperr.TokenFrozen(c, rid)
+			return
 		case rec.ExpireAt != nil && !rec.ExpireAt.IsZero() && !time.Now().Before(*rec.ExpireAt):
 			httperr.TokenExpired(c, rid)
 			return

@@ -21,7 +21,7 @@
           <select v-model="form.scope" :disabled="!!form.id" @change="onScopeChange">
             <option v-if="canGlobal" value="global">全平台默认</option>
             <option value="tenant">租户</option>
-            <option value="token">Token / Key</option>
+            <option value="token">API Key</option>
           </select>
         </div>
         <div>
@@ -40,9 +40,9 @@
           </select>
         </div>
         <div v-if="form.scope === 'token'">
-          <label>Token</label>
+          <label>API Key</label>
           <select v-model.number="form.scope_id" required>
-            <option disabled value="0">请选择 Token</option>
+            <option disabled value="0">请选择 API Key</option>
             <option v-for="t in tokens" :key="t.id" :value="t.id">{{ t.name }} · sk-{{ t.token_prefix }}…</option>
           </select>
         </div>

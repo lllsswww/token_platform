@@ -562,3 +562,194 @@ func normalizeEnabled(s string) string {
 	}
 	return "enabled"
 }
+
+type validatePolicyWrite struct {
+	Scope           string   `json:"scope"`
+	ScopeID         int64    `json:"scope_id"`
+	MaxTokensLimit  *int64   `json:"max_tokens_limit"`
+	TemperatureMin  *float64 `json:"temperature_min"`
+	TemperatureMax  *float64 `json:"temperature_max"`
+	TopPMin         *float64 `json:"top_p_min"`
+	TopPMax         *float64 `json:"top_p_max"`
+	AllowSSE        *bool    `json:"allow_sse"`
+	AllowTools      *bool    `json:"allow_tools"`
+	AllowMultimodal *bool    `json:"allow_multimodal"`
+	Status          string   `json:"status"`
+}
+
+func (s *Server) listValidatePolicies(c *gin.Context) {
+	items, err := s.Store.ListValidatePolicies()
+	if err != nil {
+		fail(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if scopeID, scoped := s.scopeTenantID(c); scoped {
+		filtered := make([]store.ValidatePolicy, 0)
+		tokenIDs := s.tokenIDsOfTenant(scopeID)
+		for _, p := range items {
+			if s.validatePolicyVisible(p, scopeID, tokenIDs) {
+				filtered = append(filtered, p)
+			}
+		}
+		items = filtered
+	}
+	c.JSON(http.StatusOK, gin.H{"items": items})
+}
+
+func (s *Server) createValidatePolicy(c *gin.Context) {
+	var in validatePolicyWrite
+	if err := c.ShouldBindJSON(&in); err != nil {
+		fail(c, http.StatusBadRequest, "invalid json")
+		return
+	}
+	p, err := s.normalizeValidatePolicy(in)
+	if err != nil {
+		fail(c, http.StatusBadRequest, err.Error())
+		return
+	}
+	if s.denyPolicyWrite(c, p.Scope, p.ScopeID) {
+		return
+	}
+	id, err := s.Store.CreateValidatePolicy(p)
+	if err != nil {
+		if errors.Is(err, store.ErrDuplicate) {
+			fail(c, http.StatusConflict, "same scope already has a validate policy")
+			return
+		}
+		fail(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	out, err := s.Store.GetValidatePolicy(id)
+	if err != nil {
+		fail(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	c.JSON(http.StatusCreated, out)
+}
+
+func (s *Server) updateValidatePolicy(c *gin.Context) {
+	id, ok := pathID(c)
+	if !ok {
+		return
+	}
+	cur, err := s.Store.GetValidatePolicy(id)
+	if err != nil {
+		notFoundOr500(c, err)
+		return
+	}
+	if s.denyPolicyWrite(c, cur.Scope, cur.ScopeID) {
+		return
+	}
+	var in validatePolicyWrite
+	if err := c.ShouldBindJSON(&in); err != nil {
+		fail(c, http.StatusBadRequest, "invalid json")
+		return
+	}
+	p, err := s.normalizeValidatePolicy(in)
+	if err != nil {
+		fail(c, http.StatusBadRequest, err.Error())
+		return
+	}
+	p.ID = id
+	if s.denyPolicyWrite(c, p.Scope, p.ScopeID) {
+		return
+	}
+	if err := s.Store.UpdateValidatePolicy(p); err != nil {
+		if errors.Is(err, store.ErrDuplicate) {
+			fail(c, http.StatusConflict, "same scope already has a validate policy")
+			return
+		}
+		notFoundOr500(c, err)
+		return
+	}
+	out, err := s.Store.GetValidatePolicy(id)
+	if err != nil {
+		fail(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}
+
+func (s *Server) deleteValidatePolicy(c *gin.Context) {
+	id, ok := pathID(c)
+	if !ok {
+		return
+	}
+	cur, err := s.Store.GetValidatePolicy(id)
+	if err != nil {
+		notFoundOr500(c, err)
+		return
+	}
+	if s.denyPolicyWrite(c, cur.Scope, cur.ScopeID) {
+		return
+	}
+	if err := s.Store.DeleteValidatePolicy(id); err != nil {
+		notFoundOr500(c, err)
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
+
+func (s *Server) normalizeValidatePolicy(in validatePolicyWrite) (store.ValidatePolicy, error) {
+	scope := strings.ToLower(strings.TrimSpace(in.Scope))
+	switch scope {
+	case admission.ScopeGlobal, admission.ScopeTenant, admission.ScopeToken:
+	default:
+		return store.ValidatePolicy{}, errors.New("scope must be global, tenant or token")
+	}
+	scopeID := in.ScopeID
+	if scope == admission.ScopeGlobal {
+		scopeID = 0
+	} else if scopeID <= 0 {
+		return store.ValidatePolicy{}, errors.New("scope_id is required")
+	}
+	if err := s.ensureScopeExists(scope, scopeID); err != nil {
+		return store.ValidatePolicy{}, err
+	}
+	if in.MaxTokensLimit != nil && *in.MaxTokensLimit < 1 {
+		return store.ValidatePolicy{}, errors.New("max_tokens_limit must be >= 1")
+	}
+	if in.TemperatureMin != nil && in.TemperatureMax != nil && *in.TemperatureMin > *in.TemperatureMax {
+		return store.ValidatePolicy{}, errors.New("temperature_min must be <= temperature_max")
+	}
+	if in.TopPMin != nil && in.TopPMax != nil && *in.TopPMin > *in.TopPMax {
+		return store.ValidatePolicy{}, errors.New("top_p_min must be <= top_p_max")
+	}
+	allowSSE, allowTools, allowMulti := true, true, true
+	if in.AllowSSE != nil {
+		allowSSE = *in.AllowSSE
+	}
+	if in.AllowTools != nil {
+		allowTools = *in.AllowTools
+	}
+	if in.AllowMultimodal != nil {
+		allowMulti = *in.AllowMultimodal
+	}
+	return store.ValidatePolicy{
+		Scope:           scope,
+		ScopeID:         scopeID,
+		MaxTokensLimit:  in.MaxTokensLimit,
+		TemperatureMin:  in.TemperatureMin,
+		TemperatureMax:  in.TemperatureMax,
+		TopPMin:         in.TopPMin,
+		TopPMax:         in.TopPMax,
+		AllowSSE:        allowSSE,
+		AllowTools:      allowTools,
+		AllowMultimodal: allowMulti,
+		Status:          normalizeEnabled(in.Status),
+	}, nil
+}
+
+func (s *Server) validatePolicyVisible(p store.ValidatePolicy, tenantID int64, tokenIDs map[int64]struct{}) bool {
+	switch p.Scope {
+	case admission.ScopeGlobal:
+		return true
+	case admission.ScopeTenant:
+		return p.ScopeID == tenantID
+	case admission.ScopeToken:
+		_, ok := tokenIDs[p.ScopeID]
+		return ok
+	default:
+		return false
+	}
+}

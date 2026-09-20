@@ -5,20 +5,56 @@ import "encoding/json"
 // Snapshot is the in-memory config the gateway reads on the hot path.
 // Gateway never queries business SQL; it only swaps this structure.
 type Snapshot struct {
-	Version       string                   `json:"version"`
-	Routes        map[string][]RouteTarget `json:"routes"`
-	RateLimits    []RateLimitRule          `json:"rate_limits"`
-	Quotas        []QuotaRule              `json:"quotas"`
-	LimitCombine  string                   `json:"limit_combine,omitempty"`
-	RouteSelector string                   `json:"route_selector,omitempty"`
-	Channels      []ChannelMeta            `json:"channels,omitempty"`
-	TenantScopes  []TenantScope            `json:"tenant_scopes,omitempty"`
+	Version          string                   `json:"version"`
+	Routes           map[string][]RouteTarget `json:"routes"`
+	RateLimits       []RateLimitRule          `json:"rate_limits"`
+	Quotas           []QuotaRule              `json:"quotas"`
+	LimitCombine     string                   `json:"limit_combine,omitempty"`
+	RouteSelector    string                   `json:"route_selector,omitempty"`
+	Channels         []ChannelMeta            `json:"channels,omitempty"`
+	TenantScopes     []TenantScope            `json:"tenant_scopes,omitempty"`
+	TokenScopes      []TokenScope             `json:"token_scopes,omitempty"`
+	OfflineModels    []string                 `json:"offline_models,omitempty"`
+	ValidatePolicies []ValidatePolicy         `json:"validate_policies,omitempty"`
 }
 
 // TenantScope is written after provisioning. Empty Models means no extra restriction.
 type TenantScope struct {
 	TenantID int64    `json:"tenant_id"`
 	Models   []string `json:"models,omitempty"`
+}
+
+// TokenScope is the Token-level public_model allow list. Empty Models means no extra restriction.
+type TokenScope struct {
+	TokenID int64    `json:"token_id"`
+	Models  []string `json:"models,omitempty"`
+}
+
+// ValidatePolicy is a range / feature-flag rule pushed into the snapshot.
+// Null numeric fields mean "not set on this row". Bools are always present.
+type ValidatePolicy struct {
+	Scope           string   `json:"scope"`
+	ScopeID         int64    `json:"scope_id"`
+	MaxTokensLimit  *int64   `json:"max_tokens_limit,omitempty"`
+	TemperatureMin  *float64 `json:"temperature_min,omitempty"`
+	TemperatureMax  *float64 `json:"temperature_max,omitempty"`
+	TopPMin         *float64 `json:"top_p_min,omitempty"`
+	TopPMax         *float64 `json:"top_p_max,omitempty"`
+	AllowSSE        bool     `json:"allow_sse"`
+	AllowTools      bool     `json:"allow_tools"`
+	AllowMultimodal bool     `json:"allow_multimodal"`
+}
+
+// ResolvedValidate is the overlay of global → tenant → token policies.
+type ResolvedValidate struct {
+	MaxTokensLimit  *int64
+	TemperatureMin  *float64
+	TemperatureMax  *float64
+	TopPMin         *float64
+	TopPMax         *float64
+	AllowSSE        bool
+	AllowTools      bool
+	AllowMultimodal bool
 }
 
 // RateLimitRule is an enabled threshold. ScopeID is 0 for global.
@@ -83,11 +119,101 @@ func (s *Snapshot) ModelsOf(tenantID int64) []string {
 	return nil
 }
 
+func (s *Snapshot) TokenModels(tokenID int64) []string {
+	if s == nil || tokenID <= 0 {
+		return nil
+	}
+	for _, sc := range s.TokenScopes {
+		if sc.TokenID == tokenID {
+			return sc.Models
+		}
+	}
+	return nil
+}
+
+func (s *Snapshot) IsOffline(publicModel string) bool {
+	if s == nil || publicModel == "" {
+		return false
+	}
+	for _, m := range s.OfflineModels {
+		if m == publicModel {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Snapshot) ModelAuthorized(tenantID, tokenID int64, publicModel string) bool {
+	if !containsOrEmpty(s.ModelsOf(tenantID), publicModel) {
+		return false
+	}
+	return containsOrEmpty(s.TokenModels(tokenID), publicModel)
+}
+
+func containsOrEmpty(list []string, model string) bool {
+	if len(list) == 0 {
+		return true
+	}
+	for _, m := range list {
+		if m == model {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Snapshot) ResolveValidate(tenantID, tokenID int64) ResolvedValidate {
+	out := ResolvedValidate{AllowSSE: true, AllowTools: true, AllowMultimodal: true}
+	if s == nil {
+		return out
+	}
+	apply := func(scope string, id int64) {
+		for _, p := range s.ValidatePolicies {
+			if p.Scope == scope && p.ScopeID == id {
+				mergeValidate(&out, p)
+			}
+		}
+	}
+	apply("global", 0)
+	if tenantID > 0 {
+		apply("tenant", tenantID)
+	}
+	if tokenID > 0 {
+		apply("token", tokenID)
+	}
+	return out
+}
+
+func mergeValidate(dst *ResolvedValidate, p ValidatePolicy) {
+	if p.MaxTokensLimit != nil {
+		dst.MaxTokensLimit = p.MaxTokensLimit
+	}
+	if p.TemperatureMin != nil {
+		dst.TemperatureMin = p.TemperatureMin
+	}
+	if p.TemperatureMax != nil {
+		dst.TemperatureMax = p.TemperatureMax
+	}
+	if p.TopPMin != nil {
+		dst.TopPMin = p.TopPMin
+	}
+	if p.TopPMax != nil {
+		dst.TopPMax = p.TopPMax
+	}
+	dst.AllowSSE = p.AllowSSE
+	dst.AllowTools = p.AllowTools
+	dst.AllowMultimodal = p.AllowMultimodal
+}
+
 func Empty() Snapshot {
 	return Snapshot{
-		Version:    "0",
-		Routes:     map[string][]RouteTarget{},
-		RateLimits: []RateLimitRule{},
-		Quotas:     []QuotaRule{},
+		Version:          "0",
+		Routes:           map[string][]RouteTarget{},
+		RateLimits:       []RateLimitRule{},
+		Quotas:           []QuotaRule{},
+		TenantScopes:     []TenantScope{},
+		TokenScopes:      []TokenScope{},
+		OfflineModels:    []string{},
+		ValidatePolicies: []ValidatePolicy{},
 	}
 }

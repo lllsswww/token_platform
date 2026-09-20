@@ -44,7 +44,7 @@ active --轮换--> rotating（旧+新）--宽限结束只留新--> active
 
 - Token 可空 `ip_allowlist`（CIDR 数组 JSON）。空=不限制。
 - 从 `X-Forwarded-For` 最左或直接 RemoteAddr 取客户端 IP，规则写进配置（不要两种混用）。
-- 未命中 403 `TOKEN_IP_DENIED`。
+- 未命中 403 `IP_NOT_ALLOWED`（与架构 G1 / 阶段02 口径一致，不要新造 `TOKEN_IP_DENIED`）。
 
 ### 3.3 黑名单
 
@@ -68,7 +68,7 @@ active --轮换--> rotating（旧+新）--宽限结束只留新--> active
 | `internal/tokenstore` | 缓存元数据；吊销删缓存 | 缓存字段加 status、cidrs、rotate_peer_hash |
 | Auth 中间件 | invalid/expired/revoked/tenant inactive | 加 frozen、ip、blacklist、rotating |
 
-禁止明文 Key 入访问日志、审计详情、Kafka usage 消息。
+禁止明文 Key 入访问日志、审计详情、Kafka usage 消息。Auth 只做身份（G1），不做 TLS、不读余额。TLS 在 Ingress。
 
 ## 5. 数据设计
 
@@ -99,7 +99,8 @@ token:blacklist:{hash}       存在即拒绝
 | 401 | TOKEN_FROZEN | frozen |
 | 401 | TOKEN_EXPIRED | expire_at 已过或 status=expired（已有码则复用） |
 | 401 | TOKEN_REVOKED | 已有 |
-| 403 | TOKEN_IP_DENIED | CIDR 未命中 |
+| 403 | IP_NOT_ALLOWED | CIDR 未命中 |
+| 403 | BLACKLISTED | 命中平台黑名单 |
 | 401 | TOKEN_PENDING_LIMIT | 仅当配置「pending 禁止调用」时；默认 pending 允许调用 |
 
 ## 6. 可扩展性

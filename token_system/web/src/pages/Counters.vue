@@ -15,7 +15,7 @@
         </select>
       </label>
       <label class="inline-filter">
-        <span class="muted">Token</span>
+        <span class="muted">API Key</span>
         <select v-model.number="tokenId" @change="refresh">
           <option :value="0">不指定</option>
           <option v-for="t in tokensForTenant" :key="t.id" :value="t.id">{{ t.name }} · sk-{{ t.token_prefix }}…</option>
@@ -86,7 +86,7 @@ function layerLabel(card) {
   if (card.unlimited) return '未配置规则'
   if (card.scope === 'global') return '全平台'
   if (card.scope === 'tenant') return `租户 #${card.scope_id}`
-  if (card.scope === 'token') return `Key #${card.scope_id}`
+  if (card.scope === 'token') return `API Key #${card.scope_id}`
   return ''
 }
 

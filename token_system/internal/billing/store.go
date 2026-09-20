@@ -199,21 +199,38 @@ func (s *Store) UsageByRequest(ctx context.Context, requestID string) (prompt, c
 type UsageFact struct {
 	PromptTokens     int64
 	CompletionTokens int64
+	TotalTokens      int64
 	Model            string
 	SKUCode          string
 	ResourceID       string
 	TenantID         int64
 	Extra            []byte
+	StatusCode       int
+	UsageIncomplete  bool
+}
+
+func (f UsageFact) tokenCount() int64 {
+	if f.TotalTokens > 0 {
+		return f.TotalTokens
+	}
+	n := f.PromptTokens + f.CompletionTokens
+	if n < 0 {
+		return 0
+	}
+	return n
 }
 
 func (s *Store) UsageFact(ctx context.Context, requestID string) (UsageFact, error) {
 	var f UsageFact
 	var model, sku, resource sql.NullString
 	var extra sql.NullString
+	var incomplete int
 	err := s.DB.QueryRowContext(ctx, `
-		SELECT prompt_tokens, completion_tokens, model, IFNULL(sku_code, ''), IFNULL(resource_id, ''), tenant_id, extra_usage
+		SELECT prompt_tokens, completion_tokens, total_tokens, model, IFNULL(sku_code, ''), IFNULL(resource_id, ''),
+		       tenant_id, extra_usage, status_code, usage_incomplete
 		FROM usage_event WHERE request_id = ?`, requestID).Scan(
-		&f.PromptTokens, &f.CompletionTokens, &model, &sku, &resource, &f.TenantID, &extra)
+		&f.PromptTokens, &f.CompletionTokens, &f.TotalTokens, &model, &sku, &resource,
+		&f.TenantID, &extra, &f.StatusCode, &incomplete)
 	if err != nil {
 		return UsageFact{}, err
 	}
@@ -229,6 +246,7 @@ func (s *Store) UsageFact(ctx context.Context, requestID string) (UsageFact, err
 	if extra.Valid {
 		f.Extra = []byte(extra.String)
 	}
+	f.UsageIncomplete = incomplete != 0
 	return f, nil
 }
 

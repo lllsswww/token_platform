@@ -1,6 +1,6 @@
 <template>
   <section class="card">
-    <p class="lead tight">网关地址 <span class="mono">{{ gatewayURL }}</span>。模型是客户选的推理模型；知识库是可选资料。勾选知识库后走 RAG，生成模型仍用你选的那个。</p>
+    <p class="lead tight">网关地址 <span class="mono">{{ gatewayURL }}</span>。chat / completions / embeddings 走同一套中间件。知识库只在 chat 下可用。</p>
     <div v-if="error" class="alert err">{{ error }}</div>
 
     <form @submit.prevent="send">
@@ -32,21 +32,30 @@
           </datalist>
         </div>
         <div>
+          <label>协议</label>
+          <select v-model="protocol">
+            <option value="chat">chat/completions</option>
+            <option value="completions">completions</option>
+            <option value="embeddings">embeddings</option>
+          </select>
+        </div>
+        <div>
           <label>知识库</label>
-          <select v-model="kbId" :disabled="!canUseKB">
+          <select v-model="kbId" :disabled="!canUseKB || protocol !== 'chat'">
             <option value="">不使用</option>
             <option v-for="kb in knowledgeBases" :key="kb.id" :value="String(kb.id)" :disabled="kb.index_status !== 'ready'">
               {{ kb.name }}{{ kb.index_status === 'ready' ? '' : '（未就绪）' }}
             </option>
           </select>
-          <p class="muted tiny" v-if="!canUseKB">当前账号没有知识库权限，只能直连对话。</p>
+          <p class="muted tiny" v-if="protocol !== 'chat'">知识库只用于 chat。</p>
+          <p class="muted tiny" v-else-if="!canUseKB">当前账号没有知识库权限，只能直连对话。</p>
           <p class="muted tiny" v-else-if="!knowledgeBases.length">还没有知识库。到知识库页创建并上传文档。</p>
           <p class="muted tiny" v-else-if="kbId">勾选后，左边选的是用来生成回答的模型，可以随时换。</p>
         </div>
         <div>
           <label>模式</label>
           <label class="check" style="margin-top: 8px;">
-            <input v-model="stream" type="checkbox" />
+            <input v-model="stream" type="checkbox" :disabled="protocol === 'embeddings'" />
             SSE 流式（结束帧再取 usage）
           </label>
         </div>
@@ -147,6 +156,7 @@ const canUseKB = computed(() => hasCap('kb.read'))
 
 const models = ref([])
 const model = ref('')
+const protocol = ref('chat')
 const kbId = ref('')
 const knowledgeBases = ref([])
 const apiKey = ref('')
@@ -244,18 +254,27 @@ async function send() {
   try {
     const key = apiKey.value.trim()
     sessionStorage.setItem('playground_key', key)
-    const payload = {
-      model: model.value,
-      messages: [{ role: 'user', content: prompt.value }],
-      stream: stream.value,
+    const useStream = protocol.value !== 'embeddings' && stream.value
+    const payload = { model: model.value }
+    let path = '/v1/chat/completions'
+    if (protocol.value === 'completions') {
+      path = '/v1/completions'
+      payload.prompt = prompt.value
+      payload.stream = useStream
+    } else if (protocol.value === 'embeddings') {
+      path = '/v1/embeddings'
+      payload.input = prompt.value
+    } else {
+      payload.messages = [{ role: 'user', content: prompt.value }]
+      payload.stream = useStream
+      if (kbId.value) {
+        const entry = await api.getAIEntry()
+        payload.generation_model = model.value
+        payload.knowledge_base_id = Number(kbId.value)
+        payload.model = entry.public_model
+      }
     }
-    if (kbId.value) {
-      const entry = await api.getAIEntry()
-      payload.generation_model = model.value
-      payload.knowledge_base_id = Number(kbId.value)
-      payload.model = entry.public_model
-    }
-    const res = await fetch(`${gatewayURL}/v1/chat/completions`, {
+    const res = await fetch(`${gatewayURL}${path}`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -267,7 +286,7 @@ async function send() {
     meta.value.status = res.status
     meta.value.requestId = res.headers.get('X-Request-Id') || ''
     meta.value.channel = res.headers.get('X-Target-Channel') || ''
-    if (stream.value) {
+    if (useStream) {
       const reader = res.body.getReader()
       const dec = new TextDecoder()
       let text = ''
@@ -297,6 +316,10 @@ async function send() {
         else if (code === 'PRICE_UNAVAILABLE') error.value = '该模型还没有已发布的价格，请先到价格页发布。'
         else if (code === 'AGENT_STEP_LIMITED') error.value = 'Agent 超过步数上限，已停止。到 Agent 页调大 max_steps。'
         else if (code === 'KNOWLEDGE_BASE_UNAVAILABLE') error.value = '知识库未就绪或检索失败。请先把文档索引到「就绪」。'
+        else if (code === 'VALIDATION_ERROR') error.value = data.error.message || '参数超出校验规则，请求未转发。'
+        else if (code === 'MODEL_NOT_AUTHORIZED') error.value = '当前 Key 未被授权调用该模型。'
+        else if (code === 'MODEL_OFFLINE') error.value = '该模型已下架，不是探活失败。'
+        else if (code === 'INVALID_REQUEST') error.value = data.error.message || '请求格式不合法。'
         else error.value = code
       }
       if (res.ok) {

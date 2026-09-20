@@ -1,8 +1,8 @@
 # 建设路径
 
-按阶段 01→13 顺序落地。**表名、字段、枚举以本目录阶段文为准**，不要按 [`字段汇总.md`](../字段汇总.md) 直接建表。字段汇总只作需求溯源。
+按阶段 01→13 顺序落地。**表名、字段、枚举以本目录阶段文为准**，不要按 [`字段汇总.md`](../字段汇总.md) 直接建表。字段汇总只作需求溯源。热路径与闸门口径以 [`API-Gateway统一请求处理流程.md`](../API-Gateway统一请求处理流程.md)（V2.3）为准。
 
-0→1 之后仍要补的能力见 [0到1完成后-待实现能力.md](0到1完成后-待实现能力.md)。**可施工拆分（阶段14–36）在 [1到N/](1到N/README.md)**，提示词：[1到N/阶段提示词.md](1到N/阶段提示词.md)。尚未改进行阶段文的其它优化点见 [其余待优化项.md](其余待优化项.md)。落地时按阶段复制提示词：[阶段提示词.md](阶段提示词.md)。
+0→1 之后仍要补的能力见 [0到1完成后-待实现能力.md](0到1完成后-待实现能力.md)。**01–13 已执行完毕**，相对 V2.3 的读法与骨架增量见 [0到1完成后-架构口径补充.md](0到1完成后-架构口径补充.md)，不要改写已落地阶段原文。**可施工拆分（阶段14–36）在 [1到N/](1到N/README.md)**，提示词：[1到N/阶段提示词.md](1到N/阶段提示词.md)。尚未改进行阶段文的其它优化点见 [其余待优化项.md](其余待优化项.md)。落地时按阶段复制提示词：[阶段提示词.md](阶段提示词.md)。
 
 ---
 
@@ -74,7 +74,7 @@
 | 快照中无该 `public_model`，或没有任何 enabled 映射 | 404 | `MODEL_NOT_FOUND` | Validate（阶段01 起） |
 | 有 enabled 映射，健康过滤后为空 | 503 | `SERVICE_UNAVAILABLE` | RoutePicker（阶段05） |
 
-白名单、参数范围、内容安全仍是 Validate 空槽的后续能力，见待实现。
+白名单、参数范围见 [1→N 14](1到N/阶段14-请求预校验与协议子集.md)。内容安全拆成输入（Validate 之后、Route 之前）与输出（Forward 响应路径），见 [1→N 15](1到N/阶段15-内容安全.md)。
 
 ---
 
@@ -131,13 +131,15 @@
 | `ledger.type` | HOLD / CHARGE / RELEASE | 08 三值；**09 加 TOPUP** | 赠送/抵扣另开类型见 [1→N 23](1到N/阶段23-赠送额度与套餐抵扣.md)，不要复用 CHARGE |
 | `idempotency_record.idem_type` | billing/payment/kyc_callback/provisioning | recharge/payment/order/bill_job | KYC 见 [1→N 26](1到N/阶段26-KYC与签约主体.md)；开通见 [32](1到N/阶段32-真网络与存储交付.md) |
 | `order.status` | pending_payment/paid/processing/active/closed/refunded | `created` → `paid` → `completed` | 开通编排补 processing；退款见 [1→N 17](1到N/阶段17-真支付.md) |
-| `channel_type` | 自建 vLLM/SGLang、第三方、自定义 | `openai_compat` / `self_hosted` / `custom` | 仅登记，网关不按类型写死 URL |
+| `channel_type` | 自建 vLLM/SGLang、第三方、自定义 | `openai_compat` / `self_hosted` / `custom` | 可登记 `ai_platform` 作分类；网关仍按 URL Forward，不按类型写死。内部回打跳过二次 Freeze |
 
 ---
 
 ## 错误码：本目录已规定 vs 仍空着
 
-阶段文已给出的码以各阶段「本阶段错误码」为准。G3 最小集从阶段01 起生效：
+阶段文已给出的码以各阶段「本阶段错误码」为准；与 V2.3 冲突时以 [架构文档](../API-Gateway统一请求处理流程.md) 第 10 节 + [口径补充](0到1完成后-架构口径补充.md) 为准。G3 最小集从阶段01 起生效：
 
 - `MODEL_NOT_FOUND`（404）— 映射不存在
-- 其余 G3（`INVALID_REQUEST`、`VALIDATION_ERROR`、`MODEL_NOT_AUTHORIZED`、`MODEL_OFFLINE`）与内容安全码见 [1→N 14](1到N/阶段14-请求预校验与协议子集.md) / [15](1到N/阶段15-内容安全.md) / [其余待优化项.md](其余待优化项.md)
+- 其余 G3（`INVALID_REQUEST`、`VALIDATION_ERROR`、`MODEL_NOT_AUTHORIZED`、`MODEL_OFFLINE` **403**）见 [1→N 14](1到N/阶段14-请求预校验与协议子集.md)
+- 内容安全：`CONTENT_BLOCKED` / `CONTENT_RISKY` / `OUTPUT_BLOCKED`（403）见 [1→N 15](1到N/阶段15-内容安全.md)
+- `402 INSUFFICIENT_BALANCE`、`403 CREDIT_LIMIT_EXCEEDED` 由 Freeze 返回，不是 G2

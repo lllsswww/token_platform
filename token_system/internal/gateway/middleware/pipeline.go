@@ -17,6 +17,7 @@ import (
 	"token_system/internal/gateway/gwctx"
 	"token_system/internal/gateway/holder"
 	"token_system/internal/gateway/routepicker"
+	"token_system/internal/gateway/validate"
 	"token_system/internal/httperr"
 	"token_system/internal/observe"
 	"token_system/internal/routing"
@@ -91,9 +92,7 @@ func inferGate(status int) string {
 		return "auth"
 	case http.StatusTooManyRequests:
 		return "ratelimit"
-	case http.StatusForbidden:
-		return "quota"
-	case http.StatusNotFound:
+	case http.StatusBadRequest, http.StatusUnprocessableEntity, http.StatusNotFound:
 		return "validate"
 	case http.StatusServiceUnavailable:
 		return "route"
@@ -413,39 +412,47 @@ func estimateTokens(raw []byte, fallback int64) int64 {
 }
 
 func Validate(h *holder.Holder) gin.HandlerFunc {
+	return ValidateWith(h, validate.Default())
+}
+
+func ValidateWith(h *holder.Holder, checker validate.Checker) gin.HandlerFunc {
+	if checker == nil {
+		checker = validate.Default()
+	}
 	return func(c *gin.Context) {
 		gwctx.SetGate(c, "validate")
+		rid := gwctx.RequestID(c)
 		raw := peekBody(c)
-		if raw == nil && c.Request.Body != nil {
-			httperr.ModelNotFound(c, gwctx.RequestID(c))
+		if raw == nil {
+			httperr.InvalidRequest(c, rid, "failed to read request body")
 			return
 		}
-		var req chatRequest
-		_ = json.Unmarshal(raw, &req)
-		list := h.Get().Enabled(req.Model)
-		if len(list) == 0 {
-			httperr.ModelNotFound(c, gwctx.RequestID(c))
-			return
+		res := checker.Check(h.Get(), validate.Request{
+			Path:     c.Request.URL.Path,
+			Body:     raw,
+			TenantID: gwctx.TenantID(c),
+			TokenID:  gwctx.TokenID(c),
+			Internal: gwctx.InternalStep(c),
+		})
+		if res.Model != "" {
+			c.Set(gwctx.PublicModelKey, res.Model)
 		}
-		c.Set(gwctx.PublicModelKey, req.Model)
-		gwctx.Mark(c, "validate")
-		if !gwctx.InternalStep(c) {
-			if tenantID := gwctx.TenantID(c); tenantID > 0 {
-				if allowed := h.Get().ModelsOf(tenantID); len(allowed) > 0 {
-					ok := false
-					for _, m := range allowed {
-						if m == req.Model {
-							ok = true
-							break
-						}
-					}
-					if !ok {
-						httperr.ModelNotAuthorized(c, gwctx.RequestID(c))
-						return
-					}
-				}
+		if !res.OK() {
+			switch res.Code {
+			case httperr.CodeInvalidRequest:
+				httperr.InvalidRequest(c, rid, res.Msg)
+			case httperr.CodeValidationError:
+				httperr.ValidationError(c, rid, res.Msg)
+			case httperr.CodeModelNotAuthorized:
+				httperr.ModelNotAuthorized(c, rid)
+			case httperr.CodeModelOffline:
+				httperr.ModelOffline(c, rid)
+			default:
+				httperr.ModelNotFound(c, rid)
 			}
+			return
 		}
+		gwctx.Mark(c, "validate")
 		c.Next()
 	}
 }

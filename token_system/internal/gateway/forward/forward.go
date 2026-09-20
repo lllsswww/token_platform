@@ -13,6 +13,7 @@ import (
 
 	"token_system/internal/gateway/gwctx"
 	"token_system/internal/httperr"
+	"token_system/internal/snapshot"
 	"token_system/internal/usage"
 
 	"github.com/gin-gonic/gin"
@@ -65,13 +66,14 @@ func (f *Forwarder) Handle(c *gin.Context) {
 	if target.TimeoutMs > 0 {
 		timeout = time.Duration(target.TimeoutMs) * time.Millisecond
 	}
-	url := strings.TrimRight(target.BaseURL, "/") + "/chat/completions"
+	url := joinUpstream(target.BaseURL, c.Request.URL.Path)
 	ctx, cancel := context.WithTimeout(c.Request.Context(), timeout)
 	defer cancel()
 
 	upReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
 		httperr.Write(c, http.StatusBadGateway, httperr.CodeBadGateway, "failed to build upstream request", rid)
+		f.emitComplete(c, target, http.StatusBadGateway, nil, "", false)
 		return
 	}
 	copyHeaders(c.Request.Header, upReq.Header)
@@ -97,11 +99,16 @@ func (f *Forwarder) Handle(c *gin.Context) {
 
 	resp, err := f.Client.Do(upReq)
 	if err != nil {
+		status := http.StatusBadGateway
+		code := httperr.CodeBadGateway
+		msg := "upstream unreachable"
 		if errors.Is(err, context.DeadlineExceeded) || isTimeout(err) {
-			httperr.Write(c, http.StatusGatewayTimeout, httperr.CodeGatewayTimeout, "upstream timeout", rid)
-			return
+			status = http.StatusGatewayTimeout
+			code = httperr.CodeGatewayTimeout
+			msg = "upstream timeout"
 		}
-		httperr.Write(c, http.StatusBadGateway, httperr.CodeBadGateway, "upstream unreachable", rid)
+		httperr.Write(c, status, code, msg, rid)
+		f.emitComplete(c, target, status, nil, "", false)
 		return
 	}
 	defer resp.Body.Close()
@@ -121,12 +128,10 @@ func (f *Forwarder) Handle(c *gin.Context) {
 	capture := &limitedBuffer{limit: captureLimit}
 	src := io.TeeReader(resp.Body, capture)
 	buf := make([]byte, 32*1024)
-	copyOK := true
 	for {
 		n, readErr := src.Read(buf)
 		if n > 0 {
 			if _, werr := c.Writer.Write(buf[:n]); werr != nil {
-				copyOK = false
 				break
 			}
 			if flusher, ok := c.Writer.(http.Flusher); ok {
@@ -134,38 +139,64 @@ func (f *Forwarder) Handle(c *gin.Context) {
 			}
 		}
 		if readErr != nil {
-			if !errors.Is(readErr, io.EOF) {
-				copyOK = false
-			}
 			break
 		}
 	}
-	if copyOK && f.OnComplete != nil {
-		latency := int64(0)
-		if start := gwctx.StartAt(c); !start.IsZero() {
-			latency = time.Since(start).Milliseconds()
-		}
-		stream := strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream")
-		f.OnComplete(usage.CompleteInfo{
-			RequestID:       rid,
-			TenantID:        gwctx.TenantID(c),
-			TokenID:         gwctx.TokenID(c),
-			Model:           gwctx.PublicModel(c),
-			ChannelID:       target.ChannelID,
-			StatusCode:      resp.StatusCode,
-			LatencyMs:       latency,
-			IsRetry:         gwctx.IsRetry(c),
-			SourceIP:        c.ClientIP(),
-			Body:            capture.bytes(),
-			ContentType:     resp.Header.Get("Content-Type"),
-			Stream:          stream,
-			EstimatedTokens: gwctx.EstimatedTokens(c),
-			RateWindow:      gwctx.RateWindow(c),
-			CreatedAt:       time.Now().UTC(),
-			InternalStep:    gwctx.InternalStep(c),
-			ParentRequestID: gwctx.ParentRequestID(c),
-		})
+	stream := strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream")
+	f.emitComplete(c, target, resp.StatusCode, capture.bytes(), resp.Header.Get("Content-Type"), stream)
+}
+
+func (f *Forwarder) emitComplete(c *gin.Context, target snapshot.RouteTarget, status int, body []byte, contentType string, stream bool) {
+	if f == nil || f.OnComplete == nil {
+		return
 	}
+	latency := int64(0)
+	if start := gwctx.StartAt(c); !start.IsZero() {
+		latency = time.Since(start).Milliseconds()
+	}
+	f.OnComplete(usage.CompleteInfo{
+		RequestID:       gwctx.RequestID(c),
+		TenantID:        gwctx.TenantID(c),
+		TokenID:         gwctx.TokenID(c),
+		Model:           gwctx.PublicModel(c),
+		ChannelID:       target.ChannelID,
+		StatusCode:      status,
+		LatencyMs:       latency,
+		IsRetry:         gwctx.IsRetry(c),
+		SourceIP:        c.ClientIP(),
+		Body:            body,
+		ContentType:     contentType,
+		Stream:          stream,
+		EstimatedTokens: gwctx.EstimatedTokens(c),
+		RateWindow:      gwctx.RateWindow(c),
+		CreatedAt:       time.Now().UTC(),
+		InternalStep:    gwctx.InternalStep(c),
+		ParentRequestID: gwctx.ParentRequestID(c),
+	})
+}
+
+// joinUpstream appends the client path relative to /v1 onto base_url.
+// base_url already contains /v1; do not append the full /v1/... path again.
+func joinUpstream(baseURL, reqPath string) string {
+	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	path := strings.TrimSpace(reqPath)
+	rel := path
+	switch {
+	case strings.HasPrefix(path, "/v1/"):
+		rel = strings.TrimPrefix(path, "/v1/")
+	case path == "/v1":
+		rel = ""
+	case strings.HasPrefix(path, "/"):
+		rel = strings.TrimPrefix(path, "/")
+	}
+	rel = strings.Trim(rel, "/")
+	if rel == "" {
+		rel = "chat/completions"
+	}
+	if base == "" {
+		return "/" + rel
+	}
+	return base + "/" + rel
 }
 
 type limitedBuffer struct {

@@ -9,12 +9,14 @@ import (
 
 const (
 	CodeModelNotFound            = "MODEL_NOT_FOUND"
+	CodeInvalidRequest           = "INVALID_REQUEST"
 	CodeBadGateway               = "BAD_GATEWAY"
 	CodeGatewayTimeout           = "GATEWAY_TIMEOUT"
 	CodeServiceUnavailable       = "SERVICE_UNAVAILABLE"
 	CodeTokenInvalid             = "TOKEN_INVALID"
 	CodeTokenExpired             = "TOKEN_EXPIRED"
 	CodeTokenRevoked             = "TOKEN_REVOKED"
+	CodeTokenFrozen              = "TOKEN_FROZEN"
 	CodeTenantInactive           = "TENANT_INACTIVE"
 	CodeRateLimited              = "RATE_LIMITED"
 	CodeQuotaExceeded            = "QUOTA_EXCEEDED"
@@ -29,6 +31,8 @@ const (
 	CodeInsufficientInventory    = "INSUFFICIENT_RESOURCE_INVENTORY"
 	CodeSKUOffShelf              = "SKU_OFF_SHELF"
 	CodeModelNotAuthorized       = "MODEL_NOT_AUTHORIZED"
+	CodeValidationError          = "VALIDATION_ERROR"
+	CodeModelOffline             = "MODEL_OFFLINE"
 )
 
 type Body struct {
@@ -63,6 +67,13 @@ func ModelNotFound(c *gin.Context, requestID string) {
 	Abort(c, http.StatusNotFound, CodeModelNotFound, "model not found or has no enabled mapping", requestID)
 }
 
+func InvalidRequest(c *gin.Context, requestID, message string) {
+	if message == "" {
+		message = "invalid request"
+	}
+	Abort(c, http.StatusBadRequest, CodeInvalidRequest, message, requestID)
+}
+
 func TokenInvalid(c *gin.Context, requestID string) {
 	Abort(c, http.StatusUnauthorized, CodeTokenInvalid, "missing or invalid api key", requestID)
 }
@@ -73,6 +84,10 @@ func TokenExpired(c *gin.Context, requestID string) {
 
 func TokenRevoked(c *gin.Context, requestID string) {
 	Abort(c, http.StatusUnauthorized, CodeTokenRevoked, "api key revoked", requestID)
+}
+
+func TokenFrozen(c *gin.Context, requestID string) {
+	Abort(c, http.StatusUnauthorized, CodeTokenFrozen, "api key is frozen", requestID)
 }
 
 func TenantInactive(c *gin.Context, requestID string) {
@@ -139,4 +154,15 @@ func SKUOffShelf(c *gin.Context, requestID string) {
 
 func ModelNotAuthorized(c *gin.Context, requestID string) {
 	Abort(c, http.StatusForbidden, CodeModelNotAuthorized, "model is not in the tenant allow list", requestID)
+}
+
+func ValidationError(c *gin.Context, requestID, message string) {
+	if message == "" {
+		message = "request failed validation"
+	}
+	Abort(c, http.StatusUnprocessableEntity, CodeValidationError, message, requestID)
+}
+
+func ModelOffline(c *gin.Context, requestID string) {
+	Abort(c, http.StatusForbidden, CodeModelOffline, "model is offline", requestID)
 }

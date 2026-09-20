@@ -41,13 +41,17 @@ func TestCollectorRecordsSuccess(t *testing.T) {
 	}
 }
 
-func TestCollectorSkipsNon200AndRetry(t *testing.T) {
+func TestCollectorEmitsNon200SkipsRetry(t *testing.T) {
 	mem := NewMemoryEmitter()
 	col := NewCollector(mem)
 	col.OnComplete(CompleteInfo{RequestID: "a", StatusCode: 502, Body: []byte(`{"usage":{"total_tokens":1}}`)})
 	col.OnComplete(CompleteInfo{RequestID: "b", StatusCode: 200, IsRetry: true, Body: []byte(`{"usage":{"total_tokens":1}}`)})
-	if mem.Len() != 0 {
+	if mem.Len() != 1 {
 		t.Fatalf("len=%d", mem.Len())
+	}
+	ev, ok := mem.Last()
+	if !ok || ev.RequestID != "a" || ev.StatusCode != 502 || ev.TotalTokens != 1 || ev.UsageIncomplete {
+		t.Fatalf("%+v ok=%v", ev, ok)
 	}
 }
 
@@ -124,6 +128,28 @@ func TestCollectorInternalStepDoesNotEmit(t *testing.T) {
 	}
 }
 
+func TestCollectorInternalStepAppendsOnNon200(t *testing.T) {
+	mem := NewMemoryEmitter()
+	steps := NewMemorySteps()
+	col := NewCollector(mem)
+	col.Steps = steps
+	col.OnComplete(CompleteInfo{
+		RequestID:       "child-fail",
+		ParentRequestID: "parent-fail",
+		InternalStep:    true,
+		StatusCode:      502,
+		Model:           "demo-gpu",
+		Body:            []byte(`{"usage":{"prompt_tokens":1,"completion_tokens":2,"total_tokens":3}}`),
+	})
+	if mem.Len() != 0 {
+		t.Fatalf("internal step must not emit, got %d", mem.Len())
+	}
+	got := steps.Load(context.Background(), "parent-fail")
+	if len(got) != 1 || got[0].TotalTokens != 3 {
+		t.Fatalf("non-200 internal step must still Append, got %+v", got)
+	}
+}
+
 func TestCollectorParentMergesSteps(t *testing.T) {
 	mem := NewMemoryEmitter()
 	steps := NewMemorySteps()
@@ -148,5 +174,23 @@ func TestCollectorParentMergesSteps(t *testing.T) {
 	}
 	if mem.Len() != 1 {
 		t.Fatalf("parent must emit exactly once, got %d", mem.Len())
+	}
+}
+
+func TestCollectorParentMergesStepsOnFailure(t *testing.T) {
+	mem := NewMemoryEmitter()
+	steps := NewMemorySteps()
+	_ = steps.Append(context.Background(), "parent-502", UsageStep{Index: 1, PromptTokens: 4, CompletionTokens: 6, TotalTokens: 10, Model: "demo-gpu"})
+	col := NewCollector(mem)
+	col.Steps = steps
+	col.OnComplete(CompleteInfo{
+		RequestID:  "parent-502",
+		StatusCode: 502,
+		Model:      "kb-qa",
+		Body:       []byte(`{"error":"upstream"}`),
+	})
+	ev, ok := mem.Last()
+	if !ok || ev.RequestID != "parent-502" || ev.StatusCode != 502 || ev.TotalTokens != 10 || ev.UsageIncomplete {
+		t.Fatalf("%+v ok=%v", ev, ok)
 	}
 }

@@ -19,7 +19,7 @@
           <label>维度</label>
           <select v-model="form.scope" :disabled="!!form.id" @change="onScopeChange">
             <option value="tenant">租户月额度</option>
-            <option value="token">Key 月额度</option>
+            <option value="token">API Key 月额度</option>
           </select>
         </div>
         <div v-if="form.scope === 'tenant'">
@@ -30,9 +30,9 @@
           </select>
         </div>
         <div v-else>
-          <label>Token</label>
+          <label>API Key</label>
           <select v-model.number="form.scope_id" required>
-            <option disabled value="0">请选择 Token</option>
+            <option disabled value="0">请选择 API Key</option>
             <option v-for="t in tokens" :key="t.id" :value="t.id">{{ t.name }} · sk-{{ t.token_prefix }}…</option>
           </select>
         </div>
@@ -48,7 +48,7 @@
           </select>
         </div>
       </div>
-      <p class="muted" style="margin: 10px 0 0; font-size: 13px;">周期固定为自然月。Key 未配置时沿用租户额度。</p>
+      <p class="muted" style="margin: 10px 0 0; font-size: 13px;">周期固定为自然月。API Key 未配置时沿用租户额度。</p>
       <div class="actions" style="margin-top: 14px;">
         <button class="btn secondary" type="button" @click="editing = false">取消</button>
         <button class="btn" type="submit" :disabled="saving">保存</button>
@@ -71,7 +71,7 @@
           <td :colspan="canWrite ? 6 : 5" class="muted">还没有配额。未配置的租户不会被拦住。</td>
         </tr>
         <tr v-for="item in items" :key="item.id">
-          <td>{{ item.scope === 'token' ? 'Key' : '租户' }}</td>
+          <td>{{ item.scope === 'token' ? 'API Key' : '租户' }}</td>
           <td>{{ item.scope_name || ('#' + item.scope_id) }}</td>
           <td>自然月</td>
           <td class="mono">{{ item.limit_value }}</td>

@@ -20,6 +20,7 @@
           <label>状态</label>
           <select v-model="form.status">
             <option value="enabled">启用</option>
+            <option value="offline">下架</option>
             <option value="disabled">停用</option>
           </select>
         </div>
@@ -86,7 +87,7 @@
           </td>
           <td class="mono">{{ item.base_url }}</td>
           <td class="mono muted">{{ item.health_path || '/' }}</td>
-          <td><span class="badge" :class="item.status === 'enabled' ? 'on' : 'off'">{{ item.status === 'enabled' ? '启用' : '停用' }}</span></td>
+          <td><span class="badge" :class="statusClass(item.status)">{{ statusLabel(item.status) }}</span></td>
           <td>
             <span class="health-label">
               <span class="dot" :class="item.health?.color || 'gray'"></span>
@@ -139,6 +140,7 @@ function resetForm(src) {
 function healthText(item) {
   const h = item.health || {}
   if (item.status === 'disabled') return '已停用'
+  if (item.status === 'offline') return '已下架'
   if (h.breaker === 'open') return '熔断中'
   if (h.breaker === 'half') return '半开'
   if (h.status === 'healthy') return '健康'
@@ -152,6 +154,18 @@ function healthTitle(item) {
   if (h.last_probe_at) parts.push('最近 ' + h.last_probe_at)
   if (h.last_error) parts.push(h.last_error)
   return parts.join(' · ')
+}
+
+function statusLabel(status) {
+  if (status === 'enabled') return '启用'
+  if (status === 'offline') return '下架'
+  return '停用'
+}
+
+function statusClass(status) {
+  if (status === 'enabled') return 'on'
+  if (status === 'offline') return 'warn'
+  return 'off'
 }
 
 async function load() {

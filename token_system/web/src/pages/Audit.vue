@@ -79,11 +79,12 @@ const pages = computed(() => Math.max(1, Math.ceil(total.value / pageSize)))
 const actions = [
   'channel.create', 'channel.update', 'channel.delete',
   'route.create', 'route.update', 'route.delete',
-  'token.create', 'token.revoke',
+  'token.create', 'token.update', 'token.revoke',
   'price.publish', 'price.update',
   'recharge.confirm',
   'iam.capability.map', 'iam.update', 'iam.create',
   'ratelimit.create', 'ratelimit.update', 'quota.create', 'quota.update',
+  'validate.create', 'validate.update', 'validate.delete',
   'tenant.create', 'tenant.update',
 ]
 

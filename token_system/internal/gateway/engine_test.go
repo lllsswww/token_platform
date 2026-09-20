@@ -156,6 +156,30 @@ func TestChatCompletionsModelNotFound(t *testing.T) {
 	}
 }
 
+func TestChatCompletionsInvalidJSON(t *testing.T) {
+	h := holder.New()
+	h.Swap(snapshot.Snapshot{Version: "v", Routes: map[string][]snapshot.RouteTarget{
+		"demo-model": {{ChannelID: 1, UpstreamModel: "inner", BaseURL: "http://127.0.0.1", ChannelType: "openai_compat"}},
+	}})
+	r := testEngine(h)
+	w := authedPost(r, "/v1/chat/completions", `{not-json`, testKey)
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), httperr.CodeInvalidRequest) {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+}
+
+func TestChatCompletionsMissingModel(t *testing.T) {
+	h := holder.New()
+	h.Swap(snapshot.Snapshot{Version: "v", Routes: map[string][]snapshot.RouteTarget{
+		"demo-model": {{ChannelID: 1, UpstreamModel: "inner", BaseURL: "http://127.0.0.1", ChannelType: "openai_compat"}},
+	}})
+	r := testEngine(h)
+	w := authedPost(r, "/v1/chat/completions", `{"messages":[]}`, testKey)
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), httperr.CodeInvalidRequest) {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+}
+
 func TestChatCompletionsForwardsAndRewritesModel(t *testing.T) {
 	var gotAuth, gotModel, gotPath, gotChannel string
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -230,7 +254,7 @@ func TestChatCompletionsSSEPassthrough(t *testing.T) {
 		},
 	})
 	r := testEngine(h)
-	w := authedPost(r, "/v1/chat/completions", `{"model":"sse","stream":true}`, testKey)
+	w := authedPost(r, "/v1/chat/completions", `{"model":"sse","stream":true,"messages":[{"role":"user","content":"hi"}]}`, testKey)
 	if w.Code != http.StatusOK {
 		t.Fatalf("status=%d", w.Code)
 	}
@@ -443,9 +467,11 @@ func TestUsageRecordedOnSuccessAndUnique(t *testing.T) {
 	}
 }
 
-func TestUsageNotRecordedOnUpstreamFailure(t *testing.T) {
+func TestUsageRecordedOnUpstreamFailure(t *testing.T) {
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Error(w, "boom", http.StatusBadGateway)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = w.Write([]byte(`{"error":"boom","usage":{"total_tokens":7}}`))
 	}))
 	defer up.Close()
 	h := holder.New()
@@ -464,8 +490,36 @@ func TestUsageNotRecordedOnUpstreamFailure(t *testing.T) {
 	if w.Code != http.StatusBadGateway {
 		t.Fatalf("status=%d", w.Code)
 	}
-	if emitter.Len() != 0 {
-		t.Fatalf("failure must not record usage, got %d", emitter.Len())
+	ev, ok := emitter.Last()
+	if !ok || ev.StatusCode != 502 || ev.TotalTokens != 7 || ev.UsageIncomplete {
+		t.Fatalf("502 must still emit usage: %+v ok=%v", ev, ok)
+	}
+}
+
+func TestUsageRecordedOnUpstreamTimeout(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(200 * time.Millisecond)
+		_, _ = w.Write([]byte(`{"id":"late"}`))
+	}))
+	defer up.Close()
+	h := holder.New()
+	h.Swap(snapshot.Snapshot{
+		Version: "u2t",
+		Routes: map[string][]snapshot.RouteTarget{
+			"demo-model": {{ChannelID: 1, UpstreamModel: "demo-model", BaseURL: up.URL + "/v1", Credential: "x"}},
+		},
+	})
+	emitter := usage.NewMemoryEmitter()
+	fwd := forward.New(40 * time.Millisecond)
+	fwd.OnComplete = usage.NewCollector(emitter).OnComplete
+	r := usageEngine(h, fwd)
+	w := authedPost(r, "/v1/chat/completions", `{"model":"demo-model","messages":[]}`, testKey)
+	if w.Code != http.StatusGatewayTimeout {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	ev, ok := emitter.Last()
+	if !ok || ev.StatusCode != http.StatusGatewayTimeout || !ev.UsageIncomplete {
+		t.Fatalf("timeout must emit incomplete usage: %+v ok=%v", ev, ok)
 	}
 }
 
@@ -545,7 +599,7 @@ func TestUsageSSEExtractsFinalFrame(t *testing.T) {
 	fwd := forward.New(5 * time.Second)
 	fwd.OnComplete = usage.NewCollector(emitter).OnComplete
 	r := usageEngine(h, fwd)
-	w := authedPost(r, "/v1/chat/completions", `{"model":"sse","stream":true}`, testKey)
+	w := authedPost(r, "/v1/chat/completions", `{"model":"sse","stream":true,"messages":[{"role":"user","content":"hi"}]}`, testKey)
 	if w.Code != http.StatusOK {
 		t.Fatalf("status=%d", w.Code)
 	}
@@ -737,5 +791,133 @@ func TestInternalStepSkipsFreezeAndDoesNotEmit(t *testing.T) {
 	got := steps.Load(context.Background(), "parent-rid")
 	if len(got) != 1 || got[0].TotalTokens != 5 {
 		t.Fatalf("steps=%+v", got)
+	}
+}
+
+func TestCompletionsAndEmbeddingsShareChain(t *testing.T) {
+	var paths []string
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		w.Header().Set("Content-Type", "application/json")
+		if strings.Contains(r.URL.Path, "embeddings") {
+			_, _ = w.Write([]byte(`{"data":[{"embedding":[0.1]}],"usage":{"prompt_tokens":3,"completion_tokens":0,"total_tokens":3}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"id":"cmpl","choices":[{"text":"ok"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`))
+	}))
+	defer up.Close()
+	h := holder.New()
+	h.Swap(snapshot.Snapshot{
+		Version: "p14",
+		Routes: map[string][]snapshot.RouteTarget{
+			"demo-model": {{ChannelID: 1, UpstreamModel: "demo-model", BaseURL: up.URL + "/v1", Credential: "x"}},
+		},
+	})
+	r := testEngine(h)
+	w := authedPost(r, "/v1/completions", `{"model":"demo-model","prompt":"hi"}`, testKey)
+	if w.Code != http.StatusOK {
+		t.Fatalf("completions status=%d body=%s", w.Code, w.Body.String())
+	}
+	w = authedPost(r, "/v1/embeddings", `{"model":"demo-model","input":"hi"}`, testKey)
+	if w.Code != http.StatusOK {
+		t.Fatalf("embeddings status=%d body=%s", w.Code, w.Body.String())
+	}
+	if len(paths) != 2 || paths[0] != "/v1/completions" || paths[1] != "/v1/embeddings" {
+		t.Fatalf("paths=%v", paths)
+	}
+}
+
+func TestValidationErrorDoesNotForward(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Fatal("must not forward invalid params")
+	}))
+	defer up.Close()
+	limit := int64(8)
+	h := holder.New()
+	h.Swap(snapshot.Snapshot{
+		Version: "p14v",
+		Routes: map[string][]snapshot.RouteTarget{
+			"demo-model": {{ChannelID: 1, UpstreamModel: "demo-model", BaseURL: up.URL + "/v1", Credential: "x"}},
+		},
+		ValidatePolicies: []snapshot.ValidatePolicy{{
+			Scope:           "global",
+			MaxTokensLimit:  &limit,
+			AllowSSE:        true,
+			AllowTools:      true,
+			AllowMultimodal: true,
+		}},
+	})
+	r := testEngine(h)
+	w := authedPost(r, "/v1/chat/completions", `{"model":"demo-model","messages":[{"role":"user","content":"hi"}],"max_tokens":64}`, testKey)
+	if w.Code != http.StatusUnprocessableEntity || !strings.Contains(w.Body.String(), httperr.CodeValidationError) {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+}
+
+func TestModelOfflineNotFoundStillDistinct(t *testing.T) {
+	h := holder.New()
+	h.Swap(snapshot.Snapshot{
+		Version:       "off1",
+		OfflineModels: []string{"old-model"},
+		Routes: map[string][]snapshot.RouteTarget{
+			"demo-model": {{ChannelID: 1, UpstreamModel: "inner", BaseURL: "http://127.0.0.1", ChannelType: "openai_compat"}},
+		},
+	})
+	r := testEngine(h)
+	off := authedPost(r, "/v1/chat/completions", `{"model":"old-model","messages":[{"role":"user","content":"hi"}]}`, testKey)
+	if off.Code != http.StatusForbidden || !strings.Contains(off.Body.String(), httperr.CodeModelOffline) {
+		t.Fatalf("offline status=%d body=%s", off.Code, off.Body.String())
+	}
+	missing := authedPost(r, "/v1/chat/completions", `{"model":"no-such","messages":[{"role":"user","content":"hi"}]}`, testKey)
+	if missing.Code != http.StatusNotFound || !strings.Contains(missing.Body.String(), httperr.CodeModelNotFound) {
+		t.Fatalf("missing status=%d body=%s", missing.Code, missing.Body.String())
+	}
+}
+
+func TestTokenAllowListUnauthorized(t *testing.T) {
+	h := holder.New()
+	h.Swap(snapshot.Snapshot{
+		Version: "tok1",
+		Routes: map[string][]snapshot.RouteTarget{
+			"demo-model": {{ChannelID: 1, UpstreamModel: "inner", BaseURL: "http://127.0.0.1", ChannelType: "openai_compat"}},
+			"other":      {{ChannelID: 1, UpstreamModel: "inner", BaseURL: "http://127.0.0.1", ChannelType: "openai_compat"}},
+		},
+		TokenScopes: []snapshot.TokenScope{{TokenID: 1, Models: []string{"demo-model"}}},
+	})
+	r := testEngine(h)
+	denied := authedPost(r, "/v1/chat/completions", `{"model":"other","messages":[{"role":"user","content":"hi"}]}`, testKey)
+	if denied.Code != http.StatusForbidden || !strings.Contains(denied.Body.String(), httperr.CodeModelNotAuthorized) {
+		t.Fatalf("status=%d body=%s", denied.Code, denied.Body.String())
+	}
+	missing := authedPost(r, "/v1/chat/completions", `{"model":"ghost","messages":[{"role":"user","content":"hi"}]}`, testKey)
+	if missing.Code != http.StatusNotFound || !strings.Contains(missing.Body.String(), httperr.CodeModelNotFound) {
+		t.Fatalf("unmapped must stay MODEL_NOT_FOUND, status=%d body=%s", missing.Code, missing.Body.String())
+	}
+}
+
+func TestEmbeddingsUsageGoesToPromptTokens(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[{"embedding":[0.1]}],"usage":{"prompt_tokens":5,"total_tokens":5}}`))
+	}))
+	defer up.Close()
+	h := holder.New()
+	h.Swap(snapshot.Snapshot{
+		Version: "emb1",
+		Routes: map[string][]snapshot.RouteTarget{
+			"demo-model": {{ChannelID: 3, UpstreamModel: "demo-model", BaseURL: up.URL + "/v1", Credential: "x"}},
+		},
+	})
+	emitter := usage.NewMemoryEmitter()
+	fwd := forward.New(5 * time.Second)
+	fwd.OnComplete = usage.NewCollector(emitter).OnComplete
+	r := usageEngine(h, fwd)
+	w := authedPost(r, "/v1/embeddings", `{"model":"demo-model","input":"hello"}`, testKey)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	ev, ok := emitter.Last()
+	if !ok || ev.PromptTokens != 5 || ev.CompletionTokens != 0 || ev.TotalTokens != 5 || ev.UsageIncomplete {
+		t.Fatalf("%+v ok=%v", ev, ok)
 	}
 }

@@ -361,6 +361,34 @@ func (s *Store) LoadEnabledRoutes() ([]SnapshotRow, string, error) {
 	return out, version, nil
 }
 
+func (s *Store) LoadOfflineModels() ([]string, error) {
+	rows, err := s.DB.Query(`
+		SELECT DISTINCT r.public_model
+		FROM model_route r
+		JOIN channel c ON c.id = r.channel_id
+		WHERE r.status = 'enabled' AND c.status = 'offline'
+		  AND r.public_model NOT IN (
+			SELECT r2.public_model
+			FROM model_route r2
+			JOIN channel c2 ON c2.id = r2.channel_id
+			WHERE r2.status = 'enabled' AND c2.status = 'enabled'
+		  )
+		ORDER BY r.public_model ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]string, 0)
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		out = append(out, name)
+	}
+	return out, rows.Err()
+}
+
 type scanner interface {
 	Scan(dest ...any) error
 }
