@@ -14,6 +14,9 @@ func NewCached(source Store, cache Cache, touch Toucher) *Cached {
 
 func (s *Cached) GetByHash(ctx context.Context, hashHex string) (Record, error) {
 	if s.Cache != nil {
+		if hit, err := s.Cache.IsBlacklisted(ctx, hashHex, ""); err == nil && hit {
+			return Record{Blacklisted: true}, nil
+		}
 		revoked, err := s.Cache.IsRevoked(ctx, hashHex)
 		if err == nil && revoked {
 			_ = s.Cache.Delete(ctx, hashHex)
@@ -63,4 +66,21 @@ func (s *Cached) TouchLastUsed(ctx context.Context, tokenID int64) error {
 		return nil
 	}
 	return s.Touch.TouchLastUsed(ctx, tokenID)
+}
+
+func (s *Cached) ActivatePending(ctx context.Context, tokenID int64) error {
+	if a, ok := s.Source.(Activator); ok {
+		return a.ActivatePending(ctx, tokenID)
+	}
+	if a, ok := s.Touch.(Activator); ok {
+		return a.ActivatePending(ctx, tokenID)
+	}
+	return nil
+}
+
+func (s *Cached) IsBlacklisted(ctx context.Context, hashHex, prefix string) (bool, error) {
+	if s.Cache == nil {
+		return false, nil
+	}
+	return s.Cache.IsBlacklisted(ctx, hashHex, prefix)
 }

@@ -64,6 +64,29 @@ func (c *Client) Post(ctx context.Context, path string, body any, dest any) erro
 	return c.do(ctx, http.MethodPost, path, body, dest)
 }
 
+func (c *Client) PostRaw(ctx context.Context, path string, body []byte, hdr http.Header, dest any) error {
+	if c == nil || c.Base == "" {
+		return fmt.Errorf("billing client not configured")
+	}
+	var rdr io.Reader
+	if body != nil {
+		rdr = bytes.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.Base+path, rdr)
+	if err != nil {
+		return err
+	}
+	for k, vs := range hdr {
+		for _, v := range vs {
+			req.Header.Add(k, v)
+		}
+	}
+	if req.Header.Get("Content-Type") == "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	return c.round(req, dest)
+}
+
 func (c *Client) Put(ctx context.Context, path string, body any, dest any) error {
 	return c.do(ctx, http.MethodPut, path, body, dest)
 }
@@ -123,6 +146,9 @@ func (c *Client) round(req *http.Request, dest any) error {
 			}
 			return fmt.Errorf("%w: %s", ErrInsufficientBalance, msg)
 		case http.StatusForbidden:
+			if wrap.Code == "CREDIT_LIMIT_EXCEEDED" {
+				return fmt.Errorf("%w: %s", ErrCreditLimitExceeded, msg)
+			}
 			return fmt.Errorf("%w: %s", ErrAccountSuspended, msg)
 		case http.StatusGone:
 			return fmt.Errorf("%w: %s", ErrTestTopupDisabled, msg)

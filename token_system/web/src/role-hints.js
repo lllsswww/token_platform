@@ -13,7 +13,7 @@ export const roleHints = {
   tenant_admin: {
     audience: '客户管理员',
     scope: '本租户',
-    summary: '能给本租户签发 API Key、下单、管知识库。不能改全局渠道、价格或 IAM。',
+    summary: '能给本租户签发、冻结、轮换 API Key、下单、管知识库。不能改全局渠道、价格或 IAM。',
   },
   tenant_user: {
     audience: '客户开发者',

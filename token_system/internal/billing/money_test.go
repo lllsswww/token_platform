@@ -80,6 +80,24 @@ func TestTestTopupDisabledByDefault(t *testing.T) {
 	}
 }
 
+func TestFreezeShortageErrSeparatesPrepaidAndPostpay(t *testing.T) {
+	if err := FreezeShortageErr(ModePrepaid, decimal.RequireFromString("100")); !errors.Is(err, ErrInsufficientBalance) {
+		t.Fatalf("prepaid: %v", err)
+	}
+	if err := FreezeShortageErr(ModePostpay, decimal.Zero); !errors.Is(err, ErrInsufficientBalance) {
+		t.Fatalf("postpay limit 0: %v", err)
+	}
+	if err := FreezeShortageErr(ModePostpay, decimal.RequireFromString("10")); !errors.Is(err, ErrCreditLimitExceeded) {
+		t.Fatalf("postpay: %v", err)
+	}
+	if !FreezeCreditRoom(ModePostpay, decimal.RequireFromString("10")).Equal(decimal.RequireFromString("10")) {
+		t.Fatal("room")
+	}
+	if !FreezeCreditRoom(ModePrepaid, decimal.RequireFromString("10")).IsZero() {
+		t.Fatal("prepaid must not use credit_limit as overdraft")
+	}
+}
+
 func TestSettleFromUsageFailedEventReleases(t *testing.T) {
 	kind, reason := settleFromUsage(UsageFact{StatusCode: 504, PromptTokens: 3, TotalTokens: 3}, Hold{Status: HoldActive})
 	if kind != settleRelease || reason != "upstream_failed" {

@@ -9,17 +9,11 @@
     <div class="toolbar">
       <label class="inline-filter">
         <span class="muted">租户</span>
-        <select v-model.number="tenantId" @change="onTenantChange">
-          <option :value="0">不指定（只看全局）</option>
-          <option v-for="t in tenants" :key="t.id" :value="t.id">{{ t.name }}</option>
-        </select>
+        <TenantSelect v-model="tenantId" :tenants="tenants" number clearable empty-label="不指定（只看全局）" placeholder="不指定（只看全局）" compact @change="onTenantChange" />
       </label>
       <label class="inline-filter">
         <span class="muted">API Key</span>
-        <select v-model.number="tokenId" @change="refresh">
-          <option :value="0">不指定</option>
-          <option v-for="t in tokensForTenant" :key="t.id" :value="t.id">{{ t.name }} · sk-{{ t.token_prefix }}…</option>
-        </select>
+        <SearchSelect v-model="tokenId" :options="tokenFilterOptions" number clearable empty-label="不指定" placeholder="不指定" search-placeholder="搜索 API Key" compact @change="refresh" />
       </label>
       <button class="btn secondary btn-sm" type="button" :disabled="loading" @click="refresh">刷新</button>
       <span class="muted" v-if="data">窗口 {{ formatWindow(data.window) }} · 账期 {{ data.period }}</span>
@@ -60,6 +54,9 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { api } from '../api'
 import { hasCap, session } from '../auth'
+import TenantSelect from '../components/TenantSelect.vue'
+import SearchSelect from '../components/SearchSelect.vue'
+import { tokenOptions } from '../select-options'
 
 const tenants = ref([])
 const tokens = ref([])
@@ -74,6 +71,7 @@ const tokensForTenant = computed(() => {
   if (!tenantId.value) return tokens.value
   return tokens.value.filter((t) => t.tenant_id === tenantId.value)
 })
+const tokenFilterOptions = computed(() => tokenOptions(tokensForTenant.value))
 
 const rateCards = computed(() => data.value?.rates || [])
 const quotaCards = computed(() => data.value?.quotas || [])

@@ -19,6 +19,7 @@ const (
 	LedgerCharge  = "CHARGE"
 	LedgerRelease = "RELEASE"
 	LedgerTopup   = "TOPUP"
+	LedgerRefund  = "REFUND"
 
 	LedgerConfirmed   = "confirmed"
 	LedgerCompensated = "compensated"
@@ -35,6 +36,7 @@ const (
 
 var (
 	ErrInsufficientBalance = errors.New("insufficient balance")
+	ErrCreditLimitExceeded = errors.New("credit limit exceeded")
 	ErrPriceUnavailable    = errors.New("price unavailable")
 	ErrAccountSuspended    = errors.New("account suspended")
 	ErrHoldNotFound        = errors.New("hold not found")
@@ -56,6 +58,7 @@ type Account struct {
 	FrozenCredit    decimal.Decimal `json:"-"`
 	CreditLimit     decimal.Decimal `json:"-"`
 	HasCreditLimit  bool            `json:"-"`
+	BillingMode     string          `json:"billing_mode,omitempty"`
 	Status          string          `json:"status"`
 	Version         int64           `json:"version"`
 	CreatedAt       time.Time       `json:"created_at"`
@@ -71,6 +74,7 @@ type AccountDTO struct {
 	FrozenCredit    string `json:"frozen_credit"`
 	Spendable       string `json:"spendable"`
 	CreditLimit     string `json:"credit_limit,omitempty"`
+	BillingMode     string `json:"billing_mode,omitempty"`
 	Status          string `json:"status"`
 	Version         int64  `json:"version"`
 	CreatedAt       string `json:"created_at"`
@@ -94,9 +98,8 @@ func (a Account) ToDTO() AccountDTO {
 		Version:         a.Version,
 		CreatedAt:       a.CreatedAt.Format(time.RFC3339Nano),
 		UpdatedAt:       a.UpdatedAt.Format(time.RFC3339Nano),
-	}
-	if a.HasCreditLimit {
-		dto.CreditLimit = moneyString(a.CreditLimit)
+		BillingMode:     a.BillingMode,
+		CreditLimit:     moneyString(a.CreditLimit),
 	}
 	return dto
 }

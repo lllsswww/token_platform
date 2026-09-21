@@ -1,15 +1,12 @@
 <template>
   <section class="card">
-    <p class="lead tight">冻结、扣费、释放、充值四条等宽金额。同一 request_id 可以跳到用量页对照 tokens；充值单号会出现在 TOPUP 行。</p>
+    <p class="lead tight">冻结、扣费、释放、充值、退款。金额等宽。充值是 TOPUP，退款是 REFUND，不要把退款写成负 TOPUP。</p>
     <div v-if="error" class="alert err">{{ error }}</div>
 
     <form class="filter-board" @submit.prevent="applyFilters">
       <label v-if="canPickTenant">
         租户
-        <select v-model="filters.tenant_id">
-          <option value="">全部租户</option>
-          <option v-for="t in tenants" :key="t.id" :value="String(t.id)">{{ t.name }}</option>
-        </select>
+        <TenantSelect v-model="filters.tenant_id" :tenants="tenants" clearable empty-label="全部租户" placeholder="全部租户" />
       </label>
       <label>
         类型
@@ -19,6 +16,7 @@
           <option value="CHARGE">CHARGE 扣费</option>
           <option value="RELEASE">RELEASE 释放</option>
           <option value="TOPUP">TOPUP 充值</option>
+          <option value="REFUND">REFUND 退款</option>
         </select>
       </label>
       <label class="filter-span">
@@ -110,6 +108,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { api } from '../api'
 import { hasCap, session } from '../auth'
+import TenantSelect from '../components/TenantSelect.vue'
 
 const route = useRoute()
 const items = ref([])
@@ -147,13 +146,13 @@ function shortId(id) {
 
 function typeClass(type) {
   if (type === 'HOLD') return 'tone-frozen'
-  if (type === 'CHARGE' || type === 'TOPUP') return 'tone-available'
+  if (type === 'CHARGE' || type === 'TOPUP' || type === 'REFUND') return 'tone-available'
   return 'off'
 }
 
 function amountClass(type) {
   if (type === 'HOLD') return 'amt-frozen'
-  if (type === 'CHARGE' || type === 'TOPUP') return 'amt-available'
+  if (type === 'CHARGE' || type === 'TOPUP' || type === 'REFUND') return 'amt-available'
   return ''
 }
 

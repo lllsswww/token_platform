@@ -295,6 +295,8 @@ func Freeze(rpc billing.RPC, rdb *redis.Client, ttl, beat time.Duration) gin.Han
 			switch {
 			case errors.Is(err, billing.ErrInsufficientBalance):
 				httperr.InsufficientBalance(c, rid)
+			case errors.Is(err, billing.ErrCreditLimitExceeded):
+				httperr.CreditLimitExceeded(c, rid)
 			case errors.Is(err, billing.ErrPriceUnavailable):
 				httperr.PriceUnavailable(c, rid)
 			default:

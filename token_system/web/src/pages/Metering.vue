@@ -8,10 +8,7 @@
     <form class="filter-board" @submit.prevent="applyFilters">
       <label v-if="canPickTenant">
         租户
-        <select v-model="filters.tenant_id">
-          <option value="">全部租户</option>
-          <option v-for="t in tenants" :key="t.id" :value="String(t.id)">{{ t.name }}</option>
-        </select>
+        <TenantSelect v-model="filters.tenant_id" :tenants="tenants" clearable empty-label="全部租户" placeholder="全部租户" />
       </label>
       <label>
         模型
@@ -19,10 +16,15 @@
       </label>
       <label>
         渠道
-        <select v-if="channels.length" v-model="filters.channel_id">
-          <option value="">全部渠道</option>
-          <option v-for="ch in channels" :key="ch.id" :value="String(ch.id)">{{ ch.name }}</option>
-        </select>
+        <SearchSelect
+          v-if="channels.length"
+          v-model="filters.channel_id"
+          :options="channelFilterOptions"
+          placeholder="全部渠道"
+          search-placeholder="搜索渠道"
+          clearable
+          empty-label="全部渠道"
+        />
         <input v-else v-model="filters.channel_id" placeholder="渠道 ID" inputmode="numeric" />
       </label>
       <label>
@@ -149,6 +151,9 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { api } from '../api'
 import { hasCap, session } from '../auth'
+import TenantSelect from '../components/TenantSelect.vue'
+import SearchSelect from '../components/SearchSelect.vue'
+import { channelOptions } from '../select-options'
 
 const items = ref([])
 const total = ref(0)
@@ -167,6 +172,7 @@ const eventsLoading = ref(false)
 const eventsError = ref('')
 
 const canPickTenant = computed(() => hasCap('tenant.read') && session.data_scope?.type !== 'tenant')
+const channelFilterOptions = computed(() => channelOptions(channels.value))
 const pages = computed(() => Math.max(1, Math.ceil(total.value / pageSize)))
 const eventPages = computed(() => Math.max(1, Math.ceil(eventTotal.value / eventPageSize)))
 const pageRequests = computed(() => items.value.reduce((n, it) => n + (it.request_count || 0), 0))

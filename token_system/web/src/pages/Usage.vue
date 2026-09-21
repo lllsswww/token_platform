@@ -6,10 +6,7 @@
     <form class="filter-board" @submit.prevent="applyFilters">
       <label v-if="canPickTenant">
         租户
-        <select v-model="filters.tenant_id">
-          <option value="">全部租户</option>
-          <option v-for="t in tenants" :key="t.id" :value="String(t.id)">{{ t.name }}</option>
-        </select>
+        <TenantSelect v-model="filters.tenant_id" :tenants="tenants" clearable empty-label="全部租户" placeholder="全部租户" />
       </label>
       <label v-else-if="scopedTenantName">
         租户
@@ -17,17 +14,27 @@
       </label>
       <label>
         模型
-        <input v-model="filters.model" list="usage-models" placeholder="全部" autocomplete="off" />
-        <datalist id="usage-models">
-          <option v-for="m in modelHints" :key="m" :value="m" />
-        </datalist>
+        <SearchSelect
+          v-model="filters.model"
+          :options="modelFilterOptions"
+          placeholder="全部模型"
+          search-placeholder="搜索或输入模型名"
+          clearable
+          empty-label="全部模型"
+          allow-custom
+        />
       </label>
       <label>
         渠道
-        <select v-if="channels.length" v-model="filters.channel_id">
-          <option value="">全部渠道</option>
-          <option v-for="ch in channels" :key="ch.id" :value="String(ch.id)">{{ ch.name }}</option>
-        </select>
+        <SearchSelect
+          v-if="channels.length"
+          v-model="filters.channel_id"
+          :options="channelFilterOptions"
+          placeholder="全部渠道"
+          search-placeholder="搜索渠道"
+          clearable
+          empty-label="全部渠道"
+        />
         <input v-else v-model="filters.channel_id" placeholder="渠道 ID" inputmode="numeric" />
       </label>
       <label>
@@ -155,6 +162,9 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api } from '../api'
 import { hasCap, session } from '../auth'
+import TenantSelect from '../components/TenantSelect.vue'
+import SearchSelect from '../components/SearchSelect.vue'
+import { channelOptions, stringOptions } from '../select-options'
 
 const route = useRoute()
 const router = useRouter()
@@ -190,6 +200,8 @@ const avgLatency = computed(() => {
   return Math.round(sum / items.value.length)
 })
 const modelHints = computed(() => [...new Set(items.value.map((it) => it.model).filter(Boolean))])
+const modelFilterOptions = computed(() => stringOptions(modelHints.value))
+const channelFilterOptions = computed(() => channelOptions(channels.value))
 const openItem = computed(() => items.value.find((it) => it.request_id === openId.value) || null)
 
 function emptyFilters() {

@@ -25,17 +25,22 @@
       <div class="grid2">
         <div v-if="canPickTenant">
           <label>租户</label>
-          <select v-model="form.tenant_id" required>
-            <option value="" disabled>选择租户</option>
-            <option v-for="t in tenants" :key="t.id" :value="String(t.id)">{{ t.name }}</option>
-          </select>
+          <TenantSelect v-model="form.tenant_id" :tenants="tenants" required placeholder="选择租户" />
         </div>
         <div>
-          <label>账期</label>
-          <input v-model="form.period" type="month" required />
+          <label>账期（{{ cycleLabel(selectedCycle) }}）</label>
+          <input v-if="selectedCycle === 'minutely'" v-model="form.period" type="datetime-local" step="60" required />
+          <input v-else-if="selectedCycle === 'hourly'" v-model="form.period" type="datetime-local" step="3600" required />
+          <input v-else-if="selectedCycle === 'daily'" v-model="form.period" type="date" required />
+          <input v-else-if="selectedCycle === 'weekly'" v-model="form.period" type="week" required placeholder="2026-W12" />
+          <select v-else-if="selectedCycle === 'quarterly'" v-model="form.period" required>
+            <option v-for="q in quarters" :key="q.value" :value="q.value">{{ q.label }}</option>
+          </select>
+          <input v-else-if="selectedCycle === 'yearly'" v-model="form.period" type="number" min="2020" max="2100" required />
+          <input v-else v-model="form.period" type="month" required />
         </div>
       </div>
-      <p class="muted tiny" style="margin-top:10px;">后台每 15 分钟也会扫上一个完整月。同一账期重复出账会返回已有账单，金额不会被改掉。</p>
+      <p class="muted tiny" style="margin-top:10px;">{{ cycleHint(selectedCycle) }} 后台每 15 分钟也会扫已结束的完整账期。同一账期重复出账会返回已有账单，金额不会被改掉。</p>
       <div class="actions" style="margin-top: 14px;">
         <button class="btn" type="submit" :disabled="saving">按账期出账</button>
       </div>
@@ -48,8 +53,8 @@
       <article v-for="row in items" :key="row.bill_no" class="bill-card" :class="{ open: open === row.bill_no }">
         <header class="bill-card-head" @click="toggle(row)">
           <div>
-            <div class="account-name">{{ row.period_label }} · {{ row.tenant_name || ('租户 #' + row.tenant_id) }}</div>
-            <div class="muted tiny mono">{{ row.bill_no }}</div>
+            <div class="account-name">{{ cycleLabel(row.billing_cycle) }} {{ row.period_label }} · {{ row.tenant_name || ('租户 #' + row.tenant_id) }}</div>
+            <div class="muted tiny mono">{{ row.bill_no }}{{ row.due_at ? ' · 到期 ' + formatTime(row.due_at) : '' }}</div>
           </div>
           <div class="bill-head-meta">
             <span class="badge" :class="statusClass(row.status)">{{ statusLabel(row.status) }}</span>
@@ -117,7 +122,7 @@
           <div class="actions" style="justify-content:flex-start; margin-top: 12px;">
             <button class="btn secondary btn-sm" type="button" :disabled="busy === row.bill_no" @click="recon(row)">重新对账</button>
             <button
-              v-if="row.status === 'billed'"
+              v-if="row.status === 'billed' || row.status === 'overdue' || row.status === 'issued'"
               class="btn btn-sm"
               type="button"
               :disabled="busy === row.bill_no"
@@ -131,9 +136,11 @@
 </template>
 
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { api } from '../api'
 import { hasCap, session } from '../auth'
+import TenantSelect from '../components/TenantSelect.vue'
+import { cycleHint, cycleLabel, defaultPeriod, quarterOptions } from '../billing-cycle'
 
 const items = ref([])
 const tenants = ref([])
@@ -146,19 +153,22 @@ const saving = ref(false)
 const busy = ref('')
 const form = reactive({
   tenant_id: '',
-  period: defaultPeriod(),
+  period: defaultPeriod('monthly'),
 })
 const canPickTenant = computed(() => hasCap('tenant.read') && session.data_scope?.type !== 'tenant')
-const payableSum = computed(() => items.value.filter((x) => x.status === 'billed').reduce((n, x) => n + Number(x.total_amount || 0), 0))
+const selectedCycle = computed(() => {
+  const id = Number(form.tenant_id || session.data_scope?.tenant_id)
+  const hit = tenants.value.find((t) => Number(t.id) === id)
+  return hit?.billing_cycle || 'monthly'
+})
+const quarters = computed(() => quarterOptions())
+const payableSum = computed(() => items.value.filter((x) => x.status === 'billed' || x.status === 'overdue' || x.status === 'issued').reduce((n, x) => n + Number(x.total_amount || 0), 0))
 const billedCount = computed(() => items.value.filter((x) => x.status !== 'unbilled').length)
 const mismatchCount = computed(() => items.value.filter((x) => x.reconciliation_status === 'mismatched').length)
 
-function defaultPeriod() {
-  const d = new Date()
-  d.setDate(1)
-  d.setMonth(d.getMonth() - 1)
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
-}
+watch(selectedCycle, (cycle) => {
+  form.period = defaultPeriod(cycle)
+})
 
 function formatMoney(v) {
   const n = Number(v)
@@ -166,15 +176,24 @@ function formatMoney(v) {
   return v || '0.0000'
 }
 
+function formatTime(v) {
+  if (!v) return ''
+  const d = new Date(v)
+  if (Number.isNaN(d.getTime())) return v
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+
 function statusLabel(s) {
   if (s === 'paid') return '已支付'
-  if (s === 'billed') return '已出账'
+  if (s === 'overdue') return '逾期'
+  if (s === 'billed' || s === 'issued') return '已出账'
   return '未出账'
 }
 
 function statusClass(s) {
   if (s === 'paid') return 'on'
-  if (s === 'billed') return 'tone-available'
+  if (s === 'overdue') return 'danger-badge'
+  if (s === 'billed' || s === 'issued') return 'tone-available'
   return 'off'
 }
 
@@ -203,7 +222,7 @@ async function generate() {
   notice.value = ''
   try {
     const tenantId = Number(form.tenant_id || session.data_scope?.tenant_id)
-    const row = await api.generateBill({ tenant_id: tenantId, period: form.period })
+    const row = await api.generateBill({ tenant_id: tenantId, period: String(form.period) })
     notice.value = `已出账 ${row.bill_no}，总额 ${formatMoney(row.total_amount)}`
     await reload()
     await toggle(row)

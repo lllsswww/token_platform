@@ -8,10 +8,16 @@
       <button v-if="canPublish" class="btn" type="button" @click="startCreate">新建草稿</button>
       <label class="inline-filter">
         映射模型
-        <select v-model="modelPick" @change="onPickModel">
-          <option value="">全部</option>
-          <option v-for="m in mappedModels" :key="m" :value="m">{{ m }}</option>
-        </select>
+        <SearchSelect
+          v-model="modelPick"
+          :options="modelOptions"
+          placeholder="全部模型"
+          search-placeholder="搜索对外模型名"
+          clearable
+          empty-label="全部模型"
+          compact
+          @change="onPickModel"
+        />
       </label>
       <label class="inline-filter grow">
         关键词
@@ -27,17 +33,15 @@
       <div class="grid2">
         <div>
           <label>对外模型</label>
-          <input
+          <SearchSelect
             v-model="form.public_model"
-            list="price-form-models"
+            :options="modelOptions"
+            placeholder="Token 价格填映射里的对外名"
+            search-placeholder="搜索或输入对外名"
             :required="!form.sku_code"
             :disabled="!!form.id"
-            placeholder="Token 价格填映射里的对外名"
-            autocomplete="off"
+            allow-custom
           />
-          <datalist id="price-form-models">
-            <option v-for="m in formModelHints" :key="'form-' + m" :value="m" />
-          </datalist>
           <p class="muted tiny" v-if="form.public_model && !isMapped(form.public_model) && !form.sku_code">
             这个名字还不在映射里。能存草稿，但客户端请求必须用同一个 model，否则对不上价。
           </p>
@@ -50,9 +54,13 @@
         </div>
         <div>
           <label>币种</label>
-          <select v-model="form.currency">
-            <option v-for="c in currencies" :key="c.code" :value="c.code">{{ c.code }} · {{ c.name }}</option>
-          </select>
+          <SearchSelect
+            v-model="form.currency"
+            :options="currencyOptions"
+            placeholder="选择币种"
+            search-placeholder="搜索币种、国家或代码"
+            required
+          />
           <p class="muted tiny">账户本阶段默认 CNY，也没有汇率表。选其他币种不会换算。</p>
         </div>
         <div>
@@ -101,7 +109,12 @@
             <td class="num money">{{ formatMoney(item.input_price) }}</td>
             <td class="num money">{{ formatMoney(item.output_price) }}</td>
             <td class="num money">{{ item.unit_price ? formatMoney(item.unit_price) : '—' }}</td>
-            <td class="muted">{{ item.currency }}</td>
+            <td class="muted">
+              <span class="ccy-inline">
+                <FlagMark :code="currencyMeta(item.currency).flag" />
+                {{ item.currency }}
+              </span>
+            </td>
             <td class="mono">v{{ item.version }}</td>
             <td><span class="badge tone-available">生效</span></td>
             <td v-if="canPublish">
@@ -142,7 +155,12 @@
             <td class="num money">{{ formatMoney(item.input_price) }}</td>
             <td class="num money">{{ formatMoney(item.output_price) }}</td>
             <td class="num money">{{ item.unit_price ? formatMoney(item.unit_price) : '—' }}</td>
-            <td class="muted">{{ item.currency }}</td>
+            <td class="muted">
+              <span class="ccy-inline">
+                <FlagMark :code="currencyMeta(item.currency).flag" />
+                {{ item.currency }}
+              </span>
+            </td>
             <td class="mono">v{{ item.version }}</td>
             <td>
               <span class="badge" :class="statusTone(item.status)">{{ statusLabel(item.status) }}</span>
@@ -170,13 +188,13 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { api } from '../api'
 import { hasCap } from '../auth'
 import Can from '../components/Can.vue'
+import SearchSelect from '../components/SearchSelect.vue'
+import FlagMark from '../components/FlagMark.vue'
+import { CURRENCY_OPTIONS, currencyMeta } from '../currency-options'
+import { stringOptions } from '../select-options'
 
-const currencies = [
-  { code: 'CNY', name: '人民币（本阶段账户默认）' },
-  { code: 'USD', name: '美元（不换算）' },
-  { code: 'EUR', name: '欧元（不换算）' },
-  { code: 'HKD', name: '港币（不换算）' },
-]
+const currencyOptions = CURRENCY_OPTIONS
+const modelOptions = computed(() => stringOptions(mappedModels.value))
 
 const items = ref([])
 const current = ref([])
@@ -189,12 +207,6 @@ const modelPick = ref('')
 const modelKeyword = ref('')
 const canPublish = computed(() => hasCap('price.publish'))
 const form = reactive({ id: null, public_model: '', sku_code: '', currency: 'CNY', input_price: '', output_price: '', unit_price: '' })
-
-const formModelHints = computed(() => {
-  const q = form.public_model.trim().toLowerCase()
-  if (!q) return mappedModels.value
-  return mappedModels.value.filter((m) => m.toLowerCase().includes(q))
-})
 
 function matchPrice(it) {
   const pick = modelPick.value.trim().toLowerCase()

@@ -44,6 +44,59 @@ func (s *Server) confirmRecharge(c *gin.Context) {
 	s.proxyBillingPost(c, "/internal/v1/recharges/"+c.Param("no")+"/confirm", nil)
 }
 
+func (s *Server) listPayments(c *gin.Context) {
+	s.proxyBillingGet(c, "/internal/v1/payments", true)
+}
+
+func (s *Server) getPayment(c *gin.Context) {
+	s.proxyBillingItem(c, "/internal/v1/payments/"+c.Param("no"), true)
+}
+
+func (s *Server) syncPayment(c *gin.Context) {
+	s.proxyBillingPost(c, "/internal/v1/payments/"+c.Param("no")+"/sync", map[string]any{})
+}
+
+func (s *Server) refundPayment(c *gin.Context) {
+	s.proxyBillingPost(c, "/internal/v1/payments/"+c.Param("no")+"/refund", map[string]any{})
+}
+
+func (s *Server) sandboxPay(c *gin.Context) {
+	s.proxyBillingPost(c, "/internal/v1/payments/"+c.Param("no")+"/sandbox-pay", map[string]any{})
+}
+
+func (s *Server) pspCallback(c *gin.Context) {
+	cli := s.requireBilling(c)
+	if cli == nil {
+		return
+	}
+	body, err := c.GetRawData()
+	if err != nil {
+		fail(c, http.StatusBadRequest, "invalid body")
+		return
+	}
+	psp := strings.TrimSpace(c.Param("psp"))
+	path := "/internal/v1/payments/callback"
+	if psp != "" {
+		path += "/" + psp
+	}
+	hdr := make(http.Header)
+	hdr.Set("Content-Type", c.GetHeader("Content-Type"))
+	if hdr.Get("Content-Type") == "" {
+		hdr.Set("Content-Type", "application/json")
+	}
+	for _, k := range []string{"X-PSP-Signature", "Wechatpay-Signature", "X-Alipay-Signature"} {
+		if v := strings.TrimSpace(c.GetHeader(k)); v != "" {
+			hdr.Set(k, v)
+		}
+	}
+	var out gin.H
+	if err := cli.PostRaw(c.Request.Context(), path, body, hdr, &out); err != nil {
+		failBilling(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}
+
 func (s *Server) listOrders(c *gin.Context) {
 	s.proxyBillingGet(c, "/internal/v1/orders", true)
 }
@@ -77,7 +130,9 @@ func (s *Server) getOrder(c *gin.Context) {
 }
 
 func (s *Server) payOrder(c *gin.Context) {
-	s.proxyBillingPost(c, "/internal/v1/orders/"+c.Param("no")+"/pay", map[string]any{})
+	var in map[string]any
+	_ = c.ShouldBindJSON(&in)
+	s.proxyBillingPost(c, "/internal/v1/orders/"+c.Param("no")+"/pay", in)
 }
 
 func (s *Server) confirmOrder(c *gin.Context) {

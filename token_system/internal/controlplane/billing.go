@@ -68,6 +68,47 @@ func (s *Server) getAccount(c *gin.Context) {
 	c.JSON(http.StatusOK, out)
 }
 
+func (s *Server) updateAccountCredit(c *gin.Context) {
+	cli := s.requireBilling(c)
+	if cli == nil {
+		return
+	}
+	id, ok := pathID(c)
+	if !ok {
+		return
+	}
+	if _, err := s.accountForWrite(c, id); err != nil {
+		return
+	}
+	var in map[string]any
+	if err := c.ShouldBindJSON(&in); err != nil {
+		fail(c, http.StatusBadRequest, "invalid json")
+		return
+	}
+	var out billing.AccountDTO
+	if err := cli.Put(c.Request.Context(), "/internal/v1/accounts/"+strconv.FormatInt(id, 10), in, &out); err != nil {
+		failBilling(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}
+
+func (s *Server) accountForWrite(c *gin.Context, id int64) (billing.AccountDTO, error) {
+	cli := s.requireBilling(c)
+	if cli == nil {
+		return billing.AccountDTO{}, errors.New("billing unavailable")
+	}
+	var out billing.AccountDTO
+	if err := cli.Get(c.Request.Context(), "/internal/v1/accounts/"+strconv.FormatInt(id, 10), nil, &out); err != nil {
+		failBilling(c, err)
+		return billing.AccountDTO{}, err
+	}
+	if s.denyIfOutsideScope(c, out.TenantID) {
+		return billing.AccountDTO{}, errors.New("outside scope")
+	}
+	return out, nil
+}
+
 func (s *Server) testTopup(c *gin.Context) {
 	fail(c, http.StatusGone, "test topup is disabled; create a recharge and confirm arrival")
 }
@@ -235,6 +276,8 @@ func failBilling(c *gin.Context, err error) {
 	switch {
 	case errors.Is(err, billing.ErrInsufficientBalance):
 		fail(c, http.StatusPaymentRequired, err.Error())
+	case errors.Is(err, billing.ErrCreditLimitExceeded):
+		c.JSON(http.StatusForbidden, gin.H{"error": err.Error(), "code": "CREDIT_LIMIT_EXCEEDED"})
 	case errors.Is(err, billing.ErrInvalidAmount), errors.Is(err, billing.ErrInvalidModel), errors.Is(err, billing.ErrNotDraft), errors.Is(err, billing.ErrAlreadyPublished), errors.Is(err, billing.ErrNotPublished), errors.Is(err, billing.ErrNotRetired):
 		fail(c, http.StatusBadRequest, err.Error())
 	case errors.Is(err, billing.ErrTestTopupDisabled):

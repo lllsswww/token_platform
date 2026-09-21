@@ -24,17 +24,11 @@
         </div>
         <div v-if="form.scope === 'tenant'">
           <label>租户</label>
-          <select v-model.number="form.scope_id" required>
-            <option disabled value="0">请选择租户</option>
-            <option v-for="t in tenants" :key="t.id" :value="t.id">{{ t.name }}</option>
-          </select>
+          <TenantSelect v-model="form.scope_id" :tenants="tenants" required number placeholder="请选择租户" />
         </div>
         <div v-else>
           <label>API Key</label>
-          <select v-model.number="form.scope_id" required>
-            <option disabled value="0">请选择 API Key</option>
-            <option v-for="t in tokens" :key="t.id" :value="t.id">{{ t.name }} · sk-{{ t.token_prefix }}…</option>
-          </select>
+          <SearchSelect v-model="form.scope_id" :options="tokenSelectOptions" required number placeholder="请选择 API Key" search-placeholder="搜索 API Key" />
         </div>
         <div>
           <label>每月请求上限</label>
@@ -91,6 +85,9 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { api } from '../api'
 import { hasCap } from '../auth'
 import Can from '../components/Can.vue'
+import TenantSelect from '../components/TenantSelect.vue'
+import SearchSelect from '../components/SearchSelect.vue'
+import { tokenOptions } from '../select-options'
 
 const items = ref([])
 const tenants = ref([])
@@ -100,6 +97,7 @@ const notice = ref('')
 const editing = ref(false)
 const saving = ref(false)
 const canWrite = computed(() => hasCap('quota.write'))
+const tokenSelectOptions = computed(() => tokenOptions(tokens.value))
 const form = reactive(emptyForm())
 
 function emptyForm() {

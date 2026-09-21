@@ -33,6 +33,10 @@ CREATE TABLE IF NOT EXISTS tenant (
   status VARCHAR(16) NOT NULL DEFAULT 'active',
   billing_cycle VARCHAR(16) NOT NULL DEFAULT 'monthly',
   settlement_currency VARCHAR(8) NOT NULL DEFAULT 'CNY',
+  billing_mode VARCHAR(16) NOT NULL DEFAULT 'prepaid',
+  grace_days INT NULL,
+  grace_until DATETIME(3) NULL,
+  status_reason VARCHAR(16) NULL,
   created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
@@ -48,13 +52,29 @@ CREATE TABLE IF NOT EXISTS token (
   expire_at DATETIME(3) NULL,
   last_used_at DATETIME(3) NULL,
   allowed_models JSON NULL,
+  ip_allowlist JSON NULL,
+  rotated_from_id BIGINT NULL,
+  rotate_expire_at DATETIME(3) NULL,
   created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
   revoked_at DATETIME(3) NULL,
   UNIQUE KEY uk_token_hash (token_hash),
   INDEX idx_token_prefix (token_prefix),
   INDEX idx_token_tenant (tenant_id),
+  INDEX idx_token_rotated_from (rotated_from_id),
   CONSTRAINT fk_token_tenant FOREIGN KEY (tenant_id) REFERENCES tenant (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS token_blacklist (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  kind VARCHAR(16) NOT NULL,
+  token_hash CHAR(64) NULL,
+  token_prefix VARCHAR(32) NULL,
+  reason VARCHAR(255) NULL,
+  expire_at DATETIME(3) NULL,
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  INDEX idx_token_bl_hash (token_hash),
+  INDEX idx_token_bl_prefix (token_prefix)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE IF NOT EXISTS admin_user (
@@ -383,11 +403,17 @@ CREATE TABLE IF NOT EXISTS payment_record (
   callback_received TINYINT(1) NOT NULL DEFAULT 0,
   settled TINYINT(1) NOT NULL DEFAULT 0,
   paid_at DATETIME(3) NULL,
+  psp_txn_id VARCHAR(64) NULL,
+  callback_payload_hash VARCHAR(64) NULL,
+  callback_at DATETIME(3) NULL,
+  refund_no VARCHAR(64) NULL,
+  refund_status VARCHAR(16) NULL,
   created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
   INDEX idx_payment_tenant (tenant_id, created_at),
   INDEX idx_payment_recharge (recharge_no),
-  INDEX idx_payment_order (order_no)
+  INDEX idx_payment_order (order_no),
+  INDEX idx_payment_open (status, created_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE IF NOT EXISTS billing_record (
@@ -403,6 +429,8 @@ CREATE TABLE IF NOT EXISTS billing_record (
   network_cost DECIMAL(20,8) NOT NULL DEFAULT 0,
   total_amount DECIMAL(20,8) NOT NULL DEFAULT 0,
   status VARCHAR(16) NOT NULL DEFAULT 'unbilled',
+  due_at DATETIME(3) NULL,
+  overdue_at DATETIME(3) NULL,
   paid_at DATETIME(3) NULL,
   reconciliation_status VARCHAR(16) NOT NULL DEFAULT 'pending',
   invoice_status VARCHAR(16) NOT NULL DEFAULT 'none',

@@ -43,8 +43,8 @@ func TestBillNoStablePerTenantPeriod(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if billNo(3, start) != "BILL3-202609" {
-		t.Fatal(billNo(3, start))
+	if billNo(3, start, CycleMonthly) != "BILL3-202609" {
+		t.Fatal(billNo(3, start, CycleMonthly))
 	}
 }
 

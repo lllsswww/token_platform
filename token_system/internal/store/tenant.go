@@ -1,31 +1,51 @@
 package store
 
 import (
+	"database/sql"
+	"strings"
 	"time"
 )
 
+const (
+	TenantActive      = "active"
+	TenantGracePeriod = "grace_period"
+	TenantSuspended   = "suspended"
+	TenantPrepaid     = "prepaid"
+	TenantPostpay     = "postpay"
+	ReasonManual      = "manual"
+	ReasonArrears     = "arrears"
+)
+
 type Tenant struct {
-	ID                 int64     `json:"id"`
-	Name               string    `json:"name"`
-	Status             string    `json:"status"`
-	BillingCycle       string    `json:"billing_cycle"`
-	SettlementCurrency string    `json:"settlement_currency"`
-	CreatedAt          time.Time `json:"created_at"`
-	UpdatedAt          time.Time `json:"updated_at"`
+	ID                 int64      `json:"id"`
+	Name               string     `json:"name"`
+	Status             string     `json:"status"`
+	BillingCycle       string     `json:"billing_cycle"`
+	SettlementCurrency string     `json:"settlement_currency"`
+	BillingMode        string     `json:"billing_mode"`
+	GraceDays          *int       `json:"grace_days,omitempty"`
+	GraceUntil         *time.Time `json:"grace_until,omitempty"`
+	StatusReason       string     `json:"status_reason,omitempty"`
+	CreatedAt          time.Time  `json:"created_at"`
+	UpdatedAt          time.Time  `json:"updated_at"`
 }
 
+const tenantSelect = `
+	SELECT id, name, status, billing_cycle, settlement_currency,
+	       IFNULL(billing_mode, 'prepaid'), grace_days, grace_until, IFNULL(status_reason, ''),
+	       created_at, updated_at
+	FROM tenant`
+
 func (s *Store) ListTenants() ([]Tenant, error) {
-	rows, err := s.DB.Query(`
-		SELECT id, name, status, billing_cycle, settlement_currency, created_at, updated_at
-		FROM tenant ORDER BY id ASC`)
+	rows, err := s.DB.Query(tenantSelect + ` ORDER BY id ASC`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	out := make([]Tenant, 0)
 	for rows.Next() {
-		var t Tenant
-		if err := rows.Scan(&t.ID, &t.Name, &t.Status, &t.BillingCycle, &t.SettlementCurrency, &t.CreatedAt, &t.UpdatedAt); err != nil {
+		t, err := scanTenant(rows)
+		if err != nil {
 			return nil, err
 		}
 		out = append(out, t)
@@ -34,23 +54,39 @@ func (s *Store) ListTenants() ([]Tenant, error) {
 }
 
 func (s *Store) GetTenant(id int64) (Tenant, error) {
-	var t Tenant
-	err := s.DB.QueryRow(`
-		SELECT id, name, status, billing_cycle, settlement_currency, created_at, updated_at
-		FROM tenant WHERE id = ?`, id).Scan(&t.ID, &t.Name, &t.Status, &t.BillingCycle, &t.SettlementCurrency, &t.CreatedAt, &t.UpdatedAt)
-	return t, err
+	return scanTenant(s.DB.QueryRow(tenantSelect+` WHERE id = ?`, id))
+}
+
+func NormalizeBillingCycle(s string) string {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "minutely", "minute", "min", "minutes":
+		return "minutely"
+	case "hourly", "hour", "hours":
+		return "hourly"
+	case "daily", "day":
+		return "daily"
+	case "weekly", "week":
+		return "weekly"
+	case "quarterly", "quarter", "q":
+		return "quarterly"
+	case "yearly", "annual", "annually", "year":
+		return "yearly"
+	default:
+		return "monthly"
+	}
 }
 
 func (s *Store) CreateTenant(t Tenant) (int64, error) {
-	cycle := t.BillingCycle
-	if cycle == "" {
-		cycle = "monthly"
-	}
+	cycle := NormalizeBillingCycle(t.BillingCycle)
 	cur := t.SettlementCurrency
 	if cur == "" {
 		cur = "CNY"
 	}
-	res, err := s.DB.Exec(`INSERT INTO tenant (name, status, billing_cycle, settlement_currency) VALUES (?, ?, ?, ?)`, t.Name, t.Status, cycle, cur)
+	mode := NormalizeBillingMode(t.BillingMode)
+	status := TenantActive
+	res, err := s.DB.Exec(`
+		INSERT INTO tenant (name, status, billing_cycle, settlement_currency, billing_mode)
+		VALUES (?, ?, ?, ?, ?)`, t.Name, status, cycle, cur, mode)
 	if err != nil {
 		return 0, err
 	}
@@ -58,18 +94,100 @@ func (s *Store) CreateTenant(t Tenant) (int64, error) {
 }
 
 func (s *Store) UpdateTenant(t Tenant) error {
-	cycle := t.BillingCycle
-	if cycle == "" {
-		cycle = "monthly"
-	}
+	cycle := NormalizeBillingCycle(t.BillingCycle)
 	cur := t.SettlementCurrency
 	if cur == "" {
 		cur = "CNY"
 	}
-	_, err := s.DB.Exec(`UPDATE tenant SET name = ?, status = ?, billing_cycle = ?, settlement_currency = ? WHERE id = ?`, t.Name, t.Status, cycle, cur, t.ID)
+	_, err := s.DB.Exec(`
+		UPDATE tenant SET name = ?, billing_cycle = ?, settlement_currency = ? WHERE id = ?`,
+		t.Name, cycle, cur, t.ID)
 	if err != nil {
 		return err
 	}
 	_, err = s.GetTenant(t.ID)
 	return err
+}
+
+func (s *Store) SetTenantStatus(id int64, status, reason string, graceUntil *time.Time) error {
+	status = NormalizeTenantStatus(status)
+	if status == "" {
+		status = TenantActive
+	}
+	var until any
+	if graceUntil != nil && !graceUntil.IsZero() {
+		until = *graceUntil
+	}
+	var reasonArg any
+	if reason != "" {
+		reasonArg = reason
+	}
+	_, err := s.DB.Exec(`
+		UPDATE tenant SET status = ?, status_reason = ?, grace_until = ? WHERE id = ?`,
+		status, reasonArg, until, id)
+	return err
+}
+
+func (s *Store) UpdateTenantBilling(id int64, mode string, graceDays *int) error {
+	mode = NormalizeBillingMode(mode)
+	var days any
+	if graceDays != nil {
+		days = *graceDays
+	}
+	_, err := s.DB.Exec(`UPDATE tenant SET billing_mode = ?, grace_days = ? WHERE id = ?`, mode, days, id)
+	return err
+}
+
+func scanTenant(sc interface{ Scan(dest ...any) error }) (Tenant, error) {
+	var t Tenant
+	var days sql.NullInt64
+	var until sql.NullTime
+	err := sc.Scan(&t.ID, &t.Name, &t.Status, &t.BillingCycle, &t.SettlementCurrency,
+		&t.BillingMode, &days, &until, &t.StatusReason, &t.CreatedAt, &t.UpdatedAt)
+	if err != nil {
+		return Tenant{}, err
+	}
+	t.Status = NormalizeTenantStatus(t.Status)
+	t.BillingMode = NormalizeBillingMode(t.BillingMode)
+	t.BillingCycle = NormalizeBillingCycle(t.BillingCycle)
+	if days.Valid {
+		n := int(days.Int64)
+		t.GraceDays = &n
+	}
+	if until.Valid {
+		u := until.Time
+		t.GraceUntil = &u
+	}
+	return t, nil
+}
+
+func NormalizeTenantStatus(s string) string {
+	switch s {
+	case TenantGracePeriod:
+		return TenantGracePeriod
+	case TenantSuspended, "disabled":
+		return TenantSuspended
+	case "data_retention":
+		return "data_retention"
+	case "archived":
+		return "archived"
+	default:
+		return TenantActive
+	}
+}
+
+func NormalizeBillingMode(s string) string {
+	if s == TenantPostpay {
+		return TenantPostpay
+	}
+	return TenantPrepaid
+}
+
+func TenantAdmitted(status string) bool {
+	switch NormalizeTenantStatus(status) {
+	case TenantActive, TenantGracePeriod:
+		return true
+	default:
+		return false
+	}
 }

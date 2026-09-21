@@ -139,10 +139,7 @@
           </div>
           <div v-if="ruleForm.scope === 'tenant'">
             <label>租户</label>
-            <select v-model.number="ruleForm.scope_id" required>
-              <option disabled value="0">请选择租户</option>
-              <option v-for="t in tenants" :key="t.id" :value="t.id">{{ t.name }}</option>
-            </select>
+            <TenantSelect v-model="ruleForm.scope_id" :tenants="tenants" required number placeholder="请选择租户" />
           </div>
           <div v-if="ruleForm.scope === 'model' || ruleForm.scope === 'global' || ruleForm.scope === 'tenant'">
             <label>public_model（空=全部）</label>
@@ -166,10 +163,7 @@
           </div>
           <div v-if="ruleForm.kind === 'keyword'">
             <label>词库</label>
-            <select v-model.number="ruleForm.wordlist_id" required>
-              <option disabled value="0">请选择词库</option>
-              <option v-for="l in lists" :key="l.id" :value="l.id">{{ l.name }}</option>
-            </select>
+            <SearchSelect v-model="ruleForm.wordlist_id" :options="wordlistOptions" required number placeholder="请选择词库" search-placeholder="搜索词库" />
           </div>
           <div v-if="ruleForm.kind === 'regex'">
             <label>正则</label>
@@ -285,6 +279,9 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { api } from '../api'
 import { hasCap, session } from '../auth'
 import Can from '../components/Can.vue'
+import TenantSelect from '../components/TenantSelect.vue'
+import SearchSelect from '../components/SearchSelect.vue'
+import { namedOptions } from '../select-options'
 
 const tab = ref('words')
 const lists = ref([])
@@ -303,6 +300,7 @@ const saving = ref(false)
 const wordText = ref('')
 const wordDrag = ref(0)
 const canWrite = computed(() => hasCap('safety.write'))
+const wordlistOptions = computed(() => namedOptions(lists.value))
 const canGlobal = computed(() => session.data_scope?.type !== 'tenant')
 const listForm = reactive({ id: null, name: '', status: 'enabled' })
 const ruleForm = reactive(emptyRule())

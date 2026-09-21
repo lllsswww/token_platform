@@ -1,6 +1,7 @@
 package controlplane
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"net/http"
@@ -18,21 +19,26 @@ type tokenWrite struct {
 	Name          string   `json:"name"`
 	ExpireAt      string   `json:"expire_at"`
 	AllowedModels []string `json:"allowed_models"`
+	IPAllowlist   []string `json:"ip_allowlist"`
+	Status        string   `json:"status"`
 }
 
 type tokenDTO struct {
-	ID            int64      `json:"id"`
-	TenantID      int64      `json:"tenant_id"`
-	TenantName    string     `json:"tenant_name"`
-	Name          string     `json:"name"`
-	TokenPrefix   string     `json:"token_prefix"`
-	Status        string     `json:"status"`
-	ExpireAt      *time.Time `json:"expire_at,omitempty"`
-	LastUsedAt    *time.Time `json:"last_used_at,omitempty"`
-	AllowedModels []string   `json:"allowed_models"`
-	CreatedAt     time.Time  `json:"created_at"`
-	RevokedAt     *time.Time `json:"revoked_at,omitempty"`
-	Plaintext     string     `json:"plaintext,omitempty"`
+	ID             int64      `json:"id"`
+	TenantID       int64      `json:"tenant_id"`
+	TenantName     string     `json:"tenant_name"`
+	Name           string     `json:"name"`
+	TokenPrefix    string     `json:"token_prefix"`
+	Status         string     `json:"status"`
+	ExpireAt       *time.Time `json:"expire_at,omitempty"`
+	LastUsedAt     *time.Time `json:"last_used_at,omitempty"`
+	AllowedModels  []string   `json:"allowed_models"`
+	IPAllowlist    []string   `json:"ip_allowlist"`
+	RotatedFromID  *int64     `json:"rotated_from_id,omitempty"`
+	RotateExpireAt *time.Time `json:"rotate_expire_at,omitempty"`
+	CreatedAt      time.Time  `json:"created_at"`
+	RevokedAt      *time.Time `json:"revoked_at,omitempty"`
+	Plaintext      string     `json:"plaintext,omitempty"`
 }
 
 func toTokenDTO(tok store.Token, plaintext string) tokenDTO {
@@ -40,31 +46,44 @@ func toTokenDTO(tok store.Token, plaintext string) tokenDTO {
 	if models == nil {
 		models = []string{}
 	}
-	return tokenDTO{
-		ID:            tok.ID,
-		TenantID:      tok.TenantID,
-		TenantName:    tok.TenantName,
-		Name:          tok.Name,
-		TokenPrefix:   tok.TokenPrefix,
-		Status:        tok.Status,
-		ExpireAt:      tok.ExpireAt,
-		LastUsedAt:    tok.LastUsedAt,
-		AllowedModels: models,
-		CreatedAt:     tok.CreatedAt,
-		RevokedAt:     tok.RevokedAt,
-		Plaintext:     plaintext,
+	cidrs := tok.IPAllowlist
+	if cidrs == nil {
+		cidrs = []string{}
 	}
+	return tokenDTO{
+		ID:             tok.ID,
+		TenantID:       tok.TenantID,
+		TenantName:     tok.TenantName,
+		Name:           tok.Name,
+		TokenPrefix:    tok.TokenPrefix,
+		Status:         tok.Status,
+		ExpireAt:       tok.ExpireAt,
+		LastUsedAt:     tok.LastUsedAt,
+		AllowedModels:  models,
+		IPAllowlist:    cidrs,
+		RotatedFromID:  tok.RotatedFromID,
+		RotateExpireAt: tok.RotateExpireAt,
+		CreatedAt:      tok.CreatedAt,
+		RevokedAt:      tok.RevokedAt,
+		Plaintext:      plaintext,
+	}
+}
+
+func (s *Server) dropTokenCache(tok store.Token) {
+	if s.Tokens == nil {
+		return
+	}
+	s.Tokens.DropRecord(context.Background(), tok.TokenHash, tok.RotatePeerHash)
 }
 
 func (s *Server) listTokens(c *gin.Context) {
 	status := strings.TrimSpace(c.Query("status"))
-	switch status {
-	case "", "all", "active", "revoked":
-		if status == "all" {
-			status = ""
-		}
+	switch {
+	case status == "" || status == "all":
+		status = "all"
+	case store.TokenStatusOK(status):
 	default:
-		fail(c, http.StatusBadRequest, "status must be all, active or revoked")
+		fail(c, http.StatusBadRequest, "status must be all, pending, active, frozen, expired, revoked or rotating")
 		return
 	}
 	tenantID := int64(0)
@@ -106,13 +125,26 @@ func (s *Server) createToken(c *gin.Context) {
 		notFoundOr500(c, err)
 		return
 	}
-	if ten.Status != "active" {
-		fail(c, http.StatusBadRequest, "tenant is disabled")
+	if !store.TenantAdmitted(ten.Status) {
+		fail(c, http.StatusBadRequest, "tenant is suspended")
 		return
 	}
 	expireAt, err := parseExpireAt(in.ExpireAt)
 	if err != nil {
 		fail(c, http.StatusBadRequest, err.Error())
+		return
+	}
+	cidrs, err := store.NormalizeCIDRs(in.IPAllowlist)
+	if err != nil {
+		fail(c, http.StatusBadRequest, err.Error())
+		return
+	}
+	status := strings.ToLower(strings.TrimSpace(in.Status))
+	if status == "" {
+		status = "active"
+	}
+	if status != "active" && status != "pending" {
+		fail(c, http.StatusBadRequest, "status must be active or pending")
 		return
 	}
 	plain, prefix, hash, err := tokenhash.Issue()
@@ -125,9 +157,10 @@ func (s *Server) createToken(c *gin.Context) {
 		Name:          name,
 		TokenHash:     hash,
 		TokenPrefix:   prefix,
-		Status:        "active",
+		Status:        status,
 		ExpireAt:      expireAt,
 		AllowedModels: in.AllowedModels,
+		IPAllowlist:   cidrs,
 	})
 	if err != nil {
 		fail(c, http.StatusInternalServerError, err.Error())
@@ -143,6 +176,7 @@ func (s *Server) createToken(c *gin.Context) {
 
 type tokenUpdate struct {
 	AllowedModels []string `json:"allowed_models"`
+	IPAllowlist   []string `json:"ip_allowlist"`
 }
 
 func (s *Server) updateToken(c *gin.Context) {
@@ -158,8 +192,8 @@ func (s *Server) updateToken(c *gin.Context) {
 	if s.denyIfOutsideScope(c, tok.TenantID) {
 		return
 	}
-	if tok.Status == "revoked" {
-		fail(c, http.StatusBadRequest, "revoked token cannot be updated")
+	if tok.Status == "revoked" || tok.Status == "expired" {
+		fail(c, http.StatusBadRequest, "revoked or expired token cannot be updated")
 		return
 	}
 	var in tokenUpdate
@@ -167,10 +201,24 @@ func (s *Server) updateToken(c *gin.Context) {
 		fail(c, http.StatusBadRequest, "invalid json")
 		return
 	}
-	if err := s.Store.UpdateTokenModels(id, in.AllowedModels); err != nil {
+	cidrs := tok.IPAllowlist
+	if in.IPAllowlist != nil {
+		parsed, err := store.NormalizeCIDRs(in.IPAllowlist)
+		if err != nil {
+			fail(c, http.StatusBadRequest, err.Error())
+			return
+		}
+		cidrs = parsed
+	}
+	models := tok.AllowedModels
+	if in.AllowedModels != nil {
+		models = in.AllowedModels
+	}
+	if err := s.Store.UpdateTokenMeta(id, models, cidrs); err != nil {
 		notFoundOr500(c, err)
 		return
 	}
+	s.dropTokenCache(tok)
 	out, err := s.Store.GetToken(id)
 	if err != nil {
 		fail(c, http.StatusInternalServerError, err.Error())
@@ -201,12 +249,116 @@ func (s *Server) revokeToken(c *gin.Context) {
 		return
 	}
 	_ = s.Tokens.Invalidate(c.Request.Context(), tok.TokenHash)
+	if tok.RotatePeerHash != "" {
+		_ = s.Tokens.Drop(c.Request.Context(), tok.RotatePeerHash)
+	}
 	out, err := s.Store.GetToken(id)
 	if err != nil {
 		fail(c, http.StatusInternalServerError, err.Error())
 		return
 	}
 	c.JSON(http.StatusOK, toTokenDTO(out, ""))
+}
+
+func (s *Server) freezeToken(c *gin.Context) {
+	s.changeTokenStatus(c, s.Store.FreezeToken)
+}
+
+func (s *Server) unfreezeToken(c *gin.Context) {
+	s.changeTokenStatus(c, s.Store.UnfreezeToken)
+}
+
+func (s *Server) changeTokenStatus(c *gin.Context, fn func(int64) error) {
+	id, ok := pathID(c)
+	if !ok {
+		return
+	}
+	tok, err := s.Store.GetToken(id)
+	if err != nil {
+		notFoundOr500(c, err)
+		return
+	}
+	if s.denyIfOutsideScope(c, tok.TenantID) {
+		return
+	}
+	if err := fn(id); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			fail(c, http.StatusBadRequest, "token status does not allow this operation")
+			return
+		}
+		fail(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.dropTokenCache(tok)
+	out, err := s.Store.GetToken(id)
+	if err != nil {
+		fail(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	c.JSON(http.StatusOK, toTokenDTO(out, ""))
+}
+
+func (s *Server) rotateToken(c *gin.Context) {
+	id, ok := pathID(c)
+	if !ok {
+		return
+	}
+	tok, err := s.Store.GetToken(id)
+	if err != nil {
+		notFoundOr500(c, err)
+		return
+	}
+	if s.denyIfOutsideScope(c, tok.TenantID) {
+		return
+	}
+	plain, prefix, hash, err := tokenhash.Issue()
+	if err != nil {
+		fail(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	grace := s.RotateGrace
+	if grace <= 0 {
+		grace = 24 * time.Hour
+	}
+	until := time.Now().Add(grace)
+	newID, err := s.Store.RotateToken(tok, hash, prefix, until)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			fail(c, http.StatusBadRequest, "only pending/active/rotating keys can be rotated")
+			return
+		}
+		fail(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.dropTokenCache(tok)
+	out, err := s.Store.GetToken(newID)
+	if err != nil {
+		fail(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	c.JSON(http.StatusOK, toTokenDTO(out, plain))
+}
+
+func (s *Server) activatePending(c *gin.Context) {
+	id, ok := pathID(c)
+	if !ok {
+		return
+	}
+	tok, err := s.Store.GetToken(id)
+	if err != nil {
+		notFoundOr500(c, err)
+		return
+	}
+	if err := s.Store.ActivatePending(id); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			c.JSON(http.StatusOK, gin.H{"ok": true, "status": tok.Status})
+			return
+		}
+		fail(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.dropTokenCache(tok)
+	c.JSON(http.StatusOK, gin.H{"ok": true, "status": "active"})
 }
 
 func parseExpireAt(raw string) (*time.Time, error) {

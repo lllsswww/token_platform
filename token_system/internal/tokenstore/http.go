@@ -57,7 +57,15 @@ func (h *HTTPSource) Invalidate(context.Context, string) error {
 }
 
 func (h *HTTPSource) TouchLastUsed(ctx context.Context, tokenID int64) error {
-	url := h.BaseURL + h.TouchPath + strconv.FormatInt(tokenID, 10) + "/touch"
+	return h.postToken(ctx, tokenID, "/touch")
+}
+
+func (h *HTTPSource) ActivatePending(ctx context.Context, tokenID int64) error {
+	return h.postToken(ctx, tokenID, "/activate-pending")
+}
+
+func (h *HTTPSource) postToken(ctx context.Context, tokenID int64, suffix string) error {
+	url := h.BaseURL + h.TouchPath + strconv.FormatInt(tokenID, 10) + suffix
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, nil)
 	if err != nil {
 		return err
@@ -69,7 +77,7 @@ func (h *HTTPSource) TouchLastUsed(ctx context.Context, tokenID int64) error {
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<16))
 	if resp.StatusCode >= 300 {
-		return fmt.Errorf("touch status=%d", resp.StatusCode)
+		return fmt.Errorf("token %s status=%d", suffix, resp.StatusCode)
 	}
 	return nil
 }

@@ -22,12 +22,7 @@
         </div>
         <div>
           <label>渠道</label>
-          <select v-model.number="form.channel_id" required>
-            <option disabled value="0">请选择</option>
-            <option v-for="ch in availableChannels" :key="ch.id" :value="ch.id">
-              {{ ch.name }} ({{ ch.status }})
-            </option>
-          </select>
+          <SearchSelect v-model="form.channel_id" :options="channelSelectOptions" required number placeholder="请选择" search-placeholder="搜索渠道" />
         </div>
         <div>
           <label>权重</label>
@@ -117,6 +112,8 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { api } from '../api'
 import { hasCap } from '../auth'
 import Can from '../components/Can.vue'
+import SearchSelect from '../components/SearchSelect.vue'
+import { channelOptions } from '../select-options'
 
 const items = ref([])
 const channels = ref([])
@@ -161,6 +158,10 @@ const availableChannels = computed(() => {
   )
   return channels.value.filter((ch) => !taken.has(ch.id) || ch.id === form.channel_id)
 })
+const channelSelectOptions = computed(() => channelOptions(availableChannels.value).map((o) => {
+  const ch = availableChannels.value.find((c) => c.id === o.value)
+  return { ...o, label: ch ? `${ch.name} (${ch.status})` : o.label }
+}))
 
 function channelDot(item) {
   const ch = channels.value.find((c) => c.id === item.channel_id)

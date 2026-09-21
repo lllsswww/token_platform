@@ -16,23 +16,47 @@ const (
 	OrderCompleted = "completed"
 	OrderClosed    = "closed"
 
-	PayCreated = "CREATED"
-	PayPaid    = "PAID"
-	PayFailed  = "FAILED"
+	PayCreated  = "CREATED"
+	PayPaying   = "PAYING"
+	PayPaid     = "PAID"
+	PayFailed   = "FAILED"
+	PayRefunded = "REFUNDED"
+
+	RefundNone        = ""
+	RefundPending     = "pending"
+	RefundSuccess     = "success"
+	RefundFailed      = "failed"
+	RefundUnsupported = "unsupported"
 
 	PSPManual    = "manual"
+	PSPWeChat    = "wechat"
+	PSPAlipay    = "alipay"
 	SKUBalance   = "BALANCE"
 	OrderTypeNew = "new"
 
 	BillUnbilled = "unbilled"
 	BillBilled   = "billed"
+	BillIssued   = "issued"
+	BillOverdue  = "overdue"
 	BillPaid     = "paid"
+
+	TenantActive      = "active"
+	TenantGracePeriod = "grace_period"
+	TenantSuspended   = "suspended"
+	ReasonManual      = "manual"
+	ReasonArrears     = "arrears"
 
 	ReconPending    = "pending"
 	ReconMatched    = "matched"
 	ReconMismatched = "mismatched"
 	InvoiceNone     = "none"
+	CycleMinutely   = "minutely"
+	CycleHourly     = "hourly"
+	CycleDaily      = "daily"
+	CycleWeekly     = "weekly"
 	CycleMonthly    = "monthly"
+	CycleQuarterly  = "quarterly"
+	CycleYearly     = "yearly"
 
 	IdemRecharge = "recharge"
 	IdemPayment  = "payment"
@@ -54,19 +78,21 @@ type Recharge struct {
 	HasConfirm  bool
 	CreatedAt   time.Time
 	UpdatedAt   time.Time
+	Payment     *Payment
 }
 
 type RechargeDTO struct {
-	RechargeNo  string `json:"recharge_no"`
-	TenantID    int64  `json:"tenant_id"`
-	TenantName  string `json:"tenant_name,omitempty"`
-	Amount      string `json:"amount"`
-	Currency    string `json:"currency"`
-	Status      string `json:"status"`
-	PaymentNo   string `json:"payment_no,omitempty"`
-	ConfirmedAt string `json:"confirmed_at,omitempty"`
-	CreatedAt   string `json:"created_at"`
-	UpdatedAt   string `json:"updated_at"`
+	RechargeNo  string      `json:"recharge_no"`
+	TenantID    int64       `json:"tenant_id"`
+	TenantName  string      `json:"tenant_name,omitempty"`
+	Amount      string      `json:"amount"`
+	Currency    string      `json:"currency"`
+	Status      string      `json:"status"`
+	PaymentNo   string      `json:"payment_no,omitempty"`
+	ConfirmedAt string      `json:"confirmed_at,omitempty"`
+	CreatedAt   string      `json:"created_at"`
+	UpdatedAt   string      `json:"updated_at"`
+	Payment     *PaymentDTO `json:"payment,omitempty"`
 }
 
 func (r Recharge) ToDTO() RechargeDTO {
@@ -83,6 +109,10 @@ func (r Recharge) ToDTO() RechargeDTO {
 	}
 	if r.HasConfirm {
 		dto.ConfirmedAt = r.ConfirmedAt.Format(time.RFC3339Nano)
+	}
+	if r.Payment != nil {
+		p := r.Payment.ToDTO()
+		dto.Payment = &p
 	}
 	return dto
 }
@@ -223,36 +253,51 @@ func orderTimeline(o Order) []TimelineStep {
 }
 
 type Payment struct {
-	PaymentNo        string
-	RechargeNo       string
-	OrderNo          string
-	TenantID         int64
-	PSP              string
-	Amount           decimal.Decimal
-	Currency         string
-	Status           string
-	CallbackReceived bool
-	Settled          bool
-	PaidAt           time.Time
-	HasPaid          bool
-	CreatedAt        time.Time
-	UpdatedAt        time.Time
+	PaymentNo           string
+	RechargeNo          string
+	OrderNo             string
+	TenantID            int64
+	PSP                 string
+	Amount              decimal.Decimal
+	Currency            string
+	Status              string
+	CallbackReceived    bool
+	Settled             bool
+	PaidAt              time.Time
+	HasPaid             bool
+	PSPTxnID            string
+	CallbackPayloadHash string
+	CallbackAt          time.Time
+	HasCallbackAt       bool
+	RefundNo            string
+	RefundStatus        string
+	PayURL              string
+	QRCode              string
+	CreatedAt           time.Time
+	UpdatedAt           time.Time
 }
 
 type PaymentDTO struct {
-	PaymentNo        string `json:"payment_no"`
-	RechargeNo       string `json:"recharge_no,omitempty"`
-	OrderNo          string `json:"order_no,omitempty"`
-	TenantID         int64  `json:"tenant_id"`
-	PSP              string `json:"psp"`
-	Amount           string `json:"amount"`
-	Currency         string `json:"currency"`
-	Status           string `json:"status"`
-	CallbackReceived bool   `json:"callback_received"`
-	Settled          bool   `json:"settled"`
-	PaidAt           string `json:"paid_at,omitempty"`
-	CreatedAt        string `json:"created_at"`
-	UpdatedAt        string `json:"updated_at"`
+	PaymentNo           string `json:"payment_no"`
+	RechargeNo          string `json:"recharge_no,omitempty"`
+	OrderNo             string `json:"order_no,omitempty"`
+	TenantID            int64  `json:"tenant_id"`
+	PSP                 string `json:"psp"`
+	Amount              string `json:"amount"`
+	Currency            string `json:"currency"`
+	Status              string `json:"status"`
+	CallbackReceived    bool   `json:"callback_received"`
+	Settled             bool   `json:"settled"`
+	PaidAt              string `json:"paid_at,omitempty"`
+	PSPTxnID            string `json:"psp_txn_id,omitempty"`
+	CallbackPayloadHash string `json:"callback_payload_hash,omitempty"`
+	CallbackAt          string `json:"callback_at,omitempty"`
+	RefundNo            string `json:"refund_no,omitempty"`
+	RefundStatus        string `json:"refund_status,omitempty"`
+	PayURL              string `json:"pay_url,omitempty"`
+	QRCode              string `json:"qr_code,omitempty"`
+	CreatedAt           string `json:"created_at"`
+	UpdatedAt           string `json:"updated_at"`
 }
 
 func (p Payment) ToDTO() PaymentDTO {
@@ -273,6 +318,15 @@ func (p Payment) ToDTO() PaymentDTO {
 	if p.HasPaid {
 		dto.PaidAt = p.PaidAt.Format(time.RFC3339Nano)
 	}
+	if p.HasCallbackAt {
+		dto.CallbackAt = p.CallbackAt.Format(time.RFC3339Nano)
+	}
+	dto.PSPTxnID = p.PSPTxnID
+	dto.CallbackPayloadHash = p.CallbackPayloadHash
+	dto.RefundNo = p.RefundNo
+	dto.RefundStatus = p.RefundStatus
+	dto.PayURL = p.PayURL
+	dto.QRCode = p.QRCode
 	return dto
 }
 
@@ -294,6 +348,10 @@ type Bill struct {
 	HasPaid              bool
 	ReconciliationStatus string
 	InvoiceStatus        string
+	DueAt                time.Time
+	HasDue               bool
+	OverdueAt            time.Time
+	HasOverdue           bool
 	CreatedAt            time.Time
 	UpdatedAt            time.Time
 	Lines                []BillLine
@@ -337,6 +395,8 @@ type BillDTO struct {
 	PaidAt               string         `json:"paid_at,omitempty"`
 	ReconciliationStatus string         `json:"reconciliation_status"`
 	InvoiceStatus        string         `json:"invoice_status"`
+	DueAt                string         `json:"due_at,omitempty"`
+	OverdueAt            string         `json:"overdue_at,omitempty"`
 	CreatedAt            string         `json:"created_at"`
 	UpdatedAt            string         `json:"updated_at"`
 	Lines                []BillLineDTO  `json:"lines,omitempty"`
@@ -358,7 +418,7 @@ func (b Bill) ToDTO() BillDTO {
 		BillingCycle:         b.BillingCycle,
 		PeriodStart:          b.PeriodStart.Format(time.RFC3339Nano),
 		PeriodEnd:            b.PeriodEnd.Format(time.RFC3339Nano),
-		PeriodLabel:          b.PeriodStart.Format("2006-01"),
+		PeriodLabel:          PeriodLabel(b.PeriodStart, b.BillingCycle),
 		Currency:             b.Currency,
 		TokenCost:            moneyString(b.TokenCost),
 		ComputeCost:          moneyString(b.ComputeCost),
@@ -374,6 +434,12 @@ func (b Bill) ToDTO() BillDTO {
 	}
 	if b.HasPaid {
 		dto.PaidAt = b.PaidAt.Format(time.RFC3339Nano)
+	}
+	if b.HasDue {
+		dto.DueAt = b.DueAt.Format(time.RFC3339Nano)
+	}
+	if b.HasOverdue {
+		dto.OverdueAt = b.OverdueAt.Format(time.RFC3339Nano)
 	}
 	for _, ln := range b.Lines {
 		dto.Lines = append(dto.Lines, BillLineDTO{
@@ -393,6 +459,7 @@ func (b Bill) ToDTO() BillDTO {
 type ListFilter struct {
 	TenantID int64
 	Status   string
+	PSP      string
 	Page     int
 	PageSize int
 }

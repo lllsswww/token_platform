@@ -14,26 +14,47 @@
           <input v-model="form.name" required placeholder="默认租户" />
         </div>
         <div>
-          <label>状态</label>
-          <select v-model="form.status">
-            <option value="active">启用</option>
-            <option value="disabled">停用</option>
-          </select>
-        </div>
-        <div>
           <label>账期</label>
           <select v-model="form.billing_cycle">
-            <option value="monthly">按月</option>
+            <option v-for="c in billingCycles" :key="c.value" :value="c.value">{{ c.label }}</option>
           </select>
+          <p class="muted tiny">{{ cycleHint(form.billing_cycle) }} 已出账单按当时账期保留，改周期从下一期生效。</p>
         </div>
         <div>
           <label>结算币种</label>
-          <input v-model="form.settlement_currency" maxlength="8" placeholder="CNY" />
+          <SearchSelect
+            v-model="form.settlement_currency"
+            :options="currencyOptions"
+            placeholder="选择结算币种"
+            search-placeholder="搜索币种、国家或代码"
+            required
+          />
         </div>
       </div>
+      <p class="muted tiny" style="margin-top:10px;">状态不在这里改。停用走「停用」，欠费恢复走充值入账，不要直接改成启用。</p>
       <div class="actions" style="margin-top: 14px;">
         <button class="btn secondary" type="button" @click="editing = false">取消</button>
         <button class="btn" type="submit" :disabled="saving">保存</button>
+      </div>
+    </form>
+
+    <form v-if="billingEdit" class="inset-form" @submit.prevent="saveBilling">
+      <div class="grid2">
+        <div>
+          <label>计费模式</label>
+          <select v-model="billingForm.billing_mode">
+            <option value="prepaid">预付</option>
+            <option value="postpay">后付费</option>
+          </select>
+        </div>
+        <div>
+          <label>宽限天数（可空，空则用全局）</label>
+          <input v-model="billingForm.grace_days" type="number" min="0" placeholder="默认全局" />
+        </div>
+      </div>
+      <div class="actions" style="margin-top: 14px;">
+        <button class="btn secondary" type="button" @click="billingEdit = false">取消</button>
+        <button class="btn" type="submit" :disabled="saving">保存计费</button>
       </div>
     </form>
 
@@ -42,21 +63,33 @@
         <tr>
           <th>名称</th>
           <th>状态</th>
+          <th>宽限截止</th>
+          <th>计费</th>
           <th>账期 / 币种</th>
-          <th v-if="canWrite">操作</th>
+          <th v-if="canWrite || canBilling">操作</th>
         </tr>
       </thead>
       <tbody>
         <tr v-if="items.length === 0">
-          <td :colspan="canWrite ? 4 : 3" class="muted">还没有租户</td>
+          <td :colspan="canWrite || canBilling ? 6 : 5" class="muted">还没有租户</td>
         </tr>
         <tr v-for="item in items" :key="item.id">
           <td>{{ item.name }}</td>
-          <td><span class="badge" :class="item.status === 'active' ? 'on' : 'off'">{{ item.status === 'active' ? '启用' : '停用' }}</span></td>
-          <td class="muted">{{ item.billing_cycle || 'monthly' }} · {{ item.settlement_currency || 'CNY' }}</td>
-          <td v-if="canWrite">
-            <button class="btn link" type="button" @click="startEdit(item)">编辑</button>
-            <button class="btn link" type="button" @click="toggle(item)">{{ item.status === 'active' ? '停用' : '启用' }}</button>
+          <td><span class="badge" :class="statusClass(item)">{{ statusLabel(item) }}</span></td>
+          <td class="muted tiny">{{ formatUntil(item.grace_until) }}</td>
+          <td class="muted">{{ modeLabel(item.billing_mode) }}{{ item.grace_days != null ? ' · ' + item.grace_days + ' 天' : '' }}</td>
+          <td class="muted">
+            {{ cycleLabel(item.billing_cycle) }} ·
+            <span class="ccy-inline">
+              <FlagMark :code="currencyMeta(item.settlement_currency).flag" />
+              {{ currencyMeta(item.settlement_currency).value }}
+            </span>
+          </td>
+          <td v-if="canWrite || canBilling">
+            <button v-if="canWrite" class="btn link" type="button" @click="startEdit(item)">编辑</button>
+            <button v-if="canBilling" class="btn link" type="button" @click="startBilling(item)">计费模式</button>
+            <button v-if="canWrite && admitted(item)" class="btn link" type="button" @click="suspend(item)">停用</button>
+            <button v-if="canWrite && !admitted(item)" class="btn link" type="button" @click="unsuspend(item)">解除停用</button>
           </td>
         </tr>
       </tbody>
@@ -68,15 +101,55 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { api } from '../api'
 import { hasCap, session } from '../auth'
+import SearchSelect from '../components/SearchSelect.vue'
+import FlagMark from '../components/FlagMark.vue'
+import { CURRENCY_OPTIONS, currencyMeta } from '../currency-options'
+import { BILLING_CYCLES, cycleHint, cycleLabel } from '../billing-cycle'
+
+const currencyOptions = CURRENCY_OPTIONS
+const billingCycles = BILLING_CYCLES
 
 const items = ref([])
 const error = ref('')
 const notice = ref('')
 const editing = ref(false)
+const billingEdit = ref(false)
 const saving = ref(false)
 const canWrite = computed(() => hasCap('tenant.write'))
+const canBilling = computed(() => hasCap('tenant.billing.write'))
 const canCreate = computed(() => canWrite.value && session.data_scope?.type !== 'tenant')
-const form = reactive({ id: null, name: '', status: 'active', billing_cycle: 'monthly', settlement_currency: 'CNY' })
+const form = reactive({ id: null, name: '', billing_cycle: 'monthly', settlement_currency: 'CNY' })
+const billingForm = reactive({ id: null, billing_mode: 'prepaid', grace_days: '' })
+
+function admitted(item) {
+  return item.status === 'active' || item.status === 'grace_period'
+}
+
+function statusLabel(item) {
+  if (item.status === 'grace_period') return '宽限'
+  if (item.status === 'suspended' || item.status === 'disabled') {
+    return item.status_reason === 'arrears' ? '欠费停用' : '停用'
+  }
+  if (item.status === 'data_retention' || item.status === 'archived') return item.status
+  return '启用'
+}
+
+function statusClass(item) {
+  if (item.status === 'active') return 'on'
+  if (item.status === 'grace_period') return 'warn'
+  return 'off'
+}
+
+function modeLabel(m) {
+  return m === 'postpay' ? '后付费' : '预付'
+}
+
+function formatUntil(v) {
+  if (!v) return '—'
+  const d = new Date(v)
+  if (Number.isNaN(d.getTime())) return v
+  return d.toLocaleString()
+}
 
 async function load() {
   error.value = ''
@@ -86,20 +159,32 @@ async function load() {
 
 function startCreate() {
   notice.value = ''
-  Object.assign(form, { id: null, name: '', status: 'active', billing_cycle: 'monthly', settlement_currency: 'CNY' })
+  billingEdit.value = false
+  Object.assign(form, { id: null, name: '', billing_cycle: 'monthly', settlement_currency: 'CNY' })
   editing.value = true
 }
 
 function startEdit(item) {
   notice.value = ''
+  billingEdit.value = false
   Object.assign(form, {
     id: item.id,
     name: item.name,
-    status: item.status,
     billing_cycle: item.billing_cycle || 'monthly',
     settlement_currency: item.settlement_currency || 'CNY',
   })
   editing.value = true
+}
+
+function startBilling(item) {
+  notice.value = ''
+  editing.value = false
+  Object.assign(billingForm, {
+    id: item.id,
+    billing_mode: item.billing_mode || 'prepaid',
+    grace_days: item.grace_days == null ? '' : String(item.grace_days),
+  })
+  billingEdit.value = true
 }
 
 async function save() {
@@ -109,9 +194,8 @@ async function save() {
   try {
     const body = {
       name: form.name,
-      status: form.status,
       billing_cycle: form.billing_cycle,
-      settlement_currency: form.settlement_currency,
+      settlement_currency: String(form.settlement_currency || 'CNY').trim().toUpperCase(),
     }
     if (form.id) await api.updateTenant(form.id, body)
     else await api.createTenant(body)
@@ -125,20 +209,48 @@ async function save() {
   }
 }
 
-async function toggle(item) {
-  const next = item.status === 'active' ? 'disabled' : 'active'
-  const tip = next === 'disabled' ? `停用租户「${item.name}」后其下 Key 立即不可用，确定？` : `启用租户「${item.name}」？`
+async function saveBilling() {
+  saving.value = true
+  error.value = ''
+  notice.value = ''
+  try {
+    const body = { billing_mode: billingForm.billing_mode }
+    if (billingForm.grace_days !== '') body.grace_days = Number(billingForm.grace_days)
+    else body.grace_days = null
+    await api.updateTenantBilling(billingForm.id, body)
+    billingEdit.value = false
+    notice.value = '计费模式已更新'
+    await load()
+  } catch (e) {
+    error.value = e.message
+  } finally {
+    saving.value = false
+  }
+}
+
+async function suspend(item) {
+  if (!confirm(`停用租户「${item.name}」后其下 Key 立即不可用，确定？`)) return
+  error.value = ''
+  notice.value = ''
+  try {
+    await api.suspendTenant(item.id)
+    notice.value = '已停用'
+    await load()
+  } catch (e) {
+    error.value = e.message
+  }
+}
+
+async function unsuspend(item) {
+  const tip = item.status_reason === 'arrears'
+    ? `「${item.name}」因欠费停用。解除后若账单仍逾期，出账任务会再次停用。确定？`
+    : `解除停用租户「${item.name}」？`
   if (!confirm(tip)) return
   error.value = ''
   notice.value = ''
   try {
-    await api.updateTenant(item.id, {
-      name: item.name,
-      status: next,
-      billing_cycle: item.billing_cycle,
-      settlement_currency: item.settlement_currency,
-    })
-    notice.value = next === 'disabled' ? '已停用' : '已启用'
+    await api.unsuspendTenant(item.id)
+    notice.value = '已解除停用'
     await load()
   } catch (e) {
     error.value = e.message

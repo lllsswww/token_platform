@@ -45,10 +45,7 @@
         <label>租户绑定</label>
         <p class="muted tiny">只给客户账号用。平台管理员请留空。租户内角色选「租户管理员」或「租户用户」。</p>
         <div v-for="(b, i) in form.bindings" :key="i" class="bind-row">
-          <select v-model.number="b.tenant_id">
-            <option :value="0">选择租户</option>
-            <option v-for="t in tenants" :key="t.id" :value="t.id">{{ t.name }}</option>
-          </select>
+          <TenantSelect v-model="b.tenant_id" :tenants="tenants" number placeholder="选择租户" />
           <select v-model="b.role_code">
             <option value="">租户内角色</option>
             <optgroup label="租户内（推荐）">
@@ -110,6 +107,7 @@ import { api } from '../api'
 import { hasCap } from '../auth'
 import Can from '../components/Can.vue'
 import { hintFor, isTenantPreset } from '../role-hints'
+import TenantSelect from '../components/TenantSelect.vue'
 
 const items = ref([])
 const roles = ref([])

@@ -26,23 +26,26 @@ import (
 )
 
 type Deps struct {
-	Holder      *holder.Holder
-	Picker      routepicker.Picker
-	Forward     *forward.Forwarder
-	Tokens      tokenstore.Store
-	Touch       tokenstore.Toucher
-	Stack       *admission.Stack
-	Billing     billing.RPC
-	Redis       *redis.Client
-	HoldTTL     time.Duration
-	Heartbeat   time.Duration
-	InternalKey string
-	Parents     usage.ParentBook
-	Metrics     *observe.Registry
-	Tracer      *observe.Tracer
-	Instance    string
-	FailPolicy  string
-	Safety      *safety.Guard
+	Holder         *holder.Holder
+	Picker         routepicker.Picker
+	Forward        *forward.Forwarder
+	Tokens         tokenstore.Store
+	Touch          tokenstore.Toucher
+	Stack          *admission.Stack
+	Billing        billing.RPC
+	Redis          *redis.Client
+	HoldTTL        time.Duration
+	Heartbeat      time.Duration
+	InternalKey    string
+	Parents        usage.ParentBook
+	Metrics        *observe.Registry
+	Tracer         *observe.Tracer
+	Instance       string
+	FailPolicy     string
+	Safety         *safety.Guard
+	Blacklist      tokenstore.BlacklistChecker
+	ClientIPSource string
+	DenyPending    bool
 }
 
 func NewEngine(h *holder.Holder, picker routepicker.Picker, fwd *forward.Forwarder, tokens tokenstore.Store, touch tokenstore.Toucher, stack *admission.Stack) *gin.Engine {
@@ -83,11 +86,29 @@ func New(d Deps) *gin.Engine {
 	if guard == nil {
 		guard = safety.New(nil, nil)
 	}
+	authOpts := auth.Options{
+		InternalKey:    d.InternalKey,
+		Parents:        d.Parents,
+		Blacklist:      d.Blacklist,
+		ClientIPSource: d.ClientIPSource,
+		DenyPending:    d.DenyPending,
+	}
+	if authOpts.Blacklist == nil {
+		if bl, ok := d.Tokens.(tokenstore.BlacklistChecker); ok {
+			authOpts.Blacklist = bl
+		}
+	}
+	if d.Forward != nil {
+		if d.Forward.ActivatePending == nil {
+			if act, ok := d.Tokens.(tokenstore.Activator); ok {
+				d.Forward.ActivatePending = act
+			} else if act, ok := d.Touch.(tokenstore.Activator); ok {
+				d.Forward.ActivatePending = act
+			}
+		}
+	}
 	v1 := r.Group("/v1")
-	v1.Use(middleware.RequestID(), middleware.AuthOpts(d.Tokens, d.Touch, auth.Options{
-		InternalKey: d.InternalKey,
-		Parents:     d.Parents,
-	}))
+	v1.Use(middleware.RequestID(), middleware.AuthOpts(d.Tokens, d.Touch, authOpts))
 	{
 		v1.GET("/models", listModels(d.Holder))
 		chain := []gin.HandlerFunc{

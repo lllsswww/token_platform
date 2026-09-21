@@ -49,6 +49,32 @@ func (s *Store) tenantCurrency(ctx context.Context, tenantID int64) string {
 	return strings.ToUpper(strings.TrimSpace(cur.String))
 }
 
+func (s *Store) TenantBillingMode(ctx context.Context, tenantID int64) (string, error) {
+	var mode sql.NullString
+	err := s.DB.QueryRowContext(ctx, `SELECT IFNULL(billing_mode, 'prepaid') FROM tenant WHERE id = ?`, tenantID).Scan(&mode)
+	if err != nil {
+		return "", err
+	}
+	return NormalizeBillingMode(mode.String), nil
+}
+
+func (s *Store) UpdateCreditLimit(ctx context.Context, accountID int64, limit decimal.Decimal) error {
+	if limit.IsNegative() {
+		return ErrInvalidAmount
+	}
+	res, err := s.DB.ExecContext(ctx, `
+		UPDATE accounts SET credit_limit = ?, version = version + 1 WHERE account_id = ?`,
+		limit.StringFixed(8), accountID)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return fmt.Errorf("account not found")
+	}
+	return nil
+}
+
 func (s *Store) GetAccountByTenant(ctx context.Context, tenantID int64) (Account, error) {
 	return scanAccount(s.DB.QueryRowContext(ctx, accountSelect+` WHERE a.tenant_id = ?`, tenantID))
 }
@@ -631,7 +657,7 @@ func (s *Store) SetPriceStatus(ctx context.Context, id int64, from, to string) e
 const accountSelect = `
 	SELECT a.account_id, a.tenant_id, IFNULL(t.name, ''), a.currency,
 	       a.available_credit, a.frozen_credit, a.credit_limit, a.status, a.version,
-	       a.created_at, a.updated_at
+	       a.created_at, a.updated_at, IFNULL(t.billing_mode, 'prepaid')
 	FROM accounts a
 	LEFT JOIN tenant t ON t.id = a.tenant_id`
 
@@ -658,10 +684,11 @@ type scanner interface {
 func scanAccount(sc scanner) (Account, error) {
 	var a Account
 	var limit sql.NullString
+	var mode sql.NullString
 	err := sc.Scan(
 		&a.AccountID, &a.TenantID, &a.TenantName, &a.Currency,
 		decimalScan(&a.AvailableCredit), decimalScan(&a.FrozenCredit), &limit,
-		&a.Status, &a.Version, &a.CreatedAt, &a.UpdatedAt,
+		&a.Status, &a.Version, &a.CreatedAt, &a.UpdatedAt, &mode,
 	)
 	if err != nil {
 		return Account{}, err
@@ -670,6 +697,7 @@ func scanAccount(sc scanner) (Account, error) {
 		a.CreditLimit = dec(limit.String)
 		a.HasCreditLimit = true
 	}
+	a.BillingMode = NormalizeBillingMode(mode.String)
 	return a, nil
 }
 

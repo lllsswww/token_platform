@@ -124,6 +124,83 @@ func TestChatCompletionsRejectsRevokedKey(t *testing.T) {
 	}
 }
 
+func TestChatCompletionsRejectsFrozenKey(t *testing.T) {
+	mem := tokenstore.NewMemory()
+	mem.Put(tokenhash.SumHex(testKey), tokenstore.Record{
+		TokenID: 1, TenantID: 1, Status: tokenstore.StatusFrozen, TenantStatus: tokenstore.TenantActive,
+	})
+	r := NewEngine(holder.New(), routepicker.FirstEnabled{}, forward.New(5*time.Second), mem, mem, nil)
+	w := authedPost(r, "/v1/chat/completions", `{"model":"x","messages":[]}`, testKey)
+	if w.Code != http.StatusUnauthorized || !strings.Contains(w.Body.String(), httperr.CodeTokenFrozen) {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+}
+
+func TestChatCompletionsRejectsCIDRMiss(t *testing.T) {
+	mem := tokenstore.NewMemory()
+	mem.Put(tokenhash.SumHex(testKey), tokenstore.Record{
+		TokenID: 1, TenantID: 1, Status: tokenstore.StatusActive, TenantStatus: tokenstore.TenantActive,
+		CIDRs: []string{"10.0.0.0/8"},
+	})
+	r := NewEngine(holder.New(), routepicker.FirstEnabled{}, forward.New(5*time.Second), mem, mem, nil)
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"x","messages":[]}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+testKey)
+	req.Header.Set("X-Forwarded-For", "203.0.113.10")
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), httperr.CodeIPNotAllowed) {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+}
+
+type activateStub struct {
+	ch chan int64
+}
+
+func (a *activateStub) ActivatePending(_ context.Context, id int64) error {
+	select {
+	case a.ch <- id:
+	default:
+	}
+	return nil
+}
+
+func TestPendingKeyActivatesAfterUpstreamOK(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"chatcmpl-1","choices":[{"message":{"role":"assistant","content":"ok"}}]}`))
+	}))
+	defer up.Close()
+	h := holder.New()
+	h.Swap(snapshot.Snapshot{
+		Version: "pending",
+		Routes: map[string][]snapshot.RouteTarget{
+			"demo-model": {{ChannelID: 1, UpstreamModel: "inner", BaseURL: up.URL + "/v1", ChannelType: "openai_compat"}},
+		},
+	})
+	mem := tokenstore.NewMemory()
+	mem.Put(tokenhash.SumHex(testKey), tokenstore.Record{
+		TokenID: 42, TenantID: 2, Status: tokenstore.StatusPending, TenantStatus: tokenstore.TenantActive,
+	})
+	fwd := forward.New(5 * time.Second)
+	stub := &activateStub{ch: make(chan int64, 1)}
+	fwd.ActivatePending = stub
+	r := NewEngine(h, routepicker.FirstEnabled{}, fwd, mem, mem, nil)
+	w := authedPost(r, "/v1/chat/completions", `{"model":"demo-model","messages":[{"role":"user","content":"hi"}]}`, testKey)
+	if w.Code != http.StatusOK {
+		t.Fatalf("pending should be allowed, status=%d body=%s", w.Code, w.Body.String())
+	}
+	select {
+	case id := <-stub.ch:
+		if id != 42 {
+			t.Fatalf("activated id=%d", id)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("pending key was not activated after upstream success")
+	}
+}
+
 func TestChatCompletionsTenantAllowList(t *testing.T) {
 	h := holder.New()
 	h.Swap(snapshot.Snapshot{
@@ -683,6 +760,108 @@ func TestFreezeRejectsInsufficientBalance(t *testing.T) {
 	w := authedPost(r, "/v1/chat/completions", `{"model":"demo-model","messages":[]}`, testKey)
 	if w.Code != http.StatusPaymentRequired || !strings.Contains(w.Body.String(), httperr.CodeInsufficientBalance) {
 		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+}
+
+func TestFreezeRejectsCreditLimit(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Fatal("must not forward when credit limit exceeded")
+	}))
+	defer up.Close()
+	h := holder.New()
+	h.Swap(snapshot.Snapshot{
+		Version: "b1c",
+		Routes: map[string][]snapshot.RouteTarget{
+			"demo-model": {{ChannelID: 1, UpstreamModel: "demo-model", BaseURL: up.URL + "/v1", Credential: "x"}},
+		},
+	})
+	mem := tokenstore.NewMemory()
+	mem.Put(tokenhash.SumHex(testKey), tokenstore.Record{
+		TokenID: 1, TenantID: 2, Status: tokenstore.StatusActive, TenantStatus: tokenstore.TenantActive,
+	})
+	r := New(Deps{
+		Holder:  h,
+		Picker:  routepicker.FirstEnabled{},
+		Forward: forward.New(5 * time.Second),
+		Tokens:  mem,
+		Touch:   mem,
+		Billing: &stubBilling{freezeErr: billing.ErrCreditLimitExceeded},
+	})
+	w := authedPost(r, "/v1/chat/completions", `{"model":"demo-model","messages":[]}`, testKey)
+	if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), httperr.CodeCreditLimitExceeded) {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	if strings.Contains(w.Body.String(), httperr.CodeInsufficientBalance) {
+		t.Fatal("must not reuse INSUFFICIENT_BALANCE for postpay credit")
+	}
+}
+
+func TestSuspendedTenantDoesNotFreeze(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Fatal("must not forward when tenant is suspended")
+	}))
+	defer up.Close()
+	h := holder.New()
+	h.Swap(snapshot.Snapshot{
+		Version: "sus1",
+		Routes: map[string][]snapshot.RouteTarget{
+			"demo-model": {{ChannelID: 1, UpstreamModel: "demo-model", BaseURL: up.URL + "/v1", Credential: "x"}},
+		},
+	})
+	mem := tokenstore.NewMemory()
+	mem.Put(tokenhash.SumHex(testKey), tokenstore.Record{
+		TokenID: 1, TenantID: 2, Status: tokenstore.StatusActive, TenantStatus: tokenstore.TenantSuspended, TenantReason: "arrears",
+	})
+	stub := &stubBilling{}
+	r := New(Deps{
+		Holder:  h,
+		Picker:  routepicker.FirstEnabled{},
+		Forward: forward.New(5 * time.Second),
+		Tokens:  mem,
+		Touch:   mem,
+		Billing: stub,
+	})
+	w := authedPost(r, "/v1/chat/completions", `{"model":"demo-model","messages":[]}`, testKey)
+	if w.Code != http.StatusUnauthorized || !strings.Contains(w.Body.String(), httperr.CodeTenantInactive) {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	if stub.frozen != 0 {
+		t.Fatalf("suspended must not reach Freeze, froze=%d", stub.frozen)
+	}
+}
+
+func TestGracePeriodReachesFreeze(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"1","choices":[]}`))
+	}))
+	defer up.Close()
+	h := holder.New()
+	h.Swap(snapshot.Snapshot{
+		Version: "grace1",
+		Routes: map[string][]snapshot.RouteTarget{
+			"demo-model": {{ChannelID: 1, UpstreamModel: "demo-model", BaseURL: up.URL + "/v1", Credential: "x"}},
+		},
+	})
+	mem := tokenstore.NewMemory()
+	mem.Put(tokenhash.SumHex(testKey), tokenstore.Record{
+		TokenID: 1, TenantID: 2, Status: tokenstore.StatusActive, TenantStatus: tokenstore.TenantGracePeriod,
+	})
+	stub := &stubBilling{}
+	r := New(Deps{
+		Holder:  h,
+		Picker:  routepicker.FirstEnabled{},
+		Forward: forward.New(5 * time.Second),
+		Tokens:  mem,
+		Touch:   mem,
+		Billing: stub,
+	})
+	w := authedPost(r, "/v1/chat/completions", `{"model":"demo-model","messages":[]}`, testKey)
+	if w.Code != http.StatusOK {
+		t.Fatalf("grace must pass auth, status=%d body=%s", w.Code, w.Body.String())
+	}
+	if stub.frozen != 1 {
+		t.Fatalf("grace must still Freeze, froze=%d", stub.frozen)
 	}
 }
 

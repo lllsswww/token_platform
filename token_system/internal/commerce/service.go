@@ -3,6 +3,7 @@ package commerce
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -15,15 +16,25 @@ import (
 )
 
 type Service struct {
-	Store     *Store
-	Billing   *billing.Service
-	Catalog   *catalog.Service
-	Provider  PaymentProvider
-	Bus       Bus
-	Now       func() time.Time
-	Loc       *time.Location
-	Threshold decimal.Decimal
-	Alerts    *observe.Alerts
+	Store         *Store
+	Billing       *billing.Service
+	Catalog       *catalog.Service
+	Provider      PaymentProvider
+	Providers     *ProviderRegistry
+	DefaultPSP    string
+	UnverifiedMax decimal.Decimal
+	PayTimeout    time.Duration
+	Sandbox       bool
+	Bus           Bus
+	Now           func() time.Time
+	Loc           *time.Location
+	Threshold     decimal.Decimal
+	Alerts        *observe.Alerts
+	GraceDays     int
+	DueDays       int
+	Tokens        interface {
+		DropMany(ctx context.Context, hashes []string)
+	}
 }
 
 func NewService(store *Store, bill *billing.Service) *Service {
@@ -53,10 +64,70 @@ func (s *Service) loc() *time.Location {
 }
 
 func (s *Service) provider() PaymentProvider {
+	return s.providerFor("")
+}
+
+func (s *Service) defaultPSP() string {
+	if s != nil && strings.TrimSpace(s.DefaultPSP) != "" {
+		return NormalizePSP(s.DefaultPSP)
+	}
+	if s != nil && s.Providers != nil && s.Providers.Default != "" {
+		return s.Providers.Default
+	}
+	return PSPWeChat
+}
+
+func (s *Service) providerFor(psp string) PaymentProvider {
+	name := NormalizePSP(psp)
+	if name == "" {
+		name = s.defaultPSP()
+	}
+	if s != nil && s.Providers != nil {
+		return s.Providers.For(name)
+	}
 	if s != nil && s.Provider != nil {
 		return s.Provider
 	}
+	if name == PSPManual {
+		return ManualProvider{}
+	}
 	return ManualProvider{}
+}
+
+func (s *Service) choosePSP(raw string) string {
+	name := NormalizePSP(raw)
+	if name == "" {
+		return s.defaultPSP()
+	}
+	return name
+}
+
+func (s *Service) payTimeout() time.Duration {
+	if s != nil && s.PayTimeout > 0 {
+		return s.PayTimeout
+	}
+	return 2 * time.Minute
+}
+
+func (s *Service) checkUnverifiedLimit(amount decimal.Decimal) error {
+	if s == nil || s.UnverifiedMax.LessThanOrEqual(decimal.Zero) {
+		return nil
+	}
+	if amount.GreaterThan(s.UnverifiedMax) {
+		return ErrAmountExceedsUnverified
+	}
+	return nil
+}
+
+func (s *Service) decoratePayment(p Payment) Payment {
+	if p.PaymentNo == "" || p.Status == PayPaid || p.Status == PayRefunded || p.Status == PayFailed {
+		return p
+	}
+	if hmac, ok := s.providerFor(p.PSP).(*HMACProvider); ok {
+		p.PayURL = hmac.payURL(p.PaymentNo)
+		p.QRCode = p.PayURL
+	}
+	return p
 }
 
 func (s *Service) bus() Bus {
@@ -77,6 +148,7 @@ type CreateRechargeIn struct {
 	TenantID int64  `json:"tenant_id"`
 	Amount   string `json:"amount"`
 	Currency string `json:"currency"`
+	PSP      string `json:"psp"`
 	IdemKey  string `json:"idem_key"`
 }
 
@@ -95,7 +167,11 @@ func (s *Service) CreateRecharge(ctx context.Context, in CreateRechargeIn) (Rech
 	if c := normalizeCurrency(in.Currency); c != "" && in.Currency != "" {
 		cur = c
 	}
-	hash := hashBody(fmt.Sprintf("%d|%s|%s", in.TenantID, amount.StringFixed(8), cur))
+	if err := s.checkUnverifiedLimit(amount); err != nil {
+		return Recharge{}, err
+	}
+	psp := s.choosePSP(in.PSP)
+	hash := hashBody(fmt.Sprintf("%d|%s|%s|%s", in.TenantID, amount.StringFixed(8), cur, psp))
 	if in.IdemKey != "" {
 		if rec, err := s.reuseIdem(ctx, in.IdemKey, IdemRecharge, hash); err != nil {
 			return Recharge{}, err
@@ -121,18 +197,24 @@ func (s *Service) CreateRecharge(ctx context.Context, in CreateRechargeIn) (Rech
 		PaymentNo:  "PAY" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16],
 		RechargeNo: r.RechargeNo,
 		TenantID:   in.TenantID,
-		PSP:        PSPManual,
+		PSP:        psp,
 		Amount:     amount,
 		Currency:   cur,
 		Status:     PayCreated,
 	}
-	intent, err := s.provider().Charge(ctx, p)
+	intent, err := s.providerFor(psp).Charge(ctx, p)
 	if err != nil {
 		return Recharge{}, err
 	}
 	if intent.PSP != "" {
 		p.PSP = intent.PSP
 	}
+	if intent.Status != "" {
+		p.Status = intent.Status
+	}
+	p.PSPTxnID = intent.PSPTxnID
+	p.PayURL = intent.PayURL
+	p.QRCode = intent.QRCode
 	r.PaymentNo = p.PaymentNo
 	if err := s.Store.InsertRecharge(ctx, tx, r); err != nil {
 		return Recharge{}, err
@@ -156,7 +238,18 @@ func (s *Service) CreateRecharge(ctx context.Context, in CreateRechargeIn) (Rech
 	if err := tx.Commit(); err != nil {
 		return Recharge{}, err
 	}
-	return s.Store.GetRecharge(ctx, r.RechargeNo)
+	out, err := s.Store.GetRecharge(ctx, r.RechargeNo)
+	if err != nil {
+		return Recharge{}, err
+	}
+	if out.Payment != nil {
+		pay := s.decoratePayment(*out.Payment)
+		out.Payment = &pay
+	} else {
+		pay := s.decoratePayment(p)
+		out.Payment = &pay
+	}
+	return out, nil
 }
 
 func (s *Service) ConfirmRecharge(ctx context.Context, rechargeNo string) (Recharge, error) {
@@ -164,37 +257,30 @@ func (s *Service) ConfirmRecharge(ctx context.Context, rechargeNo string) (Recha
 	if rechargeNo == "" {
 		return Recharge{}, ErrNotFound
 	}
-	tx, err := s.Store.DB.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
-	if err != nil {
-		return Recharge{}, err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	r, err := s.Store.GetRechargeTx(ctx, tx, rechargeNo)
+	r, err := s.Store.GetRecharge(ctx, rechargeNo)
 	if err != nil {
 		return Recharge{}, wrapNotFound(err)
 	}
 	if r.Status == RechargeConfirmed {
-		_ = tx.Rollback()
-		return s.Store.GetRecharge(ctx, rechargeNo)
+		return r, nil
 	}
 	if r.Status != RechargeCreated {
 		return Recharge{}, ErrRechargeStatusInvalid
 	}
-	pay, err := s.Store.FindOpenPayment(ctx, tx, r.RechargeNo, "")
-	if err != nil {
-		return Recharge{}, wrapNotFound(err)
+	payNo := strings.TrimSpace(r.PaymentNo)
+	if payNo == "" {
+		tx, err := s.Store.DB.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+		if err != nil {
+			return Recharge{}, err
+		}
+		pay, findErr := s.Store.FindOpenPayment(ctx, tx, r.RechargeNo, "")
+		_ = tx.Rollback()
+		if findErr != nil {
+			return Recharge{}, wrapNotFound(findErr)
+		}
+		payNo = pay.PaymentNo
 	}
-	if err := s.settlePaymentTx(ctx, tx, pay, r.TenantID, r.Amount); err != nil {
-		return Recharge{}, err
-	}
-	now := s.now()
-	if _, err := tx.ExecContext(ctx, `
-		UPDATE recharge SET status = ?, confirmed_at = ?, payment_no = ? WHERE recharge_no = ? AND status = ?`,
-		RechargeConfirmed, now, pay.PaymentNo, r.RechargeNo, RechargeCreated); err != nil {
-		return Recharge{}, err
-	}
-	if err := tx.Commit(); err != nil {
+	if _, err := s.SyncPayment(ctx, payNo); err != nil && !errors.Is(err, ErrPaymentIdempotentReplay) {
 		return Recharge{}, err
 	}
 	return s.Store.GetRecharge(ctx, rechargeNo)
@@ -349,7 +435,7 @@ func itemHash(items []OrderItem) string {
 	return strings.Join(parts, ",")
 }
 
-func (s *Service) PayOrder(ctx context.Context, orderNo, idemKey string) (Order, error) {
+func (s *Service) PayOrder(ctx context.Context, orderNo, idemKey, psp string) (Order, error) {
 	orderNo = strings.TrimSpace(orderNo)
 	if orderNo == "" {
 		return Order{}, ErrNotFound
@@ -367,33 +453,50 @@ func (s *Service) PayOrder(ctx context.Context, orderNo, idemKey string) (Order,
 	if o.Status != OrderCreated {
 		return Order{}, ErrOrderStatusInvalid
 	}
+	if err := s.checkUnverifiedLimit(o.TotalAmount); err != nil {
+		return Order{}, err
+	}
+	chosen := s.choosePSP(psp)
 	p := Payment{
 		PaymentNo: "PAY" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16],
 		OrderNo:   o.OrderNo,
 		TenantID:  o.TenantID,
-		PSP:       PSPManual,
+		PSP:       chosen,
 		Amount:    o.TotalAmount,
 		Currency:  o.Currency,
 		Status:    PayCreated,
 	}
-	intent, err := s.provider().Charge(ctx, p)
+	intent, err := s.providerFor(chosen).Charge(ctx, p)
 	if err != nil {
 		return Order{}, err
 	}
 	if intent.PSP != "" {
 		p.PSP = intent.PSP
 	}
+	if intent.Status != "" {
+		p.Status = intent.Status
+	}
+	p.PSPTxnID = intent.PSPTxnID
+	p.PayURL = intent.PayURL
+	p.QRCode = intent.QRCode
 	if err := s.Store.InsertPayment(ctx, tx, p); err != nil {
 		return Order{}, err
 	}
 	if idemKey != "" {
 		hash := hashBody(orderNo + "|" + p.PaymentNo)
-		_ = s.Store.InsertIdem(ctx, tx, idemKey, IdemPayment, PayCreated, hash, p.PaymentNo)
+		_ = s.Store.InsertIdem(ctx, tx, idemKey, IdemPayment, p.Status, hash, p.PaymentNo)
 	}
 	if err := tx.Commit(); err != nil {
 		return Order{}, err
 	}
-	return s.Store.GetOrder(ctx, orderNo)
+	out, err := s.Store.GetOrder(ctx, orderNo)
+	if err != nil {
+		return Order{}, err
+	}
+	for i := range out.Payments {
+		out.Payments[i] = s.decoratePayment(out.Payments[i])
+	}
+	return out, nil
 }
 
 func (s *Service) ConfirmOrder(ctx context.Context, orderNo string) (Order, error) {
@@ -401,28 +504,29 @@ func (s *Service) ConfirmOrder(ctx context.Context, orderNo string) (Order, erro
 	if orderNo == "" {
 		return Order{}, ErrNotFound
 	}
-	tx, err := s.Store.DB.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
-	if err != nil {
-		return Order{}, err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	o, err := s.Store.GetOrderTx(ctx, tx, orderNo)
+	o, err := s.Store.GetOrder(ctx, orderNo)
 	if err != nil {
 		return Order{}, wrapNotFound(err)
 	}
 	if o.Status == OrderPaid || o.Status == OrderCompleted {
-		_ = tx.Rollback()
-		return s.Store.GetOrder(ctx, orderNo)
+		return o, nil
 	}
 	if o.Status != OrderCreated {
 		return Order{}, ErrOrderStatusInvalid
 	}
-	pay, err := s.Store.FindOpenPayment(ctx, tx, "", o.OrderNo)
-	if isNoRows(err) {
-		latest, latestErr := s.Store.GetLatestPaymentTx(ctx, tx, "", o.OrderNo)
-		if latestErr == nil && latest.Status == PayPaid {
-			pay = latest
+	payNo := ""
+	if len(o.Payments) > 0 {
+		payNo = o.Payments[len(o.Payments)-1].PaymentNo
+	}
+	if payNo == "" {
+		tx, err := s.Store.DB.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+		if err != nil {
+			return Order{}, err
+		}
+		pay, findErr := s.Store.FindOpenPayment(ctx, tx, "", o.OrderNo)
+		if findErr == nil {
+			payNo = pay.PaymentNo
+			_ = tx.Rollback()
 		} else {
 			pay = Payment{
 				PaymentNo: "PAY" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16],
@@ -433,79 +537,20 @@ func (s *Service) ConfirmOrder(ctx context.Context, orderNo string) (Order, erro
 				Currency:  o.Currency,
 				Status:    PayCreated,
 			}
-			if _, err := s.provider().Charge(ctx, pay); err != nil {
-				return Order{}, err
-			}
 			if err := s.Store.InsertPayment(ctx, tx, pay); err != nil {
+				_ = tx.Rollback()
 				return Order{}, err
 			}
-		}
-	} else if err != nil {
-		return Order{}, wrapNotFound(err)
-	}
-	if err := s.settlePaymentTx(ctx, tx, pay, o.TenantID, balanceAmount(o)); err != nil {
-		return Order{}, err
-	}
-	now := s.now()
-	next := OrderCompleted
-	if isResourceOrder(o) {
-		next = OrderPaid
-	}
-	if next == OrderCompleted {
-		if _, err := tx.ExecContext(ctx, `
-			UPDATE `+"`order`"+` SET status = ?, paid_at = ?, completed_at = ?
-			WHERE order_no = ? AND status = ?`,
-			next, now, now, o.OrderNo, OrderCreated); err != nil {
-			return Order{}, err
-		}
-	} else {
-		if _, err := tx.ExecContext(ctx, `
-			UPDATE `+"`order`"+` SET status = ?, paid_at = ?
-			WHERE order_no = ? AND status = ?`,
-			next, now, o.OrderNo, OrderCreated); err != nil {
-			return Order{}, err
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		return Order{}, err
-	}
-	out, err := s.Store.GetOrder(ctx, orderNo)
-	if err != nil {
-		return Order{}, err
-	}
-	_ = s.bus().Publish(ctx, Event{
-		Type:     EventOrderPaid,
-		OrderNo:  out.OrderNo,
-		TenantID: out.TenantID,
-		Amount:   moneyString(out.TotalAmount),
-		Currency: out.Currency,
-		At:       now,
-	})
-	if s.Catalog != nil && isResourceOrder(out) {
-		plan := make([]catalog.PlanItem, 0, len(out.Items))
-		for _, it := range out.Items {
-			if strings.EqualFold(it.SKUCode, SKUBalance) {
-				continue
+			if err := tx.Commit(); err != nil {
+				return Order{}, err
 			}
-			plan = append(plan, catalog.PlanItem{
-				SKUID:       it.SKUID,
-				SKUCode:     it.SKUCode,
-				Quantity:    it.Quantity,
-				UnitPrice:   it.UnitPrice,
-				Amount:      it.Amount,
-				OrderItemID: it.ID,
-			})
+			payNo = pay.PaymentNo
 		}
-		if err := s.Catalog.HandleOrderPaid(ctx, catalog.PaidOrder{
-			OrderNo:  out.OrderNo,
-			TenantID: out.TenantID,
-			Items:    plan,
-		}); err != nil {
-			fmt.Printf("commerce provision order=%s: %v\n", out.OrderNo, err)
-		}
-		out, _ = s.Store.GetOrder(ctx, orderNo)
 	}
-	return out, nil
+	if _, err := s.SyncPayment(ctx, payNo); err != nil && !errors.Is(err, ErrPaymentIdempotentReplay) {
+		return Order{}, err
+	}
+	return s.Store.GetOrder(ctx, orderNo)
 }
 
 func (s *Service) CompleteOrder(ctx context.Context, orderNo string) (Order, error) {
@@ -553,22 +598,19 @@ func (s *Service) CloseOrder(ctx context.Context, orderNo, reason string) (Order
 	return s.Store.GetOrder(ctx, orderNo)
 }
 
-func (s *Service) settlePaymentTx(ctx context.Context, tx *sql.Tx, pay Payment, tenantID int64, amount decimal.Decimal) error {
+func (s *Service) settlePaymentTx(ctx context.Context, tx *sql.Tx, pay Payment, tenantID int64, amount decimal.Decimal, extra settleExtra) error {
 	if pay.Status == PayPaid && pay.Settled {
 		return nil
 	}
-	if pay.Status != PayCreated {
+	if pay.Status != PayCreated && pay.Status != PayPaying && pay.Status != PayPaid {
 		return ErrOrderStatusInvalid
-	}
-	if _, err := s.provider().Confirm(ctx, pay.PaymentNo); err != nil {
-		return err
 	}
 	now := s.now()
 	res, err := tx.ExecContext(ctx, `
 		UPDATE payment_record
-		SET status = ?, settled = 1, paid_at = ?
-		WHERE payment_no = ? AND status = ?`,
-		PayPaid, now, pay.PaymentNo, PayCreated)
+		SET status = ?, settled = 1, paid_at = ?, psp_txn_id = COALESCE(NULLIF(?, ''), psp_txn_id)
+		WHERE payment_no = ? AND settled = 0`,
+		PayPaid, now, extra.PSPTxnID, pay.PaymentNo)
 	if err != nil {
 		return err
 	}
@@ -584,6 +626,10 @@ func (s *Service) settlePaymentTx(ctx context.Context, tx *sql.Tx, pay Payment, 
 		Amount:   amount,
 		RefNo:    pay.PaymentNo,
 	})
+}
+
+type settleExtra struct {
+	PSPTxnID string
 }
 
 func isResourceOrder(o Order) bool {
@@ -639,18 +685,22 @@ func (s *Service) GenerateBill(ctx context.Context, in GenerateBillIn) (Bill, er
 	if in.TenantID <= 0 {
 		return Bill{}, ErrTenantRequired
 	}
-	start, end, err := ParsePeriod(in.Period, s.loc())
+	cycle, err := s.Store.TenantCycle(ctx, in.TenantID)
+	if err != nil {
+		return Bill{}, wrapNotFound(err)
+	}
+	start, end, err := ParseCyclePeriod(in.Period, cycle, s.loc())
 	if err != nil {
 		return Bill{}, err
 	}
-	idemKey := fmt.Sprintf("bill:%d:%s", in.TenantID, start.Format("200601"))
+	idemKey := fmt.Sprintf("bill:%d:%s", in.TenantID, PeriodKey(start, cycle))
 	hash := hashBody(idemKey)
 	if rec, err := s.reuseIdem(ctx, idemKey, IdemBillJob, hash); err != nil {
 		return Bill{}, err
 	} else if rec != "" {
 		existing, getErr := s.Store.GetBill(ctx, rec)
 		if getErr == nil {
-			if existing.Status == BillBilled || existing.Status == BillPaid {
+			if billAmountLocked(existing.Status) {
 				return s.withRecon(ctx, existing), nil
 			}
 		}
@@ -674,9 +724,9 @@ func (s *Service) GenerateBill(ctx context.Context, in GenerateBillIn) (Bill, er
 	}
 	total := tokenCost.Add(computeCost).Add(storageCost).Add(networkCost)
 	b := Bill{
-		BillNo:               billNo(in.TenantID, start),
+		BillNo:               billNo(in.TenantID, start, cycle),
 		TenantID:             in.TenantID,
-		BillingCycle:         CycleMonthly,
+		BillingCycle:         cycle,
 		PeriodStart:          start,
 		PeriodEnd:            end,
 		Currency:             cur,
@@ -690,6 +740,11 @@ func (s *Service) GenerateBill(ctx context.Context, in GenerateBillIn) (Bill, er
 		InvoiceStatus:        InvoiceNone,
 		Lines:                make([]BillLine, 0, len(byModel)),
 	}
+	if status == BillBilled {
+		due := s.now().Add(time.Duration(s.dueDays()) * 24 * time.Hour)
+		b.DueAt = due
+		b.HasDue = true
+	}
 	for _, row := range byModel {
 		b.Lines = append(b.Lines, BillLine{
 			Model:        row.Model,
@@ -700,7 +755,7 @@ func (s *Service) GenerateBill(ctx context.Context, in GenerateBillIn) (Bill, er
 	}
 
 	if existing, err := s.Store.GetBillByPeriod(ctx, in.TenantID, start); err == nil {
-		if existing.Status == BillBilled || existing.Status == BillPaid {
+		if billAmountLocked(existing.Status) {
 			return s.withRecon(ctx, existing), nil
 		}
 		if in.Preview || existing.Status == BillUnbilled {
@@ -735,6 +790,15 @@ func (s *Service) GenerateBill(ctx context.Context, in GenerateBillIn) (Bill, er
 	return s.withRecon(ctx, out), nil
 }
 
+func billAmountLocked(status string) bool {
+	switch status {
+	case BillBilled, BillIssued, BillOverdue, BillPaid:
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *Service) withRecon(ctx context.Context, b Bill) Bill {
 	if b.BillNo == "" {
 		return b
@@ -745,28 +809,28 @@ func (s *Service) withRecon(ctx context.Context, b Bill) Bill {
 }
 
 func (s *Service) GenerateClosedMonths(ctx context.Context, asOf time.Time) (int, error) {
-	ids, err := s.Billing.Store.ListTenantIDs(ctx)
+	tenants, err := s.Store.ListTenantCycles(ctx)
 	if err != nil {
 		return 0, err
 	}
-	start, _ := PreviousMonth(asOf, s.loc())
-	period := start.Format("2006-01")
 	n := 0
-	for _, id := range ids {
-		tokenCost, computeCost, storageCost, networkCost, _, err := s.Billing.Store.SumChargesByKind(ctx, id, start, start.AddDate(0, 1, 0))
-		if err != nil {
-			return n, err
-		}
-		if tokenCost.Add(computeCost).Add(storageCost).Add(networkCost).LessThanOrEqual(decimal.Zero) {
-			if _, err := s.Store.GetBillByPeriod(ctx, id, start); err == nil {
+	for _, t := range tenants {
+		for _, p := range ClosedPeriodsToIssue(asOf, t.Cycle, s.loc()) {
+			tokenCost, computeCost, storageCost, networkCost, _, err := s.Billing.Store.SumChargesByKind(ctx, t.ID, p.Start, p.End)
+			if err != nil {
+				return n, err
+			}
+			if tokenCost.Add(computeCost).Add(storageCost).Add(networkCost).LessThanOrEqual(decimal.Zero) {
+				if _, err := s.Store.GetBillByPeriod(ctx, t.ID, p.Start); err == nil {
+					continue
+				}
 				continue
 			}
-			continue
+			if _, err := s.GenerateBill(ctx, GenerateBillIn{TenantID: t.ID, Period: FormatPeriod(p.Start, t.Cycle)}); err != nil {
+				return n, err
+			}
+			n++
 		}
-		if _, err := s.GenerateBill(ctx, GenerateBillIn{TenantID: id, Period: period}); err != nil {
-			return n, err
-		}
-		n++
 	}
 	return n, nil
 }
@@ -838,12 +902,13 @@ func (s *Service) MarkBillPaid(ctx context.Context, billNo string) (Bill, error)
 		s.AttachRecon(ctx, &b)
 		return b, nil
 	}
-	if b.Status != BillBilled {
+	if b.Status != BillBilled && b.Status != BillIssued && b.Status != BillOverdue {
 		return Bill{}, ErrBillNotBilled
 	}
 	if err := s.Store.MarkBillPaid(ctx, billNo, s.now()); err != nil {
 		return Bill{}, err
 	}
+	_ = s.restoreIfNoOverdue(ctx, b.TenantID)
 	out, err := s.Store.GetBill(ctx, billNo)
 	if err != nil {
 		return Bill{}, err

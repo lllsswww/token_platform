@@ -59,4 +59,14 @@ func (j *Job) tick(ctx context.Context) {
 	if n > 0 {
 		log.Printf("billing job issued %d period bill(s)", n)
 	}
+	if overdue, err := j.Svc.EvaluateOverdue(ctx, time.Now()); err != nil {
+		log.Printf("billing overdue: %v", err)
+	} else if overdue > 0 {
+		log.Printf("billing overdue updated %d tenant/bill group(s)", overdue)
+	}
+	if recovered, err := j.Svc.RecoverLostPayments(ctx); err != nil {
+		log.Printf("payment recover: %v", err)
+	} else if recovered > 0 {
+		log.Printf("payment recover queried %d open payment(s)", recovered)
+	}
 }

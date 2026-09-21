@@ -18,6 +18,11 @@ type tenantWrite struct {
 	SettlementCurrency string `json:"settlement_currency"`
 }
 
+type tenantBillingWrite struct {
+	BillingMode string `json:"billing_mode"`
+	GraceDays   *int   `json:"grace_days"`
+}
+
 func (s *Server) listTenants(c *gin.Context) {
 	items, err := s.Store.ListTenants()
 	if err != nil {
@@ -69,9 +74,10 @@ func (s *Server) createTenant(c *gin.Context) {
 	}
 	id, err := s.Store.CreateTenant(store.Tenant{
 		Name:               name,
-		Status:             normalizeTenantStatus(in.Status),
-		BillingCycle:       normalizeBillingCycle(in.BillingCycle),
+		Status:             store.TenantActive,
+		BillingCycle:       store.NormalizeBillingCycle(in.BillingCycle),
 		SettlementCurrency: normalizeCurrency(in.SettlementCurrency),
+		BillingMode:        store.TenantPrepaid,
 	})
 	if err != nil {
 		fail(c, http.StatusInternalServerError, err.Error())
@@ -109,24 +115,14 @@ func (s *Server) updateTenant(c *gin.Context) {
 		fail(c, http.StatusBadRequest, "name is required")
 		return
 	}
-	status := normalizeTenantStatus(in.Status)
 	if err := s.Store.UpdateTenant(store.Tenant{
 		ID:                 id,
 		Name:               name,
-		Status:             status,
-		BillingCycle:       normalizeBillingCycle(in.BillingCycle),
+		BillingCycle:       store.NormalizeBillingCycle(in.BillingCycle),
 		SettlementCurrency: normalizeCurrency(in.SettlementCurrency),
 	}); err != nil {
 		notFoundOr500(c, err)
 		return
-	}
-	if prev.Status != status {
-		hashes, err := s.Store.ListTokenHashesByTenant(id)
-		if err != nil {
-			fail(c, http.StatusInternalServerError, err.Error())
-			return
-		}
-		s.Tokens.DropMany(c.Request.Context(), hashes)
 	}
 	t, err := s.Store.GetTenant(id)
 	if err != nil {
@@ -134,6 +130,85 @@ func (s *Server) updateTenant(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, t)
+}
+
+func (s *Server) suspendTenant(c *gin.Context) {
+	s.setTenantStatus(c, store.TenantSuspended, store.ReasonManual, nil)
+}
+
+func (s *Server) unsuspendTenant(c *gin.Context) {
+	s.setTenantStatus(c, store.TenantActive, "", nil)
+}
+
+func (s *Server) setTenantStatus(c *gin.Context, status, reason string, graceUntil *struct{}) {
+	id, ok := pathID(c)
+	if !ok {
+		return
+	}
+	prev, err := s.Store.GetTenant(id)
+	if err != nil {
+		notFoundOr500(c, err)
+		return
+	}
+	if s.denyIfOutsideScope(c, prev.ID) {
+		return
+	}
+	if err := s.Store.SetTenantStatus(id, status, reason, nil); err != nil {
+		fail(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if prev.Status != store.NormalizeTenantStatus(status) {
+		s.dropTenantTokenCache(c, id)
+	}
+	t, err := s.Store.GetTenant(id)
+	if err != nil {
+		fail(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	c.JSON(http.StatusOK, t)
+}
+
+func (s *Server) updateTenantBilling(c *gin.Context) {
+	id, ok := pathID(c)
+	if !ok {
+		return
+	}
+	prev, err := s.Store.GetTenant(id)
+	if err != nil {
+		notFoundOr500(c, err)
+		return
+	}
+	if s.denyIfOutsideScope(c, prev.ID) {
+		return
+	}
+	var in tenantBillingWrite
+	if err := c.ShouldBindJSON(&in); err != nil {
+		fail(c, http.StatusBadRequest, "invalid json")
+		return
+	}
+	mode := store.NormalizeBillingMode(in.BillingMode)
+	if in.GraceDays != nil && *in.GraceDays < 0 {
+		fail(c, http.StatusBadRequest, "grace_days must be >= 0")
+		return
+	}
+	if err := s.Store.UpdateTenantBilling(id, mode, in.GraceDays); err != nil {
+		fail(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	t, err := s.Store.GetTenant(id)
+	if err != nil {
+		fail(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	c.JSON(http.StatusOK, t)
+}
+
+func (s *Server) dropTenantTokenCache(c *gin.Context, tenantID int64) {
+	hashes, err := s.Store.ListTokenHashesByTenant(tenantID)
+	if err != nil {
+		return
+	}
+	s.Tokens.DropMany(c.Request.Context(), hashes)
 }
 
 func (s *Server) lookupTokenByHash(c *gin.Context) {
@@ -151,12 +226,19 @@ func (s *Server) lookupTokenByHash(c *gin.Context) {
 		fail(c, http.StatusInternalServerError, err.Error())
 		return
 	}
+	blocked, _ := s.Store.HashBlacklisted(hash, rec.TokenPrefix)
 	c.JSON(http.StatusOK, gin.H{
-		"token_id":      rec.TokenID,
-		"tenant_id":     rec.TenantID,
-		"status":        rec.Status,
-		"expire_at":     rec.ExpireAt,
-		"tenant_status": rec.TenantStatus,
+		"token_id":         rec.TokenID,
+		"tenant_id":        rec.TenantID,
+		"status":           rec.Status,
+		"expire_at":        rec.ExpireAt,
+		"tenant_status":    rec.TenantStatus,
+		"tenant_reason":    rec.TenantReason,
+		"cidrs":            rec.CIDRs,
+		"rotate_peer_hash": rec.RotatePeerHash,
+		"rotate_expire_at": rec.RotateExpireAt,
+		"token_prefix":     rec.TokenPrefix,
+		"blacklisted":      blocked,
 	})
 }
 
@@ -170,20 +252,6 @@ func (s *Server) touchToken(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"ok": true})
-}
-
-func normalizeTenantStatus(s string) string {
-	if s == "disabled" {
-		return "disabled"
-	}
-	return "active"
-}
-
-func normalizeBillingCycle(s string) string {
-	if strings.TrimSpace(s) == "" {
-		return "monthly"
-	}
-	return "monthly"
 }
 
 func normalizeCurrency(s string) string {

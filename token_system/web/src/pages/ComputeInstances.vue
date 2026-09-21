@@ -29,10 +29,14 @@
         </div>
         <div>
           <label>计算池</label>
-          <select v-model="form.pool_id">
-            <option value="">自动选择可用池</option>
-            <option v-for="p in pools" :key="p.id" :value="String(p.id)">{{ p.name }} · 余 {{ p.available }}/{{ p.capacity }}</option>
-          </select>
+          <SearchSelect
+            v-model="form.pool_id"
+            :options="poolOptions"
+            placeholder="自动选择可用池"
+            search-placeholder="搜索计算池"
+            clearable
+            empty-label="自动选择可用池"
+          />
         </div>
         <div>
           <label>占用卡数</label>
@@ -96,6 +100,8 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { api } from '../api'
 import { hasCap } from '../auth'
 import Can from '../components/Can.vue'
+import SearchSelect from '../components/SearchSelect.vue'
+import { namedOptions } from '../select-options'
 
 const items = ref([])
 const pools = ref([])
@@ -107,6 +113,7 @@ const sampling = ref(false)
 const loading = ref(false)
 const statusFilter = ref('')
 const canWrite = computed(() => hasCap('compute.instance.write'))
+const poolOptions = computed(() => namedOptions(pools.value, (p) => `${p.name} · 余 ${p.available}/${p.capacity}`))
 const form = reactive({ model: 'demo-gpu', pool_id: '', gpu_count: 1 })
 
 function statusLabel(s) {

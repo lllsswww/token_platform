@@ -19,17 +19,15 @@
       <div class="grid2" style="margin-top: 12px;">
         <div>
           <label>模型</label>
-          <input
+          <SearchSelect
             v-model="model"
-            list="models"
-            required
-            autocomplete="off"
+            :options="modelSelectOptions"
             :placeholder="modelPlaceholder"
+            search-placeholder="搜索或输入模型名"
+            required
+            allow-custom
             :disabled="!apiKey.trim()"
           />
-          <datalist id="models">
-            <option v-for="m in models" :key="m" :value="m" />
-          </datalist>
         </div>
         <div>
           <label>协议</label>
@@ -41,12 +39,15 @@
         </div>
         <div>
           <label>知识库</label>
-          <select v-model="kbId" :disabled="!canUseKB || protocol !== 'chat'">
-            <option value="">不使用</option>
-            <option v-for="kb in knowledgeBases" :key="kb.id" :value="String(kb.id)" :disabled="kb.index_status !== 'ready'">
-              {{ kb.name }}{{ kb.index_status === 'ready' ? '' : '（未就绪）' }}
-            </option>
-          </select>
+          <SearchSelect
+            v-model="kbId"
+            :options="kbOptions"
+            placeholder="不使用"
+            search-placeholder="搜索知识库"
+            clearable
+            empty-label="不使用"
+            :disabled="!canUseKB || protocol !== 'chat'"
+          />
           <p class="muted tiny" v-if="protocol !== 'chat'">知识库只用于 chat。</p>
           <p class="muted tiny" v-else-if="!canUseKB">当前账号没有知识库权限，只能直连对话。</p>
           <p class="muted tiny" v-else-if="!knowledgeBases.length">还没有知识库。到知识库页创建并上传文档。</p>
@@ -147,6 +148,8 @@ import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { api, gatewayURL } from '../api'
 import { hasCap } from '../auth'
+import SearchSelect from '../components/SearchSelect.vue'
+import { stringOptions } from '../select-options'
 
 const router = useRouter()
 const canReadUsage = computed(() => hasCap('usage.read'))
@@ -177,6 +180,14 @@ const modelPlaceholder = computed(() => {
   if (!models.value.length) return '暂无可用模型'
   return '输入关键字或点选模型'
 })
+const modelSelectOptions = computed(() => stringOptions(models.value))
+const kbOptions = computed(() => knowledgeBases.value.map((kb) => ({
+  value: String(kb.id),
+  label: kb.name,
+  hint: kb.index_status === 'ready' ? '' : '未就绪',
+  disabled: kb.index_status !== 'ready',
+  search: `${kb.id} ${kb.name} ${kb.index_status || ''}`,
+})))
 
 onMounted(() => {
   model.value = ''
@@ -312,7 +323,9 @@ async function send() {
       }
       if (!res.ok && data?.error?.code) {
         const code = data.error.code
-        if (code === 'INSUFFICIENT_BALANCE') error.value = '余额不足，请求未转发。请先到账户页做测试充值。'
+        if (code === 'INSUFFICIENT_BALANCE') error.value = '余额不足，请求未转发。请先到充值页入账。'
+        else if (code === 'CREDIT_LIMIT_EXCEEDED') error.value = '后付费信用额度不足，请求未转发。'
+        else if (code === 'TENANT_INACTIVE') error.value = '租户已停用或欠费停用，请求未进入 Freeze。'
         else if (code === 'PRICE_UNAVAILABLE') error.value = '该模型还没有已发布的价格，请先到价格页发布。'
         else if (code === 'AGENT_STEP_LIMITED') error.value = 'Agent 超过步数上限，已停止。到 Agent 页调大 max_steps。'
         else if (code === 'KNOWLEDGE_BASE_UNAVAILABLE') error.value = '知识库未就绪或检索失败。请先把文档索引到「就绪」。'

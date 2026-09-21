@@ -26,14 +26,19 @@
         <div class="grid2">
           <div v-if="canPickTenant">
             <label>租户</label>
-            <select v-model="form.tenant_id" required>
-              <option value="" disabled>选择下单租户</option>
-              <option v-for="t in tenants" :key="t.id" :value="String(t.id)">{{ t.name }}</option>
-            </select>
+            <TenantSelect v-model="form.tenant_id" :tenants="tenants" required placeholder="选择下单租户" />
           </div>
           <div>
             <label>预付金额</label>
             <input v-model="form.amount" required inputmode="decimal" placeholder="例如 50.00" />
+          </div>
+          <div>
+            <label>支付渠道</label>
+            <select v-model="form.psp">
+              <option value="wechat">微信支付</option>
+              <option value="alipay">支付宝</option>
+              <option value="manual">人工确认</option>
+            </select>
           </div>
         </div>
         <p class="muted tiny" style="margin-top:10px;">默认商品仍是预付余额。GPU / 套餐请到<a href="/catalog">目录</a>下单，支付后自动开通。</p>
@@ -75,6 +80,15 @@
           </li>
         </ol>
         <div class="actions" style="justify-content:flex-start; margin-top: 8px;">
+          <Can cap="order.write">
+            <button
+              v-if="row.status === 'created'"
+              class="btn btn-sm"
+              type="button"
+              :disabled="busy === row.order_no"
+              @click="payRow(row)"
+            >去支付</button>
+          </Can>
           <Can cap="recharge.confirm">
             <button
               v-if="row.status === 'created'"
@@ -113,6 +127,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { api } from '../api'
 import { hasCap, session } from '../auth'
 import Can from '../components/Can.vue'
+import TenantSelect from '../components/TenantSelect.vue'
 
 const items = ref([])
 const tenants = ref([])
@@ -121,7 +136,7 @@ const notice = ref('')
 const loading = ref(false)
 const saving = ref(false)
 const busy = ref('')
-const form = reactive({ tenant_id: '', amount: '' })
+const form = reactive({ tenant_id: '', amount: '', psp: 'wechat' })
 const canPickTenant = computed(() => hasCap('tenant.read') && session.data_scope?.type !== 'tenant')
 const createdCount = computed(() => items.value.filter((x) => x.status === 'created').length)
 const completedSum = computed(() => items.value.filter((x) => x.status === 'completed').reduce((n, x) => n + Number(x.total_amount || 0), 0))
@@ -176,6 +191,24 @@ async function create() {
     error.value = e.message
   } finally {
     saving.value = false
+  }
+}
+
+async function payRow(row) {
+  busy.value = row.order_no
+  error.value = ''
+  notice.value = ''
+  try {
+    const out = await api.payOrder(row.order_no, { psp: form.psp || 'wechat' })
+    const pay = (out.payments || []).slice(-1)[0]
+    notice.value = pay?.pay_url
+      ? `已下单支付 ${pay.payment_no}，请打开支付链接或到支付单页补单。`
+      : `已创建支付单 ${pay?.payment_no || out.order_no}`
+    await reload()
+  } catch (e) {
+    error.value = e.message
+  } finally {
+    busy.value = ''
   }
 }
 

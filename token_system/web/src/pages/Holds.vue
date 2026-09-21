@@ -6,10 +6,7 @@
     <form class="filter-board" @submit.prevent="applyFilters">
       <label v-if="canPickTenant">
         租户
-        <select v-model="filters.tenant_id">
-          <option value="">全部租户</option>
-          <option v-for="t in tenants" :key="t.id" :value="String(t.id)">{{ t.name }}</option>
-        </select>
+        <TenantSelect v-model="filters.tenant_id" :tenants="tenants" clearable empty-label="全部租户" placeholder="全部租户" />
       </label>
       <label>
         状态
@@ -98,6 +95,7 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { api } from '../api'
 import { hasCap, session } from '../auth'
+import TenantSelect from '../components/TenantSelect.vue'
 
 const items = ref([])
 const tenants = ref([])

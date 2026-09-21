@@ -17,10 +17,7 @@
       <div class="grid2">
         <div v-if="canPickTenant">
           <label>租户</label>
-          <select v-model="form.tenant_id" required>
-            <option value="" disabled>选择租户</option>
-            <option v-for="t in tenants" :key="t.id" :value="String(t.id)">{{ t.name }}</option>
-          </select>
+          <TenantSelect v-model="form.tenant_id" :tenants="tenants" required placeholder="选择租户" />
         </div>
         <div>
           <label>名称</label>
@@ -97,6 +94,7 @@ import { api } from '../api'
 import { hasCap, session } from '../auth'
 import Can from '../components/Can.vue'
 import PublicModelField from '../components/PublicModelField.vue'
+import TenantSelect from '../components/TenantSelect.vue'
 
 const items = ref([])
 const tenants = ref([])

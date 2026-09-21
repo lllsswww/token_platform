@@ -31,6 +31,38 @@ func (s *Store) TenantCurrency(ctx context.Context, tenantID int64) (string, err
 	return strings.ToUpper(strings.TrimSpace(cur.String)), nil
 }
 
+func (s *Store) TenantCycle(ctx context.Context, tenantID int64) (string, error) {
+	var cycle sql.NullString
+	err := s.DB.QueryRowContext(ctx, `SELECT billing_cycle FROM tenant WHERE id = ?`, tenantID).Scan(&cycle)
+	if err != nil {
+		return "", err
+	}
+	return NormalizeBillingCycle(cycle.String), nil
+}
+
+type TenantCycleRow struct {
+	ID    int64
+	Cycle string
+}
+
+func (s *Store) ListTenantCycles(ctx context.Context) ([]TenantCycleRow, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT id, IFNULL(billing_cycle, 'monthly') FROM tenant ORDER BY id ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]TenantCycleRow, 0)
+	for rows.Next() {
+		var row TenantCycleRow
+		if err := rows.Scan(&row.ID, &row.Cycle); err != nil {
+			return nil, err
+		}
+		row.Cycle = NormalizeBillingCycle(row.Cycle)
+		out = append(out, row)
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) InsertRecharge(ctx context.Context, tx *sql.Tx, r Recharge) error {
 	_, err := tx.ExecContext(ctx, `
 		INSERT INTO recharge (recharge_no, tenant_id, amount, currency, status, payment_no)
@@ -40,7 +72,12 @@ func (s *Store) InsertRecharge(ctx context.Context, tx *sql.Tx, r Recharge) erro
 }
 
 func (s *Store) GetRecharge(ctx context.Context, no string) (Recharge, error) {
-	return scanRecharge(s.DB.QueryRowContext(ctx, rechargeSelect+` WHERE r.recharge_no = ?`, no))
+	r, err := scanRecharge(s.DB.QueryRowContext(ctx, rechargeSelect+` WHERE r.recharge_no = ?`, no))
+	if err != nil {
+		return Recharge{}, err
+	}
+	s.attachRechargePayment(ctx, &r)
+	return r, nil
 }
 
 func (s *Store) GetRechargeTx(ctx context.Context, tx *sql.Tx, no string) (Recharge, error) {
@@ -78,7 +115,13 @@ func (s *Store) ListRecharges(ctx context.Context, f ListFilter) ([]Recharge, in
 		}
 		out = append(out, r)
 	}
-	return out, total, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	for i := range out {
+		s.attachRechargePayment(ctx, &out[i])
+	}
+	return out, total, nil
 }
 
 func (s *Store) InsertOrder(ctx context.Context, tx *sql.Tx, o Order) error {
@@ -174,10 +217,10 @@ func (s *Store) ListOrders(ctx context.Context, f ListFilter) ([]Order, int, err
 
 func (s *Store) InsertPayment(ctx context.Context, tx *sql.Tx, p Payment) error {
 	_, err := tx.ExecContext(ctx, `
-		INSERT INTO payment_record (payment_no, recharge_no, order_no, tenant_id, psp, amount, currency, status, callback_received, settled)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		INSERT INTO payment_record (payment_no, recharge_no, order_no, tenant_id, psp, amount, currency, status, callback_received, settled, psp_txn_id)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		p.PaymentNo, nullIfEmpty(p.RechargeNo), nullIfEmpty(p.OrderNo), p.TenantID, p.PSP,
-		p.Amount.StringFixed(8), p.Currency, p.Status, boolToInt(p.CallbackReceived), boolToInt(p.Settled))
+		p.Amount.StringFixed(8), p.Currency, p.Status, boolToInt(p.CallbackReceived), boolToInt(p.Settled), nullIfEmpty(p.PSPTxnID))
 	return err
 }
 
@@ -205,8 +248,8 @@ func (s *Store) GetLatestPaymentTx(ctx context.Context, tx *sql.Tx, rechargeNo, 
 }
 
 func (s *Store) FindOpenPayment(ctx context.Context, tx *sql.Tx, rechargeNo, orderNo string) (Payment, error) {
-	q := paymentSelect + ` WHERE status = ?`
-	args := []any{PayCreated}
+	q := paymentSelect + ` WHERE status IN (?, ?)`
+	args := []any{PayCreated, PayPaying}
 	if rechargeNo != "" {
 		q += ` AND recharge_no = ?`
 		args = append(args, rechargeNo)
@@ -217,6 +260,77 @@ func (s *Store) FindOpenPayment(ctx context.Context, tx *sql.Tx, rechargeNo, ord
 	}
 	q += ` ORDER BY created_at DESC LIMIT 1 FOR UPDATE`
 	return scanPayment(tx.QueryRowContext(ctx, q, args...))
+}
+
+func (s *Store) ListPayments(ctx context.Context, f ListFilter) ([]Payment, int, error) {
+	where := []string{"1=1"}
+	args := []any{}
+	if f.TenantID > 0 {
+		where = append(where, "tenant_id = ?")
+		args = append(args, f.TenantID)
+	}
+	if f.Status != "" {
+		where = append(where, "status = ?")
+		args = append(args, strings.ToUpper(strings.TrimSpace(f.Status)))
+	}
+	if f.PSP != "" {
+		where = append(where, "psp = ?")
+		args = append(args, NormalizePSP(f.PSP))
+	}
+	clause := strings.Join(where, " AND ")
+	var total int
+	if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM payment_record WHERE `+clause, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	limit, offset := f.LimitOffset()
+	qargs := append(append([]any{}, args...), limit, offset)
+	rows, err := s.DB.QueryContext(ctx, paymentSelect+` WHERE `+clause+` ORDER BY created_at DESC LIMIT ? OFFSET ?`, qargs...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	out := make([]Payment, 0)
+	for rows.Next() {
+		p, err := scanPayment(rows)
+		if err != nil {
+			return nil, 0, err
+		}
+		out = append(out, p)
+	}
+	return out, total, rows.Err()
+}
+
+func (s *Store) ListStaleOpenPayments(ctx context.Context, olderThan time.Time, limit int) ([]Payment, error) {
+	if limit < 1 {
+		limit = 50
+	}
+	rows, err := s.DB.QueryContext(ctx, paymentSelect+`
+		WHERE status IN (?, ?) AND settled = 0 AND created_at <= ?
+		ORDER BY created_at ASC LIMIT ?`, PayCreated, PayPaying, olderThan, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]Payment, 0)
+	for rows.Next() {
+		p, err := scanPayment(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) attachRechargePayment(ctx context.Context, r *Recharge) {
+	if r == nil || strings.TrimSpace(r.PaymentNo) == "" {
+		return
+	}
+	p, err := s.GetPayment(ctx, r.PaymentNo)
+	if err != nil {
+		return
+	}
+	r.Payment = &p
 }
 
 func (s *Store) InsertIdem(ctx context.Context, tx *sql.Tx, key, typ, status, hash, resource string) error {
@@ -305,11 +419,11 @@ func (s *Store) InsertBill(ctx context.Context, tx *sql.Tx, b Bill) error {
 		INSERT INTO billing_record (
 			bill_no, tenant_id, billing_cycle, period_start, period_end, currency,
 			token_cost, compute_cost, storage_cost, network_cost, total_amount,
-			status, reconciliation_status, invoice_status
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			status, due_at, reconciliation_status, invoice_status
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		b.BillNo, b.TenantID, b.BillingCycle, b.PeriodStart, b.PeriodEnd, b.Currency,
 		b.TokenCost.StringFixed(8), b.ComputeCost.StringFixed(8), b.StorageCost.StringFixed(8), b.NetworkCost.StringFixed(8),
-		b.TotalAmount.StringFixed(8), b.Status, b.ReconciliationStatus, InvoiceNone)
+		b.TotalAmount.StringFixed(8), b.Status, nullTime(b.HasDue, b.DueAt), b.ReconciliationStatus, InvoiceNone)
 	if err != nil {
 		return err
 	}
@@ -331,8 +445,8 @@ func (s *Store) UpdateBillRecon(ctx context.Context, billNo, status string) erro
 
 func (s *Store) MarkBillPaid(ctx context.Context, billNo string, at time.Time) error {
 	res, err := s.DB.ExecContext(ctx, `
-		UPDATE billing_record SET status = ?, paid_at = ? WHERE bill_no = ? AND status = ?`,
-		BillPaid, at, billNo, BillBilled)
+		UPDATE billing_record SET status = ?, paid_at = ? WHERE bill_no = ? AND status IN (?, ?, ?)`,
+		BillPaid, at, billNo, BillBilled, BillIssued, BillOverdue)
 	if err != nil {
 		return err
 	}
@@ -341,6 +455,99 @@ func (s *Store) MarkBillPaid(ctx context.Context, billNo string, at time.Time) e
 		return ErrBillNotBilled
 	}
 	return nil
+}
+
+func (s *Store) MarkBillOverdue(ctx context.Context, billNo string, at time.Time) error {
+	_, err := s.DB.ExecContext(ctx, `
+		UPDATE billing_record SET status = ?, overdue_at = ? WHERE bill_no = ? AND status IN (?, ?) AND total_amount = total_amount`,
+		BillOverdue, at, billNo, BillBilled, BillIssued)
+	return err
+}
+
+func (s *Store) ListUnpaidIssuedBills(ctx context.Context) ([]UnpaidBill, error) {
+	rows, err := s.DB.QueryContext(ctx, `
+		SELECT bill_no, tenant_id, due_at, status
+		FROM billing_record
+		WHERE status IN (?, ?, ?) AND due_at IS NOT NULL AND paid_at IS NULL`,
+		BillBilled, BillIssued, BillOverdue)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]UnpaidBill, 0)
+	for rows.Next() {
+		var b UnpaidBill
+		var due sql.NullTime
+		if err := rows.Scan(&b.BillNo, &b.TenantID, &due, &b.Status); err != nil {
+			return nil, err
+		}
+		if due.Valid {
+			b.DueAt = due.Time
+		}
+		out = append(out, b)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) CountUnpaidOverdue(ctx context.Context, tenantID int64, now time.Time) (int, error) {
+	var n int
+	err := s.DB.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM billing_record
+		WHERE tenant_id = ? AND status IN (?, ?, ?) AND paid_at IS NULL AND due_at IS NOT NULL AND due_at < ?`,
+		tenantID, BillBilled, BillIssued, BillOverdue, now).Scan(&n)
+	return n, err
+}
+
+func (s *Store) GetTenantArrears(ctx context.Context, tenantID int64) (TenantArrearsState, error) {
+	var st TenantArrearsState
+	var days sql.NullInt64
+	err := s.DB.QueryRowContext(ctx, `
+		SELECT id, status, IFNULL(status_reason, ''), grace_days FROM tenant WHERE id = ?`, tenantID).
+		Scan(&st.ID, &st.Status, &st.StatusReason, &days)
+	if err != nil {
+		return TenantArrearsState{}, err
+	}
+	if st.Status == "disabled" {
+		st.Status = TenantSuspended
+	}
+	if days.Valid {
+		st.GraceDays = int(days.Int64)
+	} else {
+		st.GraceDays = -1
+	}
+	return st, nil
+}
+
+func (s *Store) SetTenantArrears(ctx context.Context, tenantID int64, status, reason string, graceUntil *time.Time) error {
+	var until any
+	if graceUntil != nil && !graceUntil.IsZero() {
+		until = *graceUntil
+	}
+	var reasonArg any
+	if reason != "" {
+		reasonArg = reason
+	}
+	_, err := s.DB.ExecContext(ctx, `
+		UPDATE tenant SET status = ?, status_reason = ?, grace_until = ? WHERE id = ?`,
+		status, reasonArg, until, tenantID)
+	return err
+}
+
+func (s *Store) ListTokenHashesByTenant(ctx context.Context, tenantID int64) ([]string, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT token_hash FROM token WHERE tenant_id = ?`, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]string, 0)
+	for rows.Next() {
+		var h string
+		if err := rows.Scan(&h); err != nil {
+			return nil, err
+		}
+		out = append(out, h)
+	}
+	return out, rows.Err()
 }
 
 func (s *Store) listBillLines(ctx context.Context, billNo string) ([]BillLine, error) {
@@ -430,13 +637,15 @@ const orderSelect = `
 
 const paymentSelect = `
 	SELECT payment_no, IFNULL(recharge_no, ''), IFNULL(order_no, ''), tenant_id, psp, amount, currency,
-	       status, callback_received, settled, paid_at, created_at, updated_at
+	       status, callback_received, settled, paid_at, IFNULL(psp_txn_id, ''), IFNULL(callback_payload_hash, ''),
+	       callback_at, IFNULL(refund_no, ''), IFNULL(refund_status, ''), created_at, updated_at
 	FROM payment_record`
 
 const billSelect = `
 	SELECT b.bill_no, b.tenant_id, IFNULL(t.name, ''), b.billing_cycle, b.period_start, b.period_end, b.currency,
 	       b.token_cost, b.compute_cost, b.storage_cost, b.network_cost, b.total_amount, b.status,
-	       b.paid_at, b.reconciliation_status, b.invoice_status, b.created_at, b.updated_at
+	       b.paid_at, b.reconciliation_status, b.invoice_status, b.created_at, b.updated_at,
+	       b.due_at, b.overdue_at
 	FROM billing_record b
 	LEFT JOIN tenant t ON t.id = b.tenant_id`
 
@@ -490,9 +699,10 @@ func scanPayment(sc scanner) (Payment, error) {
 	var p Payment
 	var amt string
 	var cb, settled int
-	var paid sql.NullTime
+	var paid, callbackAt sql.NullTime
 	err := sc.Scan(&p.PaymentNo, &p.RechargeNo, &p.OrderNo, &p.TenantID, &p.PSP, &amt, &p.Currency,
-		&p.Status, &cb, &settled, &paid, &p.CreatedAt, &p.UpdatedAt)
+		&p.Status, &cb, &settled, &paid, &p.PSPTxnID, &p.CallbackPayloadHash, &callbackAt,
+		&p.RefundNo, &p.RefundStatus, &p.CreatedAt, &p.UpdatedAt)
 	if err != nil {
 		return Payment{}, err
 	}
@@ -503,16 +713,20 @@ func scanPayment(sc scanner) (Payment, error) {
 		p.PaidAt = paid.Time
 		p.HasPaid = true
 	}
+	if callbackAt.Valid {
+		p.CallbackAt = callbackAt.Time
+		p.HasCallbackAt = true
+	}
 	return p, nil
 }
 
 func scanBill(sc scanner) (Bill, error) {
 	var b Bill
 	var token, compute, storage, network, total string
-	var paid sql.NullTime
+	var paid, due, overdue sql.NullTime
 	err := sc.Scan(&b.BillNo, &b.TenantID, &b.TenantName, &b.BillingCycle, &b.PeriodStart, &b.PeriodEnd, &b.Currency,
 		&token, &compute, &storage, &network, &total, &b.Status, &paid, &b.ReconciliationStatus, &b.InvoiceStatus,
-		&b.CreatedAt, &b.UpdatedAt)
+		&b.CreatedAt, &b.UpdatedAt, &due, &overdue)
 	if err != nil {
 		return Bill{}, err
 	}
@@ -524,6 +738,14 @@ func scanBill(sc scanner) (Bill, error) {
 	if paid.Valid {
 		b.PaidAt = paid.Time
 		b.HasPaid = true
+	}
+	if due.Valid {
+		b.DueAt = due.Time
+		b.HasDue = true
+	}
+	if overdue.Valid {
+		b.OverdueAt = overdue.Time
+		b.HasOverdue = true
 	}
 	return b, nil
 }
@@ -539,6 +761,13 @@ func nullIfEmpty(s string) any {
 		return nil
 	}
 	return s
+}
+
+func nullTime(ok bool, t time.Time) any {
+	if !ok || t.IsZero() {
+		return nil
+	}
+	return t
 }
 
 func boolToInt(v bool) int {

@@ -23,6 +23,7 @@ const (
 	InternalStepKey    = "gw_internal_step"
 	ParentRequestIDKey = "gw_parent_request_id"
 	TokenPrefixKey     = "gw_token_prefix"
+	TokenPendingKey    = "gw_token_pending"
 	GateKey            = "gw_gate"
 	MarksKey           = "gw_marks"
 )
@@ -102,6 +103,12 @@ func ParentRequestID(c *gin.Context) string {
 
 func TokenPrefix(c *gin.Context) string {
 	return c.GetString(TokenPrefixKey)
+}
+
+func TokenPending(c *gin.Context) bool {
+	v, _ := c.Get(TokenPendingKey)
+	b, _ := v.(bool)
+	return b
 }
 
 func Gate(c *gin.Context) string {

@@ -6,6 +6,7 @@ import Routes from './pages/Routes.vue'
 import RouteObserve from './pages/RouteObserve.vue'
 import Tenants from './pages/Tenants.vue'
 import Tokens from './pages/Tokens.vue'
+import Blacklist from './pages/Blacklist.vue'
 import Playground from './pages/Playground.vue'
 import Usage from './pages/Usage.vue'
 import Metering from './pages/Metering.vue'
@@ -26,6 +27,7 @@ import Ledger from './pages/Ledger.vue'
 import Holds from './pages/Holds.vue'
 import Prices from './pages/Prices.vue'
 import Recharges from './pages/Recharges.vue'
+import Payments from './pages/Payments.vue'
 import Orders from './pages/Orders.vue'
 import Bills from './pages/Bills.vue'
 import ComputePools from './pages/ComputePools.vue'
@@ -58,6 +60,7 @@ const router = createRouter({
     { path: '/routing', component: RouteObserve, meta: { caps: ['channel.health.read'] } },
     { path: '/tenants', component: Tenants, meta: { caps: ['tenant.read'] } },
     { path: '/tokens', component: Tokens, meta: { caps: ['token.read'] } },
+    { path: '/token-blacklist', component: Blacklist, meta: { caps: ['token.read'] } },
     { path: '/playground', component: Playground, meta: { caps: ['playground.execute'] } },
     { path: '/usage', component: Usage, meta: { caps: ['usage.read'] } },
     { path: '/metering', component: Metering, meta: { caps: ['metering.read'] } },
@@ -75,6 +78,7 @@ const router = createRouter({
     { path: '/holds', component: Holds, meta: { caps: ['hold.read'] } },
     { path: '/prices', component: Prices, meta: { caps: ['price.read'] } },
     { path: '/recharges', component: Recharges, meta: { caps: ['recharge.read'] } },
+    { path: '/payments', component: Payments, meta: { caps: ['recharge.read'] } },
     { path: '/orders', component: Orders, meta: { caps: ['order.read'] } },
     { path: '/bills', component: Bills, meta: { caps: ['bill.read'] } },
     { path: '/compute/pools', component: ComputePools, meta: { caps: ['compute.pool.read'] } },

@@ -18,7 +18,8 @@ func Register(mux *http.ServeMux, svc *Service) {
 	mux.HandleFunc("/internal/v1/recharges/", h.rechargeItem)
 	mux.HandleFunc("/internal/v1/orders", h.orders)
 	mux.HandleFunc("/internal/v1/orders/", h.orderItem)
-	mux.HandleFunc("/internal/v1/payments/callback", h.callback)
+	mux.HandleFunc("/internal/v1/payments", h.payments)
+	mux.HandleFunc("/internal/v1/payments/", h.paymentItem)
 	mux.HandleFunc("/internal/v1/bills", h.bills)
 	mux.HandleFunc("/internal/v1/bills/", h.billItem)
 }
@@ -33,6 +34,10 @@ func (h *HTTPAPI) recharges(w http.ResponseWriter, r *http.Request) {
 		}
 		out := make([]RechargeDTO, 0, len(items))
 		for _, it := range items {
+			if it.Payment != nil {
+				pay := h.Svc.decoratePayment(*it.Payment)
+				it.Payment = &pay
+			}
 			out = append(out, it.ToDTO())
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"items": out, "total": total, "page": pageOf(r), "page_size": sizeOf(r)})
@@ -71,6 +76,10 @@ func (h *HTTPAPI) rechargeItem(w http.ResponseWriter, r *http.Request) {
 			code, name, msg := MapError(wrapNotFound(err))
 			writeErr(w, code, name, msg)
 			return
+		}
+		if out.Payment != nil {
+			pay := h.Svc.decoratePayment(*out.Payment)
+			out.Payment = &pay
 		}
 		writeJSON(w, http.StatusOK, out.ToDTO())
 		return
@@ -137,6 +146,9 @@ func (h *HTTPAPI) orderItem(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, code, name, msg)
 			return
 		}
+		for i := range out.Payments {
+			out.Payments[i] = h.Svc.decoratePayment(out.Payments[i])
+		}
 		writeJSON(w, http.StatusOK, out.ToDTO())
 		return
 	}
@@ -150,7 +162,14 @@ func (h *HTTPAPI) orderItem(w http.ResponseWriter, r *http.Request) {
 	)
 	switch parts[1] {
 	case "pay":
-		out, err = h.Svc.PayOrder(r.Context(), no, r.Header.Get("Idempotency-Key"))
+		var in struct {
+			PSP string `json:"psp"`
+		}
+		_ = decodeJSON(r, &in)
+		if in.PSP == "" {
+			in.PSP = r.URL.Query().Get("psp")
+		}
+		out, err = h.Svc.PayOrder(r.Context(), no, r.Header.Get("Idempotency-Key"), in.PSP)
 	case "confirm":
 		out, err = h.Svc.ConfirmOrder(r.Context(), no)
 	case "complete":
@@ -173,19 +192,114 @@ func (h *HTTPAPI) orderItem(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out.ToDTO())
 }
 
-func (h *HTTPAPI) callback(w http.ResponseWriter, r *http.Request) {
+func (h *HTTPAPI) payments(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	f := queryFilter(r)
+	f.PSP = strings.TrimSpace(r.URL.Query().Get("psp"))
+	items, total, err := h.Svc.ListPaymentViews(r.Context(), f)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "INTERNAL", err.Error())
+		return
+	}
+	out := make([]PaymentDTO, 0, len(items))
+	for _, it := range items {
+		out = append(out, it.ToDTO())
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": out, "total": total, "page": pageOf(r), "page_size": sizeOf(r)})
+}
+
+func (h *HTTPAPI) paymentItem(w http.ResponseWriter, r *http.Request) {
+	rest := strings.TrimPrefix(r.URL.Path, "/internal/v1/payments/")
+	parts := strings.Split(strings.Trim(rest, "/"), "/")
+	if len(parts) == 0 || parts[0] == "" {
+		http.NotFound(w, r)
+		return
+	}
+	if parts[0] == "callback" {
+		h.callback(w, r, strings.Join(parts[1:], "/"))
+		return
+	}
+	no := parts[0]
+	if len(parts) == 1 && r.Method == http.MethodGet {
+		out, err := h.Svc.GetPaymentView(r.Context(), no)
+		if err != nil {
+			code, name, msg := MapError(err)
+			writeErr(w, code, name, msg)
+			return
+		}
+		writeJSON(w, http.StatusOK, out.ToDTO())
+		return
+	}
+	if len(parts) != 2 || r.Method != http.MethodPost {
+		http.NotFound(w, r)
+		return
+	}
+	switch parts[1] {
+	case "sync":
+		out, err := h.Svc.SyncPayment(r.Context(), no)
+		if err != nil && err != ErrPaymentIdempotentReplay {
+			code, name, msg := MapError(err)
+			writeErr(w, code, name, msg)
+			return
+		}
+		if err == ErrPaymentIdempotentReplay {
+			writeJSON(w, http.StatusOK, out.ToDTO())
+			return
+		}
+		writeJSON(w, http.StatusOK, out.ToDTO())
+	case "refund":
+		out, err := h.Svc.RefundPayment(r.Context(), no)
+		if err != nil {
+			code, name, msg := MapError(err)
+			writeErr(w, code, name, msg)
+			return
+		}
+		writeJSON(w, http.StatusOK, out.ToDTO())
+	case "sandbox-pay":
+		out, err := h.Svc.SandboxPay(r.Context(), no)
+		if err != nil {
+			code, name, msg := MapError(err)
+			writeErr(w, code, name, msg)
+			return
+		}
+		writeJSON(w, http.StatusOK, out.ToDTO())
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+func (h *HTTPAPI) callback(w http.ResponseWriter, r *http.Request, psp string) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 	body, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
-	_, err := h.Svc.provider().Callback(r.Context(), CallbackReq{
+	if psp == "" {
+		psp = r.URL.Query().Get("psp")
+	}
+	ack, err := h.Svc.HandleCallback(r.Context(), psp, CallbackReq{
 		Body:      body,
-		Signature: r.Header.Get("X-PSP-Signature"),
-		Secret:    r.Header.Get("X-PSP-Secret"),
+		Signature: firstHeader(r, "X-PSP-Signature", "Wechatpay-Signature", "X-Alipay-Signature"),
+		PSP:       psp,
 	})
-	code, name, msg := MapError(err)
-	writeErr(w, code, name, msg)
+	if err != nil {
+		code, name, msg := MapError(err)
+		writeErr(w, code, name, msg)
+		return
+	}
+	writeJSON(w, http.StatusOK, ack)
+}
+
+func firstHeader(r *http.Request, keys ...string) string {
+	for _, k := range keys {
+		if v := strings.TrimSpace(r.Header.Get(k)); v != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 func (h *HTTPAPI) bills(w http.ResponseWriter, r *http.Request) {
@@ -273,6 +387,7 @@ func queryFilter(r *http.Request) ListFilter {
 	return ListFilter{
 		TenantID: tenantID,
 		Status:   strings.TrimSpace(q.Get("status")),
+		PSP:      strings.TrimSpace(q.Get("psp")),
 		Page:     page,
 		PageSize: size,
 	}

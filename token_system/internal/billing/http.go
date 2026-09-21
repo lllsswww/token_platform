@@ -52,8 +52,7 @@ func (h *HTTPAPI) rpcFreeze(w http.ResponseWriter, r *http.Request) {
 	}
 	out, err := h.Svc.Freeze(r.Context(), in)
 	if err != nil {
-		code, msg := MapRPCError(err)
-		writeErr(w, code, msg)
+		writeMappedErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, out)
@@ -151,6 +150,22 @@ func (h *HTTPAPI) accountItem(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, out.ToDTO())
 		return
 	}
+	if r.Method == http.MethodPut && len(parts) == 1 {
+		var in struct {
+			CreditLimit string `json:"credit_limit"`
+		}
+		if err := decodeJSON(r, &in); err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		out, err := h.Svc.UpdateCreditLimit(r.Context(), id, in.CreditLimit)
+		if err != nil {
+			writeMappedErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, out.ToDTO())
+		return
+	}
 	if r.Method != http.MethodGet {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -164,6 +179,17 @@ func (h *HTTPAPI) accountItem(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Service) GetAccountOrTenant(ctx context.Context, accountID int64) (Account, error) {
+	return s.Store.GetAccount(ctx, accountID)
+}
+
+func (s *Service) UpdateCreditLimit(ctx context.Context, accountID int64, amount string) (Account, error) {
+	limit, err := parseMoney(amount)
+	if err != nil {
+		return Account{}, err
+	}
+	if err := s.Store.UpdateCreditLimit(ctx, accountID, limit); err != nil {
+		return Account{}, err
+	}
 	return s.Store.GetAccount(ctx, accountID)
 }
 
@@ -444,4 +470,13 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 
 func writeErr(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]any{"error": msg})
+}
+
+func writeMappedErr(w http.ResponseWriter, err error) {
+	status, msg := MapRPCError(err)
+	body := map[string]any{"error": msg}
+	if code := RPCErrCode(err); code != "" {
+		body["code"] = code
+	}
+	writeJSON(w, status, body)
 }

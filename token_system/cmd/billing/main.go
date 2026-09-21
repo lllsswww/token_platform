@@ -61,6 +61,19 @@ func main() {
 	})
 	com := commerce.NewService(commerce.NewStore(st.DB), svc)
 	com.Catalog = cat
+	com.DefaultPSP = cfg.PSPDefault
+	com.Sandbox = cfg.PSPSandbox
+	com.PayTimeout = cfg.PSPQueryTimeout
+	if d, err := billing.ParseMoney(cfg.PSPUnverifiedMax); err == nil {
+		com.UnverifiedMax = d
+	}
+	wechat := commerce.NewWeChatProvider(cfg.PSPHMACSecret, cfg.PSPNotifyBase, cfg.PSPSandbox)
+	alipay := commerce.NewAlipayProvider(cfg.PSPHMACSecret, cfg.PSPNotifyBase, cfg.PSPSandbox)
+	com.Providers = commerce.NewProviderRegistry(cfg.PSPDefault, map[string]commerce.PaymentProvider{
+		commerce.PSPManual: commerce.ManualProvider{},
+		commerce.PSPWeChat: wechat,
+		commerce.PSPAlipay: alipay,
+	})
 	cat.Orders = catalog.CompleteFunc(com.CompletePaidOrder)
 	if d, err := billing.ParseMoney(cfg.ReconThreshold); err == nil && !d.IsZero() {
 		com.Threshold = d
@@ -77,6 +90,11 @@ func main() {
 		defer rdb.Close()
 	}
 	com.Alerts = &observe.Alerts{RDB: rdb}
+	com.GraceDays = cfg.GraceDays
+	com.DueDays = cfg.BillDueDays
+	if rdb != nil {
+		com.Tokens = tokenstore.NewInvalidator(tokenstore.NewRedisCache(rdb, cfg.TokenCacheTTL, cfg.TokenRevokedTTL))
+	}
 
 	go (&billing.Sweeper{Svc: svc, RDB: rdb, HoldTTL: cfg.HoldTTL, Lease: ha.Lease{RDB: rdb, Name: "billing-sweeper", TTL: 12 * time.Second}}).Run(ctx)
 	go (&commerce.Job{Svc: com, RDB: rdb, Interval: cfg.BillJobInterval, Lease: ha.Lease{RDB: rdb, Name: "billing-job", TTL: 2 * time.Minute}}).Run(ctx)

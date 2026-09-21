@@ -4,18 +4,27 @@
     <form class="filter-board" @submit.prevent="apply">
       <label>
         操作者
-        <select v-if="users.length" v-model="filters.actor_user_id">
-          <option value="">全部</option>
-          <option v-for="u in users" :key="u.id" :value="String(u.id)">{{ u.name }}</option>
-        </select>
+        <SearchSelect
+          v-if="users.length"
+          v-model="filters.actor_user_id"
+          :options="userOptions"
+          placeholder="全部操作者"
+          search-placeholder="搜索账号"
+          clearable
+          empty-label="全部操作者"
+        />
         <input v-else v-model="filters.actor_user_id" placeholder="用户 ID" inputmode="numeric" />
       </label>
       <label>
         动作
-        <select v-model="filters.action">
-          <option value="">全部</option>
-          <option v-for="a in actions" :key="a" :value="a">{{ a }}</option>
-        </select>
+        <SearchSelect
+          v-model="filters.action"
+          :options="actionOptions"
+          placeholder="全部动作"
+          search-placeholder="搜索动作"
+          clearable
+          empty-label="全部动作"
+        />
       </label>
       <div class="filter-actions">
         <button class="btn" type="submit" :disabled="loading">筛选</button>
@@ -65,6 +74,8 @@
 import { computed, onMounted, ref } from 'vue'
 import { api } from '../api'
 import { hasCap } from '../auth'
+import SearchSelect from '../components/SearchSelect.vue'
+import { namedOptions, stringOptions } from '../select-options'
 
 const filters = ref({ actor_user_id: '', action: '' })
 const items = ref([])
@@ -75,6 +86,8 @@ const pageSize = 20
 const loading = ref(false)
 const error = ref('')
 const pages = computed(() => Math.max(1, Math.ceil(total.value / pageSize)))
+const userOptions = computed(() => namedOptions(users.value))
+const actionOptions = computed(() => stringOptions(actions))
 
 const actions = [
   'channel.create', 'channel.update', 'channel.delete',
@@ -82,6 +95,7 @@ const actions = [
   'token.create', 'token.update', 'token.revoke',
   'price.publish', 'price.update',
   'recharge.confirm',
+  'payment.refund',
   'iam.capability.map', 'iam.update', 'iam.create',
   'ratelimit.create', 'ratelimit.update', 'quota.create', 'quota.update',
   'validate.create', 'validate.update', 'validate.delete',

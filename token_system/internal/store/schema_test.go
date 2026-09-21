@@ -63,6 +63,24 @@ func TestPhase09CommerceTables(t *testing.T) {
 	}
 }
 
+func TestPhase18ArrearsColumns(t *testing.T) {
+	tenant := tableDDL(schemaSQL, "tenant")
+	for _, col := range []string{"billing_mode", "grace_days", "grace_until", "status_reason"} {
+		if !strings.Contains(tenant, col) {
+			t.Fatalf("tenant missing %s", col)
+		}
+	}
+	if strings.Contains(strings.ToLower(tenant), "balance") {
+		t.Fatal("tenant must not have balance")
+	}
+	bill := tableDDL(schemaSQL, "billing_record")
+	for _, col := range []string{"due_at", "overdue_at"} {
+		if !strings.Contains(bill, col) {
+			t.Fatalf("billing_record missing %s", col)
+		}
+	}
+}
+
 func TestPhase08FundsTables(t *testing.T) {
 	if tableDDL(schemaSQL, "pricing_config") != "" {
 		t.Fatal("pricing_config must not be created")
@@ -239,9 +257,26 @@ func TestPhase14ValidatePolicyTable(t *testing.T) {
 	if !strings.Contains(tok, "allowed_models") {
 		t.Fatal("token.allowed_models missing")
 	}
+	for _, col := range []string{"ip_allowlist", "rotated_from_id", "rotate_expire_at"} {
+		if !strings.Contains(tok, col) {
+			t.Fatalf("token missing %s", col)
+		}
+	}
 	lower := strings.ToLower(tok)
 	if strings.Contains(lower, "rpm_limit") || strings.Contains(lower, "tpm_limit") {
 		t.Fatal("token must not execute rpm/tpm columns this phase")
+	}
+}
+
+func TestPhase16TokenLifecycle(t *testing.T) {
+	bl := tableDDL(schemaSQL, "token_blacklist")
+	if bl == "" {
+		t.Fatal("token_blacklist missing")
+	}
+	for _, col := range []string{"kind", "token_hash", "token_prefix", "reason", "expire_at"} {
+		if !strings.Contains(bl, col) {
+			t.Fatalf("token_blacklist missing %s", col)
+		}
 	}
 }
 
@@ -275,6 +310,22 @@ func TestPhase15SafetyTables(t *testing.T) {
 	}
 	if strings.Contains(strings.ToLower(rule), "ledger") || strings.Contains(strings.ToLower(list), "amount") {
 		t.Fatal("safety tables must not hold ledger amounts")
+	}
+}
+
+func TestPhase17PaymentRecordColumns(t *testing.T) {
+	pay := tableDDL(schemaSQL, "payment_record")
+	if pay == "" {
+		t.Fatal("payment_record missing")
+	}
+	for _, col := range []string{"psp_txn_id", "callback_payload_hash", "callback_at", "refund_no", "refund_status"} {
+		if !strings.Contains(pay, col) {
+			t.Fatalf("payment_record missing %s", col)
+		}
+	}
+	lower := strings.ToLower(pay)
+	if strings.Contains(lower, "card_no") || strings.Contains(lower, "bank_card") {
+		t.Fatal("payment_record must not store card numbers")
 	}
 }
 

@@ -80,3 +80,52 @@ func (c *RedisCache) IsRevoked(ctx context.Context, hashHex string) (bool, error
 	}
 	return n > 0, nil
 }
+
+func (c *RedisCache) MarkBlacklisted(ctx context.Context, hashHex, prefix string, ttl time.Duration) error {
+	if ttl < 0 {
+		ttl = 0
+	}
+	if hashHex != "" {
+		if err := c.RDB.Set(ctx, BlacklistPrefix+hashHex, "1", ttl).Err(); err != nil {
+			return err
+		}
+	}
+	if prefix != "" {
+		if err := c.RDB.Set(ctx, BlacklistPfxKey+prefix, "1", ttl).Err(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c *RedisCache) UnmarkBlacklisted(ctx context.Context, hashHex, prefix string) error {
+	keys := make([]string, 0, 2)
+	if hashHex != "" {
+		keys = append(keys, BlacklistPrefix+hashHex)
+	}
+	if prefix != "" {
+		keys = append(keys, BlacklistPfxKey+prefix)
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	return c.RDB.Del(ctx, keys...).Err()
+}
+
+func (c *RedisCache) IsBlacklisted(ctx context.Context, hashHex, prefix string) (bool, error) {
+	keys := make([]string, 0, 2)
+	if hashHex != "" {
+		keys = append(keys, BlacklistPrefix+hashHex)
+	}
+	if prefix != "" {
+		keys = append(keys, BlacklistPfxKey+prefix)
+	}
+	if len(keys) == 0 {
+		return false, nil
+	}
+	n, err := c.RDB.Exists(ctx, keys...).Result()
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}

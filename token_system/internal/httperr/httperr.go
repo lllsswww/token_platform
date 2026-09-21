@@ -17,10 +17,14 @@ const (
 	CodeTokenExpired             = "TOKEN_EXPIRED"
 	CodeTokenRevoked             = "TOKEN_REVOKED"
 	CodeTokenFrozen              = "TOKEN_FROZEN"
+	CodeTokenPendingLimit        = "TOKEN_PENDING_LIMIT"
 	CodeTenantInactive           = "TENANT_INACTIVE"
+	CodeIPNotAllowed             = "IP_NOT_ALLOWED"
+	CodeBlacklisted              = "BLACKLISTED"
 	CodeRateLimited              = "RATE_LIMITED"
 	CodeQuotaExceeded            = "QUOTA_EXCEEDED"
 	CodeInsufficientBalance      = "INSUFFICIENT_BALANCE"
+	CodeCreditLimitExceeded      = "CREDIT_LIMIT_EXCEEDED"
 	CodePriceUnavailable         = "PRICE_UNAVAILABLE"
 	CodeBillingUnavailable       = "BILLING_UNAVAILABLE"
 	CodeOrderPaymentRequired     = "ORDER_PAYMENT_REQUIRED"
@@ -36,6 +40,9 @@ const (
 	CodeContentBlocked           = "CONTENT_BLOCKED"
 	CodeContentRisky             = "CONTENT_RISKY"
 	CodeOutputBlocked            = "OUTPUT_BLOCKED"
+	CodePaymentSignInvalid       = "PAYMENT_SIGN_INVALID"
+	CodePaymentIdempotentReplay  = "PAYMENT_IDEMPOTENT_REPLAY"
+	CodeRefundNotAllowed         = "REFUND_NOT_ALLOWED"
 )
 
 type Body struct {
@@ -93,8 +100,27 @@ func TokenFrozen(c *gin.Context, requestID string) {
 	Abort(c, http.StatusUnauthorized, CodeTokenFrozen, "api key is frozen", requestID)
 }
 
+func TokenPendingLimit(c *gin.Context, requestID string) {
+	Abort(c, http.StatusUnauthorized, CodeTokenPendingLimit, "pending api key is not allowed to call", requestID)
+}
+
 func TenantInactive(c *gin.Context, requestID string) {
-	Abort(c, http.StatusUnauthorized, CodeTenantInactive, "tenant is disabled", requestID)
+	TenantInactiveMsg(c, requestID, "tenant is suspended")
+}
+
+func TenantInactiveMsg(c *gin.Context, requestID, message string) {
+	if message == "" {
+		message = "tenant is suspended"
+	}
+	Abort(c, http.StatusUnauthorized, CodeTenantInactive, message, requestID)
+}
+
+func IPNotAllowed(c *gin.Context, requestID string) {
+	Abort(c, http.StatusForbidden, CodeIPNotAllowed, "client ip is not in the token allow list", requestID)
+}
+
+func Blacklisted(c *gin.Context, requestID string) {
+	Abort(c, http.StatusForbidden, CodeBlacklisted, "token or prefix is blacklisted", requestID)
 }
 
 func RateLimited(c *gin.Context, requestID string, retryAfter int) {
@@ -114,6 +140,10 @@ func ServiceUnavailable(c *gin.Context, requestID string) {
 
 func InsufficientBalance(c *gin.Context, requestID string) {
 	Abort(c, http.StatusPaymentRequired, CodeInsufficientBalance, "insufficient account balance", requestID)
+}
+
+func CreditLimitExceeded(c *gin.Context, requestID string) {
+	Abort(c, http.StatusForbidden, CodeCreditLimitExceeded, "postpay credit limit exceeded", requestID)
 }
 
 func PriceUnavailable(c *gin.Context, requestID string) {

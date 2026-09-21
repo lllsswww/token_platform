@@ -1,6 +1,9 @@
 package tokenstore
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 // Invalidator is used by Control Plane after DB writes.
 // Gateway Auth never writes SQL; it only reads Store.
@@ -31,4 +34,25 @@ func (inv *Invalidator) DropMany(ctx context.Context, hashes []string) {
 	for _, h := range hashes {
 		_ = inv.Drop(ctx, h)
 	}
+}
+
+func (inv *Invalidator) DropRecord(ctx context.Context, hashHex, peerHash string) {
+	_ = inv.Drop(ctx, hashHex)
+	if peerHash != "" && peerHash != hashHex {
+		_ = inv.Drop(ctx, peerHash)
+	}
+}
+
+func (inv *Invalidator) MarkBlacklisted(ctx context.Context, hashHex, prefix string, ttl time.Duration) error {
+	if inv == nil || inv.Cache == nil {
+		return nil
+	}
+	return inv.Cache.MarkBlacklisted(ctx, hashHex, prefix, ttl)
+}
+
+func (inv *Invalidator) UnmarkBlacklisted(ctx context.Context, hashHex, prefix string) error {
+	if inv == nil || inv.Cache == nil {
+		return nil
+	}
+	return inv.Cache.UnmarkBlacklisted(ctx, hashHex, prefix)
 }

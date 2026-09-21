@@ -149,10 +149,7 @@
       <p class="muted tiny">按量 SKU 开通款为 0，之后按用量扣费。包月规格会从账户余额扣除。必须绑定的网络/存储会自动加入。</p>
       <div v-if="canPickTenant" style="margin:12px 0;">
         <label>开通到哪个租户</label>
-        <select v-model="checkoutTenant" required>
-          <option value="" disabled>选择租户</option>
-          <option v-for="t in tenants" :key="t.id" :value="String(t.id)">{{ t.name }}</option>
-        </select>
+        <TenantSelect v-model="checkoutTenant" :tenants="tenants" required placeholder="选择租户" />
       </div>
       <div v-if="previewError" class="alert err">{{ previewError }}</div>
       <ul v-else class="step-list" style="margin:12px 0;">
@@ -178,6 +175,7 @@ import { useRouter } from 'vue-router'
 import { api } from '../api'
 import { hasCap, session } from '../auth'
 import Can from '../components/Can.vue'
+import TenantSelect from '../components/TenantSelect.vue'
 
 const router = useRouter()
 const items = ref([])

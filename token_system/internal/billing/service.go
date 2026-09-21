@@ -114,6 +114,11 @@ func (s *Service) Freeze(ctx context.Context, in FreezeReq) (FreezeReply, error)
 	if acct.Status != AccountActive {
 		return FreezeReply{}, ErrAccountSuspended
 	}
+	mode, err := s.Store.TenantBillingMode(ctx, in.TenantID)
+	if err != nil {
+		return FreezeReply{}, err
+	}
+	room := FreezeCreditRoom(mode, acct.CreditLimit)
 
 	ttl := s.ttl()
 	if in.TTLSeconds > 0 {
@@ -128,18 +133,18 @@ func (s *Service) Freeze(ctx context.Context, in FreezeReq) (FreezeReply, error)
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	// available is book balance; spendable = available - frozen. Condition update, no read-modify-write.
+	// available is book balance; spendable = available - frozen. Postpay may use credit_limit as room.
 	res, err := tx.ExecContext(ctx, `
 		UPDATE accounts
 		SET frozen_credit = frozen_credit + ?, version = version + 1
-		WHERE account_id = ? AND status = ? AND available_credit - frozen_credit >= ?`,
-		costEst.StringFixed(8), acct.AccountID, AccountActive, costEst.StringFixed(8))
+		WHERE account_id = ? AND status = ? AND available_credit - frozen_credit + ? >= ?`,
+		costEst.StringFixed(8), acct.AccountID, AccountActive, room.StringFixed(8), costEst.StringFixed(8))
 	if err != nil {
 		return FreezeReply{}, err
 	}
 	n, _ := res.RowsAffected()
 	if n == 0 {
-		return FreezeReply{}, ErrInsufficientBalance
+		return FreezeReply{}, FreezeShortageErr(mode, acct.CreditLimit)
 	}
 
 	_, err = tx.ExecContext(ctx, `
@@ -618,6 +623,52 @@ func (s *Service) TopUpTx(ctx context.Context, tx *sql.Tx, in TopUpReq) error {
 	return err
 }
 
+type RefundReq struct {
+	TenantID int64
+	Amount   decimal.Decimal
+	RefNo    string
+}
+
+func (s *Service) RefundTx(ctx context.Context, tx *sql.Tx, in RefundReq) error {
+	in.RefNo = strings.TrimSpace(in.RefNo)
+	if in.TenantID <= 0 || in.RefNo == "" {
+		return fmt.Errorf("tenant_id and ref_no are required")
+	}
+	if in.Amount.LessThanOrEqual(zero) {
+		return ErrInvalidAmount
+	}
+	acct, err := s.ensureAccountTx(ctx, tx, in.TenantID)
+	if err != nil {
+		return err
+	}
+	var n int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM ledger WHERE request_id = ? AND type = ?`, in.RefNo, LedgerRefund).Scan(&n); err != nil {
+		return err
+	}
+	if n > 0 {
+		return nil
+	}
+	res, err := tx.ExecContext(ctx, `
+		UPDATE accounts SET available_credit = available_credit - ?, version = version + 1
+		WHERE account_id = ? AND available_credit >= ?`,
+		in.Amount.StringFixed(8), acct.AccountID, in.Amount.StringFixed(8))
+	if err != nil {
+		return err
+	}
+	affected, _ := res.RowsAffected()
+	if affected == 0 {
+		return ErrInsufficientBalance
+	}
+	_, err = tx.ExecContext(ctx, `
+		INSERT INTO ledger (account_id, tenant_id, request_id, type, amount, currency, status)
+		VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		acct.AccountID, in.TenantID, in.RefNo, LedgerRefund, in.Amount.StringFixed(8), acct.Currency, LedgerConfirmed)
+	if err != nil && isDup(err) {
+		return nil
+	}
+	return err
+}
+
 func (s *Service) ensureAccountTx(ctx context.Context, tx *sql.Tx, tenantID int64) (Account, error) {
 	cur := s.Store.tenantCurrency(ctx, tenantID)
 	if _, err := tx.ExecContext(ctx, `
@@ -855,6 +906,8 @@ func MapRPCError(err error) (int, string) {
 		return 200, ""
 	case errors.Is(err, ErrInsufficientBalance):
 		return 402, err.Error()
+	case errors.Is(err, ErrCreditLimitExceeded):
+		return 403, err.Error()
 	case errors.Is(err, ErrPriceUnavailable):
 		return 503, err.Error()
 	case errors.Is(err, ErrAccountSuspended):

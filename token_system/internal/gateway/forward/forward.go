@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"token_system/internal/gateway/gwctx"
 	"token_system/internal/httperr"
 	"token_system/internal/snapshot"
+	"token_system/internal/tokenstore"
 	"token_system/internal/usage"
 
 	"github.com/gin-gonic/gin"
@@ -22,9 +24,10 @@ import (
 const captureLimit = 8 << 20
 
 type Forwarder struct {
-	Client     *http.Client
-	Timeout    time.Duration
-	OnComplete func(usage.CompleteInfo)
+	Client          *http.Client
+	Timeout         time.Duration
+	OnComplete      func(usage.CompleteInfo)
+	ActivatePending tokenstore.Activator
 }
 
 func New(timeout time.Duration) *Forwarder {
@@ -147,7 +150,22 @@ func (f *Forwarder) Handle(c *gin.Context) {
 }
 
 func (f *Forwarder) emitComplete(c *gin.Context, target snapshot.RouteTarget, status int, body []byte, contentType string, stream bool) {
-	if f == nil || f.OnComplete == nil {
+	if f == nil {
+		return
+	}
+	if status >= 200 && status < 300 && gwctx.TokenPending(c) && f.ActivatePending != nil {
+		id := gwctx.TokenID(c)
+		if id > 0 {
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				defer cancel()
+				if err := f.ActivatePending.ActivatePending(ctx, id); err != nil {
+					log.Printf("token activate pending: %v", err)
+				}
+			}()
+		}
+	}
+	if f.OnComplete == nil {
 		return
 	}
 	latency := int64(0)

@@ -262,6 +262,16 @@ func auditMeta(c *gin.Context) (action, targetType, targetID string) {
 		return verbAction(c.Request.Method, "route"), "route", id
 	case strings.Contains(path, "/tokens") && strings.Contains(path, "/revoke"):
 		return "token.revoke", "token", id
+	case strings.Contains(path, "/tokens") && strings.Contains(path, "/freeze"):
+		return "token.freeze", "token", id
+	case strings.Contains(path, "/tokens") && strings.Contains(path, "/unfreeze"):
+		return "token.unfreeze", "token", id
+	case strings.Contains(path, "/tokens") && strings.Contains(path, "/rotate"):
+		return "token.rotate", "token", id
+	case strings.Contains(path, "/token-blacklist"):
+		return verbAction(c.Request.Method, "token.blacklist"), "token_blacklist", id
+	case strings.Contains(path, "/tokens") && strings.Contains(path, "/blacklist"):
+		return "token.blacklist", "token", id
 	case strings.Contains(path, "/tokens"):
 		return verbAction(c.Request.Method, "token"), "token", id
 	case strings.Contains(path, "/price-plans") && strings.Contains(path, "/publish"):
@@ -272,6 +282,12 @@ func auditMeta(c *gin.Context) (action, targetType, targetID string) {
 		return "price.restore", "price_plan", id
 	case strings.Contains(path, "/price-plans"):
 		return verbAction(c.Request.Method, "price"), "price_plan", id
+	case strings.Contains(path, "/payments") && strings.Contains(path, "/refund"):
+		return "payment.refund", "payment", id
+	case strings.Contains(path, "/payments") && strings.Contains(path, "/sync"):
+		return "recharge.confirm", "payment", id
+	case strings.Contains(path, "/payments") && strings.Contains(path, "/sandbox-pay"):
+		return "recharge.confirm", "payment", id
 	case strings.Contains(path, "/recharges") && strings.Contains(path, "/confirm"):
 		return "recharge.confirm", "recharge", id
 	case strings.Contains(path, "/iam/roles") && strings.Contains(path, "/capabilities"):
@@ -309,10 +325,13 @@ func verbAction(method, resource string) string {
 func (s *Server) RunObserve(ctx context.Context) {
 	s.evalAlerts(ctx)
 	s.publishSnapshot(ctx)
+	s.scanTokenLifecycle()
 	t := time.NewTicker(10 * time.Second)
 	defer t.Stop()
 	snap := time.NewTicker(2 * time.Second)
 	defer snap.Stop()
+	life := time.NewTicker(30 * time.Second)
+	defer life.Stop()
 	for {
 		select {
 		case <-ctx.Done():
@@ -321,6 +340,30 @@ func (s *Server) RunObserve(ctx context.Context) {
 			s.evalAlerts(ctx)
 		case <-snap.C:
 			s.publishSnapshot(ctx)
+		case <-life.C:
+			s.scanTokenLifecycle()
+		}
+	}
+}
+
+func (s *Server) scanTokenLifecycle() {
+	if s.Store == nil {
+		return
+	}
+	now := time.Now()
+	expired, err := s.Store.ExpireDueTokens(now)
+	if err != nil {
+		log.Printf("token expire scan: %v", err)
+	} else if len(expired) > 0 {
+		s.Tokens.DropMany(context.Background(), expired)
+	}
+	rotated, err := s.Store.FinishRotateGrace(now)
+	if err != nil {
+		log.Printf("token rotate scan: %v", err)
+	} else if len(rotated) > 0 {
+		s.Tokens.DropMany(context.Background(), rotated)
+		for _, h := range rotated {
+			_ = s.Tokens.Invalidate(context.Background(), h)
 		}
 	}
 }

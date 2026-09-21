@@ -71,6 +71,17 @@ type Conf struct {
 	MinioUseSSL            bool
 	InstanceID             string
 	KafkaLagAlert          int64
+	TokenRotateGrace       time.Duration
+	TokenPendingAllowed    bool
+	TokenClientIPSource    string
+	PSPDefault             string
+	PSPHMACSecret          string
+	PSPSandbox             bool
+	PSPNotifyBase          string
+	PSPQueryTimeout        time.Duration
+	PSPUnverifiedMax       string
+	GraceDays              int
+	BillDueDays            int
 }
 
 func Load() Conf {
@@ -139,6 +150,17 @@ func Load() Conf {
 		MinioUseSSL:            boolEnv("MINIO_USE_SSL", false),
 		InstanceID:             env("INSTANCE_ID", ""),
 		KafkaLagAlert:          int64Env("KAFKA_LAG_ALERT", 200),
+		TokenRotateGrace:       duration("TOKEN_ROTATE_GRACE", 24*time.Hour),
+		TokenPendingAllowed:    boolEnv("TOKEN_PENDING_ALLOWED", true),
+		TokenClientIPSource:    oneOf(env("TOKEN_CLIENT_IP_SOURCE", "xff"), "xff", "remote"),
+		PSPDefault:             oneOf(env("PSP_DEFAULT", "wechat"), "wechat", "alipay", "manual"),
+		PSPHMACSecret:          env("PSP_HMAC_SECRET", "phase17-dev-hmac-secret-change-me"),
+		PSPSandbox:             boolEnv("PSP_SANDBOX", true),
+		PSPNotifyBase:          env("PSP_NOTIFY_BASE", "http://127.0.0.1:8081/api/v1/payments/callback"),
+		PSPQueryTimeout:        duration("PSP_QUERY_TIMEOUT", 2*time.Minute),
+		PSPUnverifiedMax:       env("PSP_UNVERIFIED_MAX", "50000"),
+		GraceDays:              intEnv("GRACE_DAYS", 7),
+		BillDueDays:            intEnv("BILL_DUE_DAYS", 7),
 	}
 }
 

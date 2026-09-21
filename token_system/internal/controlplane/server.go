@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"token_system/internal/admission"
 	"token_system/internal/ai"
@@ -29,31 +30,33 @@ import (
 )
 
 type Server struct {
-	Store         *store.Store
-	Sealer        secret.Sealer
-	WebDist       string
-	Tokens        *tokenstore.Invalidator
-	Auth          auth.Provider
-	Sessions      auth.SessionStore
-	Redis         *redis.Client
-	LimitCombine  string
-	Routing       routing.Book
-	RouteSelector string
-	KafkaBrokers  []string
-	KafkaTopic    string
-	KafkaGroup    string
-	Producer      usage.Emitter
-	Billing       *billing.Client
-	Compute       *compute.Client
-	AI            *ai.Client
-	Objects       objectstore.Store
-	Signer        objectstore.Signer
-	Catalog       *catalog.Service
-	Observe       observe.Bus
-	Alerts        *observe.Alerts
-	Tracer        *observe.Tracer
-	KafkaLagAlert int64
-	FailPolicy    string
+	Store          *store.Store
+	Sealer         secret.Sealer
+	WebDist        string
+	Tokens         *tokenstore.Invalidator
+	Auth           auth.Provider
+	Sessions       auth.SessionStore
+	Redis          *redis.Client
+	LimitCombine   string
+	Routing        routing.Book
+	RouteSelector  string
+	KafkaBrokers   []string
+	KafkaTopic     string
+	KafkaGroup     string
+	Producer       usage.Emitter
+	Billing        *billing.Client
+	Compute        *compute.Client
+	AI             *ai.Client
+	Objects        objectstore.Store
+	Signer         objectstore.Signer
+	Catalog        *catalog.Service
+	Observe        observe.Bus
+	Alerts         *observe.Alerts
+	Tracer         *observe.Tracer
+	KafkaLagAlert  int64
+	FailPolicy     string
+	RotateGrace    time.Duration
+	PendingAllowed bool
 }
 
 func (s *Server) Engine() *gin.Engine {
@@ -76,11 +79,14 @@ func (s *Server) Engine() *gin.Engine {
 	r.GET("/internal/v1/config/version", s.getSnapshotVersion)
 	r.GET("/internal/v1/tokens/by-hash/:hash", s.lookupTokenByHash)
 	r.POST("/internal/v1/tokens/:id/touch", s.touchToken)
+	r.POST("/internal/v1/tokens/:id/activate-pending", s.activatePending)
 
 	api := r.Group("/api/v1")
 	api.POST("/auth/login", s.login)
 	api.POST("/auth/logout", s.logout)
 	api.GET("/kb/objects", s.downloadKBObject)
+	api.POST("/payments/callback", s.pspCallback)
+	api.POST("/payments/callback/:psp", s.pspCallback)
 
 	priv := r.Group("/api/v1")
 	priv.Use(s.requireLogin(), s.auditWrites())
@@ -105,11 +111,21 @@ func (s *Server) Engine() *gin.Engine {
 		priv.POST("/tenants", s.requireCap("tenant.write"), s.createTenant)
 		priv.GET("/tenants/:id", s.requireCap("tenant.read"), s.getTenant)
 		priv.PUT("/tenants/:id", s.requireCap("tenant.write"), s.updateTenant)
+		priv.POST("/tenants/:id/suspend", s.requireCap("tenant.write"), s.suspendTenant)
+		priv.POST("/tenants/:id/unsuspend", s.requireCap("tenant.write"), s.unsuspendTenant)
+		priv.PUT("/tenants/:id/billing", s.requireCap("tenant.billing.write"), s.updateTenantBilling)
 
 		priv.GET("/tokens", s.requireCap("token.read"), s.listTokens)
 		priv.POST("/tokens", s.requireCap("token.issue"), s.createToken)
-		priv.PUT("/tokens/:id", s.requireCap("token.issue"), s.updateToken)
+		priv.PUT("/tokens/:id", s.requireAny("token.issue", "token.write"), s.updateToken)
 		priv.POST("/tokens/:id/revoke", s.requireCap("token.revoke"), s.revokeToken)
+		priv.POST("/tokens/:id/freeze", s.requireCap("token.write"), s.freezeToken)
+		priv.POST("/tokens/:id/unfreeze", s.requireCap("token.write"), s.unfreezeToken)
+		priv.POST("/tokens/:id/rotate", s.requireCap("token.write"), s.rotateToken)
+		priv.POST("/tokens/:id/blacklist", s.requireCap("token.write"), s.blacklistToken)
+		priv.GET("/token-blacklist", s.requireCap("token.read"), s.listTokenBlacklist)
+		priv.POST("/token-blacklist", s.requireCap("token.write"), s.addTokenBlacklist)
+		priv.DELETE("/token-blacklist/:id", s.requireCap("token.write"), s.deleteTokenBlacklist)
 
 		priv.GET("/iam/users", s.requireCap("iam.read"), s.listUsers)
 		priv.POST("/iam/users", s.requireCap("iam.write"), s.createUser)
@@ -164,6 +180,7 @@ func (s *Server) Engine() *gin.Engine {
 
 		priv.GET("/accounts", s.requireCap("account.read"), s.listAccounts)
 		priv.GET("/accounts/:id", s.requireCap("account.read"), s.getAccount)
+		priv.PUT("/accounts/:id", s.requireCap("tenant.billing.write"), s.updateAccountCredit)
 		priv.POST("/accounts/:id/test-topup", s.requireCap("billing.test_topup"), s.testTopup)
 		priv.GET("/ledger", s.requireCap("ledger.read"), s.listLedger)
 		priv.GET("/holds", s.requireCap("hold.read"), s.listHolds)
@@ -181,6 +198,12 @@ func (s *Server) Engine() *gin.Engine {
 		priv.POST("/recharges", s.requireCap("recharge.read"), s.createRecharge)
 		priv.GET("/recharges/:no", s.requireCap("recharge.read"), s.getRecharge)
 		priv.POST("/recharges/:no/confirm", s.requireCap("recharge.confirm"), s.confirmRecharge)
+
+		priv.GET("/payments", s.requireCap("recharge.read"), s.listPayments)
+		priv.GET("/payments/:no", s.requireCap("recharge.read"), s.getPayment)
+		priv.POST("/payments/:no/sync", s.requireCap("recharge.confirm"), s.syncPayment)
+		priv.POST("/payments/:no/refund", s.requireCap("payment.refund"), s.refundPayment)
+		priv.POST("/payments/:no/sandbox-pay", s.requireCap("recharge.confirm"), s.sandboxPay)
 
 		priv.GET("/orders", s.requireCap("order.read"), s.listOrders)
 		priv.POST("/orders", s.requireCap("order.write"), s.createOrder)
