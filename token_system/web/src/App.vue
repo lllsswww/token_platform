@@ -80,10 +80,10 @@ import { api } from './api'
 import { session, hasAny, clearSession, scopeLabel } from './auth'
 import { registry, pageByPath } from './ui-registry'
 
-const OPEN_KEY = 'nav-open-groups'
+const NAV_OPEN_KEY = 'nav-open-groups'
 const route = useRoute()
 const router = useRouter()
-const openGroups = reactive(loadOpenGroups())
+const openGroups = reactive({})
 const ambientEl = ref(null)
 
 const pointer = {
@@ -169,24 +169,18 @@ const currentPage = computed(() => pageByPath(route.path))
 const initial = computed(() => (session.user?.name || '?').slice(0, 1).toUpperCase())
 const scopeText = computed(() => scopeLabel())
 
-function loadOpenGroups() {
+function resetOpenGroups() {
+  for (const name of Object.keys(openGroups)) {
+    delete openGroups[name]
+  }
   try {
-    const raw = sessionStorage.getItem(OPEN_KEY)
-    const parsed = raw ? JSON.parse(raw) : {}
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed
+    sessionStorage.removeItem(NAV_OPEN_KEY)
   } catch {
     /* ignore */
   }
-  return {}
 }
 
-function persistOpenGroups() {
-  try {
-    sessionStorage.setItem(OPEN_KEY, JSON.stringify({ ...openGroups }))
-  } catch {
-    /* ignore */
-  }
-}
+resetOpenGroups()
 
 function isGroupOpen(name) {
   return !!openGroups[name]
@@ -194,30 +188,45 @@ function isGroupOpen(name) {
 
 function toggleGroup(name) {
   openGroups[name] = !openGroups[name]
-  persistOpenGroups()
 }
 
 watch(
-  () => [route.path, menuGroups.value],
-  () => {
+  () => route.path,
+  (path, prev) => {
+    if (isPublic.value) return
+    if (!prev || prev === '/login') return
     const group = currentPage.value?.group
-    if (!group) return
-    if (!openGroups[group]) {
-      openGroups[group] = true
-      persistOpenGroups()
-    }
+    if (group) openGroups[group] = true
   },
-  { immediate: true },
+)
+
+watch(isPublic, (pub) => {
+  if (pub) resetOpenGroups()
+})
+
+watch(
+  () => session.user?.name || '',
+  (cur, prev) => {
+    if (cur === prev) return
+    resetOpenGroups()
+  },
 )
 
 async function onLogout() {
+  let dest = '/login'
   try {
-    await api.logout()
+    const data = await api.logout()
+    if (data?.idp_logout_url) dest = data.idp_logout_url
   } catch {
     /* still leave */
   }
+  resetOpenGroups()
   clearSession()
   session.loaded = true
-  router.replace('/login')
+  if (/^https?:\/\//.test(dest)) {
+    window.location.href = dest
+    return
+  }
+  router.replace(dest)
 }
 </script>

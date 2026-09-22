@@ -1,8 +1,10 @@
 package catalog
 
 import (
+	"encoding/json"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/shopspring/decimal"
 )
@@ -74,5 +76,62 @@ func TestExpandMustBindAddsMissingTargets(t *testing.T) {
 	}
 	if auto != 2 {
 		t.Fatalf("auto=%d", auto)
+	}
+	wide := ExpandMustBind([]PlanItem{{SKUID: 1, SKUCode: "sku-gpu-a100", Quantity: decimal.NewFromInt(3)}}, skus, maps)
+	for _, it := range wide {
+		if !it.Quantity.Equal(decimal.NewFromInt(3)) {
+			t.Fatalf("%s qty=%s", it.SKUCode, it.Quantity)
+		}
+	}
+}
+
+func TestSKUDeleteBlockIgnoresReleasedHistory(t *testing.T) {
+	if skuDeleteBlock(0, 0, 0) != "" {
+		t.Fatal("released instances and past orders must not block catalog delete")
+	}
+	if skuDeleteBlock(0, 0, 1) == "" {
+		t.Fatal("live instance must block")
+	}
+	if skuDeleteBlock(1, 0, 0) == "" || skuDeleteBlock(0, 1, 0) == "" {
+		t.Fatal("bundle and mapping must block")
+	}
+}
+
+func TestSaleWindowAndEnforcedModels(t *testing.T) {
+	now := time.Date(2026, 9, 22, 0, 0, 0, 0, time.UTC)
+	open := SKU{Status: StatusOnSale}
+	if !withinSaleWindow(open, now) {
+		t.Fatal("open")
+	}
+	closed := SKU{HasTo: true, EffectiveTo: now.Add(-time.Hour)}
+	if withinSaleWindow(closed, now) {
+		t.Fatal("expired sku must not sell")
+	}
+	if models := (Spec{Models: []string{"demo-gpu"}}).EnforcedModels(); len(models) != 0 {
+		t.Fatal("models without enforce_models must not restrict the tenant")
+	}
+	if models := (Spec{EnforceModels: true, Models: []string{"demo-gpu"}}).EnforcedModels(); len(models) != 1 || models[0] != "demo-gpu" {
+		t.Fatalf("%v", models)
+	}
+}
+
+func TestAdjustStockKeepsUnknownSpecFields(t *testing.T) {
+	next, err := adjustStockJSON([]byte(`{"stock":2,"note":"keep","capacity_gb":100}`), -1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := ParseSpec(next)
+	if spec.Stock == nil || *spec.Stock != 1 || spec.CapacityGB != 100 {
+		t.Fatalf("%s", next)
+	}
+	var obj map[string]any
+	if err := json.Unmarshal(next, &obj); err != nil {
+		t.Fatal(err)
+	}
+	if obj["note"] != "keep" {
+		t.Fatalf("dropped field: %s", next)
+	}
+	if _, err := adjustStockJSON(next, -5); !errors.Is(err, ErrInventory) {
+		t.Fatalf("got %v", err)
 	}
 }

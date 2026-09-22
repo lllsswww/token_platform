@@ -82,6 +82,10 @@ type Conf struct {
 	PSPUnverifiedMax       string
 	GraceDays              int
 	BillDueDays            int
+	AuthLocalEnabled       bool
+	AuthTestIdP            bool
+	AuthPublicBase         string
+	AuthSSORedirect        string
 }
 
 func Load() Conf {
@@ -161,6 +165,10 @@ func Load() Conf {
 		PSPUnverifiedMax:       env("PSP_UNVERIFIED_MAX", "50000"),
 		GraceDays:              intEnv("GRACE_DAYS", 7),
 		BillDueDays:            intEnv("BILL_DUE_DAYS", 7),
+		AuthLocalEnabled:       boolEnv("AUTH_LOCAL_ENABLED", true),
+		AuthTestIdP:            boolEnv("AUTH_TEST_IDP", true),
+		AuthPublicBase:         env("AUTH_PUBLIC_BASE", "http://127.0.0.1:8081"),
+		AuthSSORedirect:        env("AUTH_SSO_REDIRECT", "http://127.0.0.1:5173/api/v1/auth/sso/callback"),
 	}
 }
 

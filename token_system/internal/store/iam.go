@@ -17,6 +17,9 @@ type AdminUser struct {
 	Name         string    `json:"name"`
 	PasswordHash string    `json:"-"`
 	Status       string    `json:"status"`
+	IdPID        *int64    `json:"idp_id,omitempty"`
+	IdPSub       string    `json:"idp_sub,omitempty"`
+	Email        string    `json:"email,omitempty"`
 	CreatedAt    time.Time `json:"created_at"`
 }
 
@@ -45,28 +48,69 @@ type TenantBinding struct {
 	UpdatedAt  time.Time `json:"updated_at"`
 }
 
-func (s *Store) GetAdminUserByName(name string) (auth.UserRow, error) {
+func scanAdminUserRow(scanner interface {
+	Scan(dest ...any) error
+}) (auth.UserRow, error) {
 	var u auth.UserRow
-	err := s.DB.QueryRow(`
-		SELECT id, name, password_hash, status FROM admin_user WHERE name = ?`, name).
-		Scan(&u.ID, &u.Name, &u.PasswordHash, &u.Status)
-	return u, err
+	var hash, email, sub sql.NullString
+	var idpID sql.NullInt64
+	err := scanner.Scan(&u.ID, &u.Name, &hash, &u.Status, &idpID, &sub, &email)
+	if err != nil {
+		return auth.UserRow{}, err
+	}
+	u.PasswordHash = hash.String
+	u.Email = email.String
+	u.IdPSub = sub.String
+	if idpID.Valid {
+		v := idpID.Int64
+		u.IdPID = &v
+	}
+	return u, nil
+}
+
+func scanAdminUserRecord(scanner interface {
+	Scan(dest ...any) error
+}) (AdminUser, error) {
+	var u AdminUser
+	var hash, email, sub sql.NullString
+	var idpID sql.NullInt64
+	err := scanner.Scan(&u.ID, &u.Name, &hash, &u.Status, &idpID, &sub, &email, &u.CreatedAt)
+	if err != nil {
+		return AdminUser{}, err
+	}
+	u.PasswordHash = hash.String
+	u.Email = email.String
+	u.IdPSub = sub.String
+	if idpID.Valid {
+		v := idpID.Int64
+		u.IdPID = &v
+	}
+	return u, nil
+}
+
+func (s *Store) GetAdminUserByName(name string) (auth.UserRow, error) {
+	row := s.DB.QueryRow(`
+		SELECT id, name, password_hash, status, idp_id, idp_sub, email FROM admin_user WHERE name = ?`, name)
+	return scanAdminUserRow(row)
 }
 
 func (s *Store) GetAdminUser(id int64) (auth.UserRow, error) {
-	var u auth.UserRow
-	err := s.DB.QueryRow(`
-		SELECT id, name, password_hash, status FROM admin_user WHERE id = ?`, id).
-		Scan(&u.ID, &u.Name, &u.PasswordHash, &u.Status)
-	return u, err
+	row := s.DB.QueryRow(`
+		SELECT id, name, password_hash, status, idp_id, idp_sub, email FROM admin_user WHERE id = ?`, id)
+	return scanAdminUserRow(row)
+}
+
+func (s *Store) GetAdminUserByIdP(idpID int64, sub string) (auth.UserRow, error) {
+	row := s.DB.QueryRow(`
+		SELECT id, name, password_hash, status, idp_id, idp_sub, email
+		FROM admin_user WHERE idp_id = ? AND idp_sub = ?`, idpID, sub)
+	return scanAdminUserRow(row)
 }
 
 func (s *Store) GetAdminUserRecord(id int64) (AdminUser, error) {
-	var u AdminUser
-	err := s.DB.QueryRow(`
-		SELECT id, name, password_hash, status, created_at FROM admin_user WHERE id = ?`, id).
-		Scan(&u.ID, &u.Name, &u.PasswordHash, &u.Status, &u.CreatedAt)
-	return u, err
+	row := s.DB.QueryRow(`
+		SELECT id, name, password_hash, status, idp_id, idp_sub, email, created_at FROM admin_user WHERE id = ?`, id)
+	return scanAdminUserRecord(row)
 }
 
 func (s *Store) ListUserRoles(userID int64) ([]auth.RoleRow, error) {
@@ -195,7 +239,7 @@ func (s *Store) CountAdminUsers() (int, error) {
 
 func (s *Store) ListAdminUsers() ([]AdminUser, error) {
 	rows, err := s.DB.Query(`
-		SELECT id, name, password_hash, status, created_at
+		SELECT id, name, password_hash, status, idp_id, idp_sub, email, created_at
 		FROM admin_user ORDER BY id ASC`)
 	if err != nil {
 		return nil, err
@@ -203,8 +247,8 @@ func (s *Store) ListAdminUsers() ([]AdminUser, error) {
 	defer rows.Close()
 	out := make([]AdminUser, 0)
 	for rows.Next() {
-		var u AdminUser
-		if err := rows.Scan(&u.ID, &u.Name, &u.PasswordHash, &u.Status, &u.CreatedAt); err != nil {
+		u, err := scanAdminUserRecord(rows)
+		if err != nil {
 			return nil, err
 		}
 		out = append(out, u)
@@ -259,7 +303,24 @@ func (s *Store) ListBindingsDetailed(userID int64) ([]TenantBinding, error) {
 }
 
 func (s *Store) CreateAdminUser(name, passwordHash, status string) (int64, error) {
-	res, err := s.DB.Exec(`INSERT INTO admin_user (name, password_hash, status) VALUES (?, ?, ?)`, name, passwordHash, status)
+	var hash any
+	if strings.TrimSpace(passwordHash) != "" {
+		hash = passwordHash
+	}
+	res, err := s.DB.Exec(`INSERT INTO admin_user (name, password_hash, status) VALUES (?, ?, ?)`, name, hash, status)
+	if err != nil {
+		if isDupErr(err) {
+			return 0, ErrDuplicate
+		}
+		return 0, err
+	}
+	return res.LastInsertId()
+}
+
+func (s *Store) CreateSSOUser(name, email, status string, idpID int64, idpSub string) (int64, error) {
+	res, err := s.DB.Exec(`
+		INSERT INTO admin_user (name, password_hash, status, idp_id, idp_sub, email)
+		VALUES (?, NULL, ?, ?, ?, ?)`, name, status, idpID, idpSub, nullIfEmpty(email))
 	if err != nil {
 		if isDupErr(err) {
 			return 0, ErrDuplicate
@@ -370,6 +431,14 @@ func (s *Store) GetRoleByCode(code string) (AdminRole, error) {
 	err := s.DB.QueryRow(`SELECT id, code, name, status FROM admin_role WHERE code = ?`, code).
 		Scan(&r.ID, &r.Code, &r.Name, &r.Status)
 	return r, err
+}
+
+func (s *Store) GetAuthRoleByCode(code string) (auth.RoleRow, error) {
+	r, err := s.GetRoleByCode(code)
+	if err != nil {
+		return auth.RoleRow{}, err
+	}
+	return auth.RoleRow{ID: r.ID, Code: r.Code, Name: r.Name, Status: r.Status}, nil
 }
 
 func (s *Store) CreateRole(code, name, status string) (int64, error) {

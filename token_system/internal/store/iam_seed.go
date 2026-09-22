@@ -23,6 +23,8 @@ var capabilityCatalog = []capSeed{
 	{"token.write", "冻结、轮换、CIDR 与黑名单", "token"},
 	{"iam.read", "查看用户与角色", "iam"},
 	{"iam.write", "配置用户与角色", "iam"},
+	{"iam.idp.read", "查看认证源", "iam"},
+	{"iam.idp.write", "配置认证源与角色映射", "iam"},
 	{"ratelimit.read", "查看限流", "ratelimit"},
 	{"ratelimit.write", "编辑限流", "ratelimit"},
 	{"quota.read", "查看配额", "quota"},
@@ -39,6 +41,8 @@ var capabilityCatalog = []capSeed{
 	{"account.read", "查看账户余额", "billing"},
 	{"ledger.read", "查看资金流水", "billing"},
 	{"hold.read", "查看占额", "billing"},
+	{"credit.read", "查看赠送与套餐额度", "billing"},
+	{"credit.grant", "发放赠送额度", "billing"},
 	{"billing.test_topup", "测试充值", "billing"},
 	{"price.read", "查看价格版本", "billing"},
 	{"price.publish", "发布价格版本", "billing"},
@@ -63,6 +67,7 @@ var capabilityCatalog = []capSeed{
 	{"bundle.write", "编辑套餐", "catalog"},
 	{"provisioning.read", "查看开通任务", "catalog"},
 	{"provisioning.retry", "重试开通任务", "catalog"},
+	{"provisioning.release", "释放已开通资源", "catalog"},
 	{"health.read", "查看健康总览", "observe"},
 	{"trace.read", "查看请求排查", "observe"},
 	{"alert.read", "查看告警", "observe"},
@@ -91,9 +96,10 @@ func tenantUserCodes() []string {
 	return []string{
 		"token.read", "playground.execute", "ratelimit.read", "quota.read", "validate.read", "safety.read", "usage.read",
 		"account.read", "ledger.read",
+		"credit.read",
 		"recharge.read", "order.read", "order.write", "bill.read",
 		"kb.read", "kb.write", "tool.read", "agent.read", "agent.write",
-		"sku.read", "provisioning.read",
+		"sku.read", "provisioning.read", "provisioning.release",
 	}
 }
 
@@ -107,10 +113,10 @@ func tenantAdminCodes() []string {
 		"validate.read", "validate.write",
 		"safety.read", "safety.write",
 		"usage.read",
-		"account.read", "ledger.read", "hold.read", "price.read",
+		"account.read", "ledger.read", "hold.read", "price.read", "credit.read",
 		"recharge.read", "order.read", "order.write", "bill.read", "payment.refund",
 		"kb.read", "kb.write", "tool.read", "tool.write", "agent.read", "agent.write",
-		"sku.read", "provisioning.read",
+		"sku.read", "provisioning.read", "provisioning.retry", "provisioning.release",
 	}
 }
 

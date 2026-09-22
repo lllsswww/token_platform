@@ -80,7 +80,7 @@ func (s *Store) IncrementHourly(ctx context.Context, ev usage.Event) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	start, end := HourWindow(ev.CreatedAt)
+	start, end := s.meterWindowFor(ev.TenantID, ev.CreatedAt)
 	channelID := ev.ChannelID
 	if channelID < 0 {
 		channelID = 0
@@ -132,7 +132,7 @@ func (s *Store) CollectEvent(ctx context.Context, ev usage.Event) (bool, error) 
 	if err != nil {
 		return false, err
 	}
-	start, end := HourWindow(ev.CreatedAt)
+	start, end := s.meterWindowFor(ev.TenantID, ev.CreatedAt)
 	channelID := ev.ChannelID
 	if channelID < 0 {
 		channelID = 0
@@ -157,12 +157,28 @@ func (s *Store) CollectEvent(ctx context.Context, ev usage.Event) (bool, error) 
 }
 
 func HourWindow(t time.Time) (time.Time, time.Time) {
+	return MeterWindow(t, "hourly")
+}
+
+func MeterWindow(t time.Time, window string) (time.Time, time.Time) {
 	if t.IsZero() {
 		t = time.Now()
 	}
 	t = t.UTC()
+	if NormalizeMeteringWindow(window) == "minutely" {
+		start := time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), 0, 0, time.UTC)
+		return start, start.Add(time.Minute)
+	}
 	start := time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), 0, 0, 0, time.UTC)
 	return start, start.Add(time.Hour)
+}
+
+func (s *Store) meterWindowFor(tenantID int64, t time.Time) (time.Time, time.Time) {
+	window := "hourly"
+	if s != nil {
+		window = s.TenantMeteringWindow(tenantID)
+	}
+	return MeterWindow(t, window)
 }
 
 func (s *Store) ListUsageEventsForRecord(rec UsageRecord, page, pageSize int) ([]UsageRow, int64, error) {

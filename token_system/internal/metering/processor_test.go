@@ -165,6 +165,16 @@ func TestHourWindowUTC(t *testing.T) {
 	}
 }
 
+func TestMeterWindowMinutely(t *testing.T) {
+	start, end := store.MeterWindow(time.Date(2026, 9, 10, 8, 59, 30, 0, time.UTC), "minutely")
+	if !start.Equal(time.Date(2026, 9, 10, 8, 59, 0, 0, time.UTC)) {
+		t.Fatalf("start=%s", start)
+	}
+	if !end.Equal(time.Date(2026, 9, 10, 9, 0, 0, 0, time.UTC)) {
+		t.Fatalf("end=%s", end)
+	}
+}
+
 func TestDecodeEventKeepsPhase06FieldNames(t *testing.T) {
 	raw := []byte(`{"request_id":"r1","tenant_id":2,"token_id":3,"model":"demo","channel_id":4,"prompt_tokens":1,"completion_tokens":2,"total_tokens":3,"status_code":200,"latency_ms":9,"created_at":"2026-09-10T08:00:00Z"}`)
 	ev, err := DecodeEvent(raw)

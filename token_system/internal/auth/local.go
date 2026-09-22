@@ -8,35 +8,6 @@ import (
 	"strings"
 )
 
-type UserRow struct {
-	ID           int64
-	Name         string
-	PasswordHash string
-	Status       string
-}
-
-type RoleRow struct {
-	ID     int64
-	Code   string
-	Name   string
-	Status string
-}
-
-type BindRow struct {
-	TenantID  int64
-	RoleCode  string
-	IsDefault bool
-	Status    string
-}
-
-type Directory interface {
-	GetAdminUserByName(name string) (UserRow, error)
-	GetAdminUser(id int64) (UserRow, error)
-	ListUserRoles(userID int64) ([]RoleRow, error)
-	ListUserBindings(userID int64) ([]BindRow, error)
-	CapabilityCodes(roleIDs []int64, roleCodes []string) ([]string, error)
-}
-
 type Local struct {
 	Dir Directory
 }
@@ -133,7 +104,7 @@ func (p *Local) CurrentUser(ctx context.Context, userID int64) (Identity, error)
 	}
 
 	return Identity{
-		User:         UserInfo{ID: u.ID, Name: u.Name},
+		User:         UserInfo{ID: u.ID, Name: u.Name, Email: u.Email},
 		Roles:        roleCodes,
 		Capabilities: caps,
 		DataScope:    scope,

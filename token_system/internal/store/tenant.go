@@ -21,6 +21,7 @@ type Tenant struct {
 	Name               string     `json:"name"`
 	Status             string     `json:"status"`
 	BillingCycle       string     `json:"billing_cycle"`
+	MeteringWindow     string     `json:"metering_window"`
 	SettlementCurrency string     `json:"settlement_currency"`
 	BillingMode        string     `json:"billing_mode"`
 	GraceDays          *int       `json:"grace_days,omitempty"`
@@ -31,7 +32,7 @@ type Tenant struct {
 }
 
 const tenantSelect = `
-	SELECT id, name, status, billing_cycle, settlement_currency,
+	SELECT id, name, status, billing_cycle, IFNULL(metering_window, 'hourly'), settlement_currency,
 	       IFNULL(billing_mode, 'prepaid'), grace_days, grace_until, IFNULL(status_reason, ''),
 	       created_at, updated_at
 	FROM tenant`
@@ -59,10 +60,8 @@ func (s *Store) GetTenant(id int64) (Tenant, error) {
 
 func NormalizeBillingCycle(s string) string {
 	switch strings.ToLower(strings.TrimSpace(s)) {
-	case "minutely", "minute", "min", "minutes":
-		return "minutely"
-	case "hourly", "hour", "hours":
-		return "hourly"
+	case "minutely", "minute", "min", "minutes", "hourly", "hour", "hours":
+		return "daily"
 	case "daily", "day":
 		return "daily"
 	case "weekly", "week":
@@ -76,8 +75,30 @@ func NormalizeBillingCycle(s string) string {
 	}
 }
 
+func NormalizeMeteringWindow(s string) string {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "minutely", "minute", "min", "minutes":
+		return "minutely"
+	default:
+		return "hourly"
+	}
+}
+
+func ParseLegacyCycle(s string) (invoice, window string) {
+	raw := strings.ToLower(strings.TrimSpace(s))
+	switch raw {
+	case "minutely", "minute", "min", "minutes":
+		return "daily", "minutely"
+	case "hourly", "hour", "hours":
+		return "daily", "hourly"
+	default:
+		return NormalizeBillingCycle(raw), ""
+	}
+}
+
 func (s *Store) CreateTenant(t Tenant) (int64, error) {
 	cycle := NormalizeBillingCycle(t.BillingCycle)
+	window := NormalizeMeteringWindow(t.MeteringWindow)
 	cur := t.SettlementCurrency
 	if cur == "" {
 		cur = "CNY"
@@ -85,8 +106,8 @@ func (s *Store) CreateTenant(t Tenant) (int64, error) {
 	mode := NormalizeBillingMode(t.BillingMode)
 	status := TenantActive
 	res, err := s.DB.Exec(`
-		INSERT INTO tenant (name, status, billing_cycle, settlement_currency, billing_mode)
-		VALUES (?, ?, ?, ?, ?)`, t.Name, status, cycle, cur, mode)
+		INSERT INTO tenant (name, status, billing_cycle, metering_window, settlement_currency, billing_mode)
+		VALUES (?, ?, ?, ?, ?, ?)`, t.Name, status, cycle, window, cur, mode)
 	if err != nil {
 		return 0, err
 	}
@@ -95,18 +116,30 @@ func (s *Store) CreateTenant(t Tenant) (int64, error) {
 
 func (s *Store) UpdateTenant(t Tenant) error {
 	cycle := NormalizeBillingCycle(t.BillingCycle)
+	window := NormalizeMeteringWindow(t.MeteringWindow)
 	cur := t.SettlementCurrency
 	if cur == "" {
 		cur = "CNY"
 	}
 	_, err := s.DB.Exec(`
-		UPDATE tenant SET name = ?, billing_cycle = ?, settlement_currency = ? WHERE id = ?`,
-		t.Name, cycle, cur, t.ID)
+		UPDATE tenant SET name = ?, billing_cycle = ?, metering_window = ?, settlement_currency = ? WHERE id = ?`,
+		t.Name, cycle, window, cur, t.ID)
 	if err != nil {
 		return err
 	}
 	_, err = s.GetTenant(t.ID)
 	return err
+}
+
+func (s *Store) TenantMeteringWindow(tenantID int64) string {
+	if s == nil || s.DB == nil || tenantID <= 0 {
+		return "hourly"
+	}
+	var w sql.NullString
+	if err := s.DB.QueryRow(`SELECT IFNULL(metering_window, 'hourly') FROM tenant WHERE id = ?`, tenantID).Scan(&w); err != nil {
+		return "hourly"
+	}
+	return NormalizeMeteringWindow(w.String)
 }
 
 func (s *Store) SetTenantStatus(id int64, status, reason string, graceUntil *time.Time) error {
@@ -142,7 +175,7 @@ func scanTenant(sc interface{ Scan(dest ...any) error }) (Tenant, error) {
 	var t Tenant
 	var days sql.NullInt64
 	var until sql.NullTime
-	err := sc.Scan(&t.ID, &t.Name, &t.Status, &t.BillingCycle, &t.SettlementCurrency,
+	err := sc.Scan(&t.ID, &t.Name, &t.Status, &t.BillingCycle, &t.MeteringWindow, &t.SettlementCurrency,
 		&t.BillingMode, &days, &until, &t.StatusReason, &t.CreatedAt, &t.UpdatedAt)
 	if err != nil {
 		return Tenant{}, err
@@ -150,6 +183,7 @@ func scanTenant(sc interface{ Scan(dest ...any) error }) (Tenant, error) {
 	t.Status = NormalizeTenantStatus(t.Status)
 	t.BillingMode = NormalizeBillingMode(t.BillingMode)
 	t.BillingCycle = NormalizeBillingCycle(t.BillingCycle)
+	t.MeteringWindow = NormalizeMeteringWindow(t.MeteringWindow)
 	if days.Valid {
 		n := int(days.Int64)
 		t.GraceDays = &n

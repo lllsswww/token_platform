@@ -34,14 +34,16 @@
           </div>
           <div>
             <label>支付渠道</label>
-            <select v-model="form.psp">
-              <option value="wechat">微信支付</option>
-              <option value="alipay">支付宝</option>
-              <option value="manual">人工确认</option>
-            </select>
+            <SearchSelect
+              v-model="form.psp"
+              :options="pspOptions"
+              required
+              placeholder="选择支付渠道"
+              search-placeholder="搜索微信 / 支付宝 / 人工"
+            />
           </div>
         </div>
-        <p class="muted tiny" style="margin-top:10px;">默认商品仍是预付余额。GPU / 套餐请到<a href="/catalog">目录</a>下单，支付后自动开通。</p>
+        <p class="muted tiny" style="margin-top:10px;">默认商品仍是预付余额。GPU / 套餐请到<a href="/catalog">目录</a>下单。微信/支付宝点「去支付」后须再点「沙箱支付」才会变成已付；人工渠道可直接「确认支付」。</p>
         <div class="actions" style="margin-top: 14px;">
           <button class="btn" type="submit" :disabled="saving">创建订单</button>
         </div>
@@ -97,6 +99,13 @@
               :disabled="busy === row.order_no"
               @click="confirmRow(row)"
             >{{ isResource(row) ? '确认支付并开通' : '确认支付并入账' }}</button>
+            <button
+              v-if="row.status === 'created'"
+              class="btn secondary btn-sm"
+              type="button"
+              :disabled="busy === row.order_no"
+              @click="sandboxRow(row)"
+            >沙箱支付</button>
           </Can>
           <Can cap="order.write">
             <button
@@ -128,6 +137,8 @@ import { api } from '../api'
 import { hasCap, session } from '../auth'
 import Can from '../components/Can.vue'
 import TenantSelect from '../components/TenantSelect.vue'
+import SearchSelect from '../components/SearchSelect.vue'
+import { PSP_OPTIONS } from '../psp-options'
 
 const items = ref([])
 const tenants = ref([])
@@ -137,6 +148,7 @@ const loading = ref(false)
 const saving = ref(false)
 const busy = ref('')
 const form = reactive({ tenant_id: '', amount: '', psp: 'wechat' })
+const pspOptions = PSP_OPTIONS
 const canPickTenant = computed(() => hasCap('tenant.read') && session.data_scope?.type !== 'tenant')
 const createdCount = computed(() => items.value.filter((x) => x.status === 'created').length)
 const completedSum = computed(() => items.value.filter((x) => x.status === 'completed').reduce((n, x) => n + Number(x.total_amount || 0), 0))
@@ -162,6 +174,11 @@ function skuOf(row) {
 
 function isResource(row) {
   return (row.items || []).some((x) => x.sku_code && x.sku_code !== 'BALANCE')
+}
+
+function latestPayment(row) {
+  const pays = row?.payments || []
+  return pays.length ? pays[pays.length - 1] : null
 }
 
 async function reload() {
@@ -221,9 +238,49 @@ async function confirmRow(row) {
     notice.value = ''
     try {
       const out = await api.confirmOrder(row.order_no)
+      if (out.status === 'created') {
+        error.value = '微信/支付宝还没到账，补单不会改成已付。请点「沙箱支付」，或先选人工再确认。'
+        await reload()
+        return
+      }
       notice.value = isResource(out) || isResource(row)
         ? '已支付，正在开通。失败原因请看开通页。'
         : '已支付并入账，订单完成。'
+    await reload()
+  } catch (e) {
+    error.value = e.message
+  } finally {
+    busy.value = ''
+  }
+}
+
+async function sandboxRow(row) {
+  busy.value = row.order_no
+  error.value = ''
+  notice.value = ''
+  try {
+    let detail = row.payments?.length ? row : await api.getOrder(row.order_no)
+    let pay = latestPayment(detail)
+    if (!pay || pay.status === 'PAID') {
+      detail = await api.payOrder(row.order_no, { psp: form.psp || 'wechat' })
+      pay = latestPayment(detail)
+    }
+    if (!pay?.payment_no) {
+      error.value = '没有支付单'
+      return
+    }
+    if ((pay.psp || '') === 'manual') {
+      const out = await api.confirmOrder(row.order_no)
+      notice.value = isResource(out) || isResource(row)
+        ? '已支付，正在开通。'
+        : '已支付并入账。'
+    } else {
+      const out = await api.sandboxPay(pay.payment_no)
+      const paid = out.settled || out.status === 'PAID'
+      notice.value = paid
+        ? (isResource(row) ? `沙箱已付 ${pay.payment_no}，正在开通。` : `沙箱已付 ${pay.payment_no}，已入账。`)
+        : `${pay.payment_no} 仍待支付`
+    }
     await reload()
   } catch (e) {
     error.value = e.message

@@ -32,10 +32,13 @@ import (
 type Server struct {
 	Store          *store.Store
 	Sealer         secret.Sealer
+	Resolver       secret.Resolver
 	WebDist        string
 	Tokens         *tokenstore.Invalidator
 	Auth           auth.Provider
 	Sessions       auth.SessionStore
+	PublicBase     string
+	TestIdP        *auth.TestIdP
 	Redis          *redis.Client
 	LimitCombine   string
 	Routing        routing.Book
@@ -80,10 +83,17 @@ func (s *Server) Engine() *gin.Engine {
 	r.GET("/internal/v1/tokens/by-hash/:hash", s.lookupTokenByHash)
 	r.POST("/internal/v1/tokens/:id/touch", s.touchToken)
 	r.POST("/internal/v1/tokens/:id/activate-pending", s.activatePending)
+	if s.TestIdP != nil {
+		s.TestIdP.Mount(r.Group("/internal/oidc-test"))
+	}
 
 	api := r.Group("/api/v1")
 	api.POST("/auth/login", s.login)
 	api.POST("/auth/logout", s.logout)
+	api.GET("/auth/methods", s.authMethods)
+	api.GET("/auth/sso/start", s.ssoStart)
+	api.GET("/auth/sso/callback", s.ssoCallback)
+	api.POST("/auth/sso/callback", s.ssoCallback)
 	api.GET("/kb/objects", s.downloadKBObject)
 	api.POST("/payments/callback", s.pspCallback)
 	api.POST("/payments/callback/:psp", s.pspCallback)
@@ -137,6 +147,12 @@ func (s *Server) Engine() *gin.Engine {
 		priv.GET("/iam/roles/:id/capabilities", s.requireAny("iam.read", "iam.write"), s.getRoleCapabilities)
 		priv.PUT("/iam/roles/:id/capabilities", s.requireCap("iam.write"), s.putRoleCapabilities)
 
+		priv.GET("/iam/idps", s.requireCap("iam.idp.read"), s.listIdPs)
+		priv.POST("/iam/idps", s.requireCap("iam.idp.write"), s.createIdP)
+		priv.GET("/iam/idps/:id", s.requireCap("iam.idp.read"), s.getIdP)
+		priv.PUT("/iam/idps/:id", s.requireCap("iam.idp.write"), s.updateIdP)
+		priv.DELETE("/iam/idps/:id", s.requireCap("iam.idp.write"), s.deleteIdP)
+
 		priv.GET("/admission/meta", s.requireAny("ratelimit.read", "quota.read"), s.admissionMeta)
 		priv.GET("/counters", s.requireAny("ratelimit.read", "quota.read"), s.getCounters)
 
@@ -186,6 +202,9 @@ func (s *Server) Engine() *gin.Engine {
 		priv.GET("/holds", s.requireCap("hold.read"), s.listHolds)
 		priv.GET("/billing/anomalies", s.requireCap("ledger.read"), s.listAnomalies)
 		priv.GET("/billing/topups", s.requireCap("account.read"), s.listTopups)
+		priv.GET("/credits", s.requireCap("credit.read"), s.listCredits)
+		priv.POST("/credits", s.requireCap("credit.grant"), s.grantCredit)
+		priv.GET("/billing-guide", s.requireCap("bill.read"), s.billingGuide)
 		priv.GET("/price-plans", s.requireCap("price.read"), s.listPrices)
 		priv.POST("/price-plans", s.requireCap("price.publish"), s.createPrice)
 		priv.PUT("/price-plans/:id", s.requireCap("price.publish"), s.updatePrice)
@@ -254,6 +273,7 @@ func (s *Server) Engine() *gin.Engine {
 		priv.PUT("/skus/:id", s.requireCap("sku.write"), s.updateSKU)
 		priv.DELETE("/skus/:id", s.requireCap("sku.write"), s.deleteSKU)
 		priv.GET("/catalog/preview", s.requireCap("sku.read"), s.previewPlan)
+		priv.GET("/catalog/targets", s.requireCap("sku.read"), s.catalogTargets)
 
 		priv.GET("/bundles", s.requireCap("sku.read"), s.listBundles)
 		priv.POST("/bundles", s.requireCap("bundle.write"), s.createBundle)
@@ -267,9 +287,11 @@ func (s *Server) Engine() *gin.Engine {
 		priv.GET("/provisioning", s.requireCap("provisioning.read"), s.listProvisioning)
 		priv.GET("/provisioning/:id", s.requireCap("provisioning.read"), s.getProvisioning)
 		priv.POST("/provisioning/:id/retry", s.requireCap("provisioning.retry"), s.retryProvisioning)
+		priv.POST("/provisioning/:id/release", s.requireCap("provisioning.release"), s.releaseProvisioning)
 
 		priv.GET("/resources", s.requireCap("sku.read"), s.listResources)
 		priv.GET("/resources/:id", s.requireCap("sku.read"), s.getResource)
+		priv.POST("/resources/:id/release", s.requireCap("provisioning.release"), s.releaseResource)
 
 		priv.GET("/health", s.requireCap("health.read"), s.getHealth)
 		priv.GET("/traces/:request_id", s.requireCap("trace.read"), s.getTrace)

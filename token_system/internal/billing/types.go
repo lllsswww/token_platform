@@ -15,11 +15,18 @@ const (
 	HoldReleased = "RELEASED"
 	HoldExpired  = "EXPIRED"
 
-	LedgerHold    = "HOLD"
-	LedgerCharge  = "CHARGE"
-	LedgerRelease = "RELEASE"
-	LedgerTopup   = "TOPUP"
-	LedgerRefund  = "REFUND"
+	LedgerHold         = "HOLD"
+	LedgerCharge       = "CHARGE"
+	LedgerGiftCharge   = "GIFT_CHARGE"
+	LedgerBundleCharge = "BUNDLE_CHARGE"
+	LedgerRelease      = "RELEASE"
+	LedgerTopup        = "TOPUP"
+	LedgerRefund       = "REFUND"
+
+	WalletGift    = "gift"
+	WalletBundle  = "bundle"
+	WalletActive  = "active"
+	WalletExpired = "expired"
 
 	LedgerConfirmed   = "confirmed"
 	LedgerCompensated = "compensated"

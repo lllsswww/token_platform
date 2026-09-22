@@ -15,6 +15,7 @@ import Login from './pages/Login.vue'
 import Home from './pages/Home.vue'
 import Forbidden from './pages/Forbidden.vue'
 import Users from './pages/Users.vue'
+import IdPs from './pages/IdPs.vue'
 import Roles from './pages/Roles.vue'
 import CapabilityMap from './pages/CapabilityMap.vue'
 import RateLimits from './pages/RateLimits.vue'
@@ -30,6 +31,8 @@ import Recharges from './pages/Recharges.vue'
 import Payments from './pages/Payments.vue'
 import Orders from './pages/Orders.vue'
 import Bills from './pages/Bills.vue'
+import BillingGuide from './pages/BillingGuide.vue'
+import Credits from './pages/Credits.vue'
 import ComputePools from './pages/ComputePools.vue'
 import ComputeInstances from './pages/ComputeInstances.vue'
 import KnowledgeBases from './pages/KnowledgeBases.vue'
@@ -66,6 +69,7 @@ const router = createRouter({
     { path: '/metering', component: Metering, meta: { caps: ['metering.read'] } },
     { path: '/pipeline', component: Pipeline, meta: { caps: ['metering.read'] } },
     { path: '/users', component: Users, meta: { caps: ['iam.read'] } },
+    { path: '/idps', component: IdPs, meta: { caps: ['iam.idp.read'] } },
     { path: '/roles', component: Roles, meta: { caps: ['iam.read'] } },
     { path: '/capabilities', component: CapabilityMap, meta: { caps: ['iam.write'] } },
     { path: '/rate-limits', component: RateLimits, meta: { caps: ['ratelimit.read'] } },
@@ -76,11 +80,13 @@ const router = createRouter({
     { path: '/accounts', component: Accounts, meta: { caps: ['account.read'] } },
     { path: '/ledger', component: Ledger, meta: { caps: ['ledger.read'] } },
     { path: '/holds', component: Holds, meta: { caps: ['hold.read'] } },
+    { path: '/credits', component: Credits, meta: { caps: ['credit.read'] } },
     { path: '/prices', component: Prices, meta: { caps: ['price.read'] } },
     { path: '/recharges', component: Recharges, meta: { caps: ['recharge.read'] } },
     { path: '/payments', component: Payments, meta: { caps: ['recharge.read'] } },
     { path: '/orders', component: Orders, meta: { caps: ['order.read'] } },
     { path: '/bills', component: Bills, meta: { caps: ['bill.read'] } },
+    { path: '/billing-guide', component: BillingGuide, meta: { caps: ['bill.read'] } },
     { path: '/compute/pools', component: ComputePools, meta: { caps: ['compute.pool.read'] } },
     { path: '/compute/instances', component: ComputeInstances, meta: { caps: ['compute.instance.read'] } },
     { path: '/knowledge-bases', component: KnowledgeBases, meta: { caps: ['kb.read'] } },

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	"token_system/internal/compute"
 
@@ -35,6 +36,19 @@ type MeterCharger interface {
 	DirectCharge(ctx context.Context, in DirectChargeReq) error
 }
 
+type CreditGranter interface {
+	GrantWallet(ctx context.Context, in GrantWalletReq) error
+}
+
+type GrantWalletReq struct {
+	TenantID  int64
+	Kind      string
+	BundleID  int64
+	Remaining decimal.Decimal
+	Currency  string
+	ExpireAt  time.Time
+}
+
 type DirectChargeReq struct {
 	TenantID     int64
 	RequestID    string
@@ -43,6 +57,7 @@ type DirectChargeReq struct {
 	Amount       decimal.Decimal
 	PriceVersion int
 	Strict       bool
+	CashOnly     bool
 }
 
 type ComputeClientAlloc struct {
@@ -79,10 +94,10 @@ type FakeStorage struct{}
 func (FakeStorage) Provision(_ context.Context, tenantID int64, sku SKU, spec Spec) (string, json.RawMessage, error) {
 	id := "st-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16]
 	out, _ := json.Marshal(map[string]any{
-		"provider":     "fake",
-		"tenant_id":    tenantID,
-		"sku_code":     sku.SKUCode,
-		"capacity_gb":  spec.CapacityGB,
+		"provider":      "fake",
+		"tenant_id":     tenantID,
+		"sku_code":      sku.SKUCode,
+		"capacity_gb":   spec.CapacityGB,
 		"object_prefix": fmt.Sprintf("tenants/%d/%s/", tenantID, sku.SKUCode),
 	})
 	return id, out, nil
@@ -122,4 +137,13 @@ func (f CompleteFunc) CompleteOrder(ctx context.Context, orderNo string) error {
 		return nil
 	}
 	return f(ctx, orderNo)
+}
+
+type GrantFunc func(context.Context, GrantWalletReq) error
+
+func (f GrantFunc) GrantWallet(ctx context.Context, in GrantWalletReq) error {
+	if f == nil {
+		return nil
+	}
+	return f(ctx, in)
 }

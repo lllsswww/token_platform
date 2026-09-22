@@ -24,7 +24,7 @@ type Service struct {
 func NewService(store *Store) *Service {
 	return &Service{
 		Store:    store,
-		Deductor: CashOnly{},
+		Deductor: GiftBundleCash{},
 		Now:      time.Now,
 		HoldTTL:  2 * time.Minute,
 	}
@@ -234,7 +234,7 @@ func (s *Service) Charge(ctx context.Context, in ChargeReq) error {
 	if in.RequestID == "" {
 		return fmt.Errorf("request_id is required")
 	}
-	charged, err := s.Store.HasLedgerType(ctx, in.RequestID, LedgerCharge)
+	charged, err := s.Store.HasSettledCharge(ctx, in.RequestID)
 	if err != nil {
 		return err
 	}
@@ -271,10 +271,9 @@ func (s *Service) Charge(ctx context.Context, in ChargeReq) error {
 		PromptTokens:     in.PromptTokens,
 		CompletionTokens: in.CompletionTokens,
 	}, price.Snapshot(), hold.CostEst)
-	plan := s.deduct().Plan(result.CostReal)
 	return s.finishHold(ctx, hold, finishOpts{
 		Status:       HoldReleased,
-		Charge:       plan.Cash,
+		CostReal:     result.CostReal,
 		WriteCharge:  true,
 		InTok:        in.PromptTokens,
 		OutTok:       in.CompletionTokens,
@@ -287,7 +286,7 @@ func (s *Service) Charge(ctx context.Context, in ChargeReq) error {
 
 type finishOpts struct {
 	Status       string
-	Charge       decimal.Decimal
+	CostReal     decimal.Decimal
 	WriteCharge  bool
 	InTok        int64
 	OutTok       int64
@@ -298,7 +297,6 @@ type finishOpts struct {
 }
 
 func (s *Service) finishHold(ctx context.Context, hold Hold, opt finishOpts) error {
-	charge := opt.Charge
 	nextStatus := opt.Status
 	inTok, outTok := opt.InTok, opt.OutTok
 	priceVersion := opt.PriceVersion
@@ -308,13 +306,23 @@ func (s *Service) finishHold(ctx context.Context, hold Hold, opt finishOpts) err
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	cash := decimal.Zero
+	plan := DeductPlan{}
+	if opt.WriteCharge {
+		plan, err = s.deduct().Split(ctx, tx, hold.TenantID, opt.CostReal, s.now())
+		if err != nil {
+			return err
+		}
+		cash = plan.Cash
+	}
+
 	res, err := tx.ExecContext(ctx, `
 		UPDATE accounts
 		SET available_credit = available_credit - ?,
 		    frozen_credit = frozen_credit - ?,
 		    version = version + 1
 		WHERE account_id = ? AND frozen_credit >= ?`,
-		charge.StringFixed(8), hold.CostEst.StringFixed(8), hold.AccountID, hold.CostEst.StringFixed(8))
+		cash.StringFixed(8), hold.CostEst.StringFixed(8), hold.AccountID, hold.CostEst.StringFixed(8))
 	if err != nil {
 		return err
 	}
@@ -323,9 +331,13 @@ func (s *Service) finishHold(ctx context.Context, hold Hold, opt finishOpts) err
 		return fmt.Errorf("account freeze mismatch for hold %s", hold.HoldID)
 	}
 
+	costReal := cash
+	if opt.WriteCharge {
+		costReal = opt.CostReal
+	}
 	_, err = tx.ExecContext(ctx, `
 		UPDATE holds SET status = ?, cost_real = ? WHERE hold_id = ? AND status = ?`,
-		nextStatus, charge.StringFixed(8), hold.HoldID, HoldActive)
+		nextStatus, costReal.StringFixed(8), hold.HoldID, HoldActive)
 	if err != nil {
 		return err
 	}
@@ -336,12 +348,7 @@ func (s *Service) finishHold(ctx context.Context, hold Hold, opt finishOpts) err
 	}
 
 	if opt.WriteCharge {
-		_, err = tx.ExecContext(ctx, `
-			INSERT INTO ledger (account_id, tenant_id, request_id, hold_id, type, amount, currency, input_tokens, output_tokens, price_version, status)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			hold.AccountID, hold.TenantID, hold.RequestID, hold.HoldID, LedgerCharge, charge.StringFixed(8),
-			acct.Currency, inTok, outTok, priceVersion, LedgerConfirmed)
-		if err != nil && !isDup(err) {
+		if err := insertSplitLedgers(ctx, tx, hold.AccountID, hold.TenantID, hold.RequestID, hold.HoldID, acct.Currency, inTok, outTok, priceVersion, plan); err != nil {
 			return err
 		}
 	}
@@ -358,7 +365,7 @@ func (s *Service) finishHold(ctx context.Context, hold Hold, opt finishOpts) err
 	if opt.Capped {
 		raw := opt.RawCost
 		if raw.IsZero() {
-			raw = charge.Add(opt.Gap)
+			raw = costReal.Add(opt.Gap)
 		}
 		gap := opt.Gap
 		if gap.IsZero() && raw.GreaterThan(hold.CostEst) {
@@ -372,6 +379,30 @@ func (s *Service) finishHold(ctx context.Context, hold Hold, opt finishOpts) err
 	}
 
 	return tx.Commit()
+}
+
+func insertSplitLedgers(ctx context.Context, tx *sql.Tx, accountID, tenantID int64, requestID, holdID, currency string, inTok, outTok int64, priceVersion int, plan DeductPlan) error {
+	write := func(typ string, amt decimal.Decimal) error {
+		if amt.LessThanOrEqual(zero) {
+			return nil
+		}
+		_, err := tx.ExecContext(ctx, `
+			INSERT INTO ledger (account_id, tenant_id, request_id, hold_id, type, amount, currency, input_tokens, output_tokens, price_version, status)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			accountID, tenantID, requestID, nullIfEmpty(holdID), typ, amt.StringFixed(8),
+			currency, inTok, outTok, priceVersion, LedgerConfirmed)
+		if err != nil && !isDup(err) {
+			return err
+		}
+		return nil
+	}
+	if err := write(LedgerGiftCharge, plan.Gift); err != nil {
+		return err
+	}
+	if err := write(LedgerBundleCharge, plan.Bundle); err != nil {
+		return err
+	}
+	return write(LedgerCharge, plan.Cash)
 }
 
 func (s *Service) ChargeFromUsage(ctx context.Context, requestID string) error {
@@ -436,27 +467,40 @@ func settleFromUsage(fact UsageFact, hold Hold) (usageSettle, string) {
 }
 
 func (s *Service) chargeResourceUsage(ctx context.Context, requestID string, fact UsageFact) error {
-	cu, ok := usage.ParseComputeUsage(fact.Extra)
-	if !ok {
-		return nil
-	}
 	tenantID := fact.TenantID
 	sku := strings.TrimSpace(fact.SKUCode)
-	if tenantID <= 0 || sku == "" {
-		var t int64
-		var code sql.NullString
-		qerr := s.Store.DB.QueryRowContext(ctx, `
-			SELECT tenant_id, sku_code FROM resource_instance WHERE instance_id = ?`, cu.InstanceID).Scan(&t, &code)
-		if qerr != nil {
-			return nil
+	qty := 0.0
+	if q, ok := usage.ParseQuantity(fact.Extra); ok {
+		qty = q
+	}
+	if cu, ok := usage.ParseComputeUsage(fact.Extra); ok {
+		if qty <= 0 {
+			qty = cu.GPUSeconds
 		}
-		tenantID = t
-		if sku == "" && code.Valid {
-			sku = code.String
+		if tenantID <= 0 || sku == "" {
+			var t int64
+			var code sql.NullString
+			qerr := s.Store.DB.QueryRowContext(ctx, `
+				SELECT tenant_id, sku_code FROM resource_instance WHERE instance_id = ?`, cu.InstanceID).Scan(&t, &code)
+			if qerr == nil {
+				if tenantID <= 0 {
+					tenantID = t
+				}
+				if sku == "" && code.Valid {
+					sku = code.String
+				}
+			}
 		}
 	}
 	if tenantID <= 0 || sku == "" {
 		return nil
+	}
+	var mode string
+	switch err := s.Store.DB.QueryRowContext(ctx, `SELECT billing_mode FROM resource_sku WHERE sku_code = ?`, sku).Scan(&mode); {
+	case err == nil && mode == "subscription":
+		return nil
+	case err != nil && !isNoRows(err):
+		return err
 	}
 	price, err := s.Store.EffectivePriceBySKU(ctx, sku, s.now())
 	if err != nil {
@@ -468,13 +512,13 @@ func (s *Service) chargeResourceUsage(ctx context.Context, requestID string, fac
 	if !price.HasUnit || price.UnitPrice.LessThanOrEqual(zero) {
 		return nil
 	}
-	amt := ComputeUsageCost(cu.GPUSeconds, price.UnitPrice)
+	amt := ComputeUsageCost(qty, price.UnitPrice)
 	if amt.LessThanOrEqual(zero) {
 		return nil
 	}
 	return s.DirectCharge(ctx, DirectChargeReq{
 		TenantID:     tenantID,
-		RequestID:    "compute:" + requestID,
+		RequestID:    usageChargeRequestID("compute", requestID),
 		SKUCode:      sku,
 		Kind:         "compute",
 		Amount:       amt,
@@ -490,6 +534,7 @@ type DirectChargeReq struct {
 	Amount       decimal.Decimal
 	PriceVersion int
 	Strict       bool
+	CashOnly     bool
 }
 
 func (s *Service) DirectCharge(ctx context.Context, in DirectChargeReq) error {
@@ -500,7 +545,7 @@ func (s *Service) DirectCharge(ctx context.Context, in DirectChargeReq) error {
 	if in.Amount.LessThanOrEqual(zero) {
 		return nil
 	}
-	charged, err := s.Store.HasLedgerType(ctx, in.RequestID, LedgerCharge)
+	charged, err := s.Store.HasSettledCharge(ctx, in.RequestID)
 	if err != nil {
 		return err
 	}
@@ -517,50 +562,56 @@ func (s *Service) DirectCharge(ctx context.Context, in DirectChargeReq) error {
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	res, err := tx.ExecContext(ctx, `
-		UPDATE accounts
-		SET available_credit = available_credit - ?, version = version + 1
-		WHERE account_id = ? AND status = ? AND available_credit - frozen_credit >= ?`,
-		in.Amount.StringFixed(8), acct.AccountID, AccountActive, in.Amount.StringFixed(8))
-	if err != nil {
-		return err
-	}
-	n, _ := res.RowsAffected()
-	chargeAmt := in.Amount
-	if n == 0 {
-		if in.Strict {
-			return ErrInsufficientBalance
-		}
-		spendable := acct.AvailableCredit.Sub(acct.FrozenCredit)
-		if spendable.LessThanOrEqual(zero) {
-			_, _ = tx.ExecContext(ctx, `
-				INSERT IGNORE INTO billing_anomaly (request_id, hold_id, tenant_id, cost_est, cost_real, gap, status)
-				VALUES (?, ?, ?, ?, ?, ?, ?)`,
-				in.RequestID, in.RequestID, in.TenantID,
-				"0", in.Amount.StringFixed(8), in.Amount.StringFixed(8), AnomalyPending)
-			return tx.Commit()
-		}
-		chargeAmt = spendable
-		if _, err := tx.ExecContext(ctx, `
-			UPDATE accounts SET available_credit = available_credit - ?, version = version + 1
-			WHERE account_id = ?`, chargeAmt.StringFixed(8), acct.AccountID); err != nil {
+	var plan DeductPlan
+	if in.CashOnly {
+		plan = DeductPlan{Cash: in.Amount}
+	} else {
+		var err error
+		plan, err = s.deduct().Split(ctx, tx, in.TenantID, in.Amount, s.now())
+		if err != nil {
 			return err
 		}
-		gap := in.Amount.Sub(chargeAmt)
-		_, _ = tx.ExecContext(ctx, `
-			INSERT IGNORE INTO billing_anomaly (request_id, hold_id, tenant_id, cost_est, cost_real, gap, status)
-			VALUES (?, ?, ?, ?, ?, ?, ?)`,
-			in.RequestID, in.RequestID, in.TenantID,
-			chargeAmt.StringFixed(8), in.Amount.StringFixed(8), gap.StringFixed(8), AnomalyPending)
 	}
-	_, err = tx.ExecContext(ctx, `
-		INSERT INTO ledger (account_id, tenant_id, request_id, type, amount, currency, price_version, status)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		acct.AccountID, in.TenantID, in.RequestID, LedgerCharge, chargeAmt.StringFixed(8), acct.Currency, in.PriceVersion, LedgerConfirmed)
-	if err != nil {
-		if isDup(err) {
-			return nil
+	cashNeed := plan.Cash
+	if cashNeed.GreaterThan(zero) {
+		res, err := tx.ExecContext(ctx, `
+			UPDATE accounts
+			SET available_credit = available_credit - ?, version = version + 1
+			WHERE account_id = ? AND status = ? AND available_credit - frozen_credit >= ?`,
+			cashNeed.StringFixed(8), acct.AccountID, AccountActive, cashNeed.StringFixed(8))
+		if err != nil {
+			return err
 		}
+		n, _ := res.RowsAffected()
+		if n == 0 {
+			if in.Strict {
+				return ErrInsufficientBalance
+			}
+			spendable := acct.AvailableCredit.Sub(acct.FrozenCredit)
+			if spendable.LessThanOrEqual(zero) {
+				plan.Cash = zero
+			} else if spendable.LessThan(cashNeed) {
+				plan.Cash = spendable
+				if _, err := tx.ExecContext(ctx, `
+					UPDATE accounts SET available_credit = available_credit - ?, version = version + 1
+					WHERE account_id = ?`, plan.Cash.StringFixed(8), acct.AccountID); err != nil {
+					return err
+				}
+			}
+			gap := in.Amount.Sub(plan.Total())
+			if gap.GreaterThan(zero) {
+				_, _ = tx.ExecContext(ctx, `
+					INSERT IGNORE INTO billing_anomaly (request_id, hold_id, tenant_id, cost_est, cost_real, gap, status)
+					VALUES (?, ?, ?, ?, ?, ?, ?)`,
+					in.RequestID, in.RequestID, in.TenantID,
+					plan.Total().StringFixed(8), in.Amount.StringFixed(8), gap.StringFixed(8), AnomalyPending)
+			}
+			if plan.Total().LessThanOrEqual(zero) {
+				return tx.Commit()
+			}
+		}
+	}
+	if err := insertSplitLedgers(ctx, tx, acct.AccountID, in.TenantID, in.RequestID, "", acct.Currency, 0, 0, in.PriceVersion, plan); err != nil {
 		return err
 	}
 	return tx.Commit()

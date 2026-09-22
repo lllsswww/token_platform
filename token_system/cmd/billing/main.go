@@ -57,7 +57,19 @@ func main() {
 			Amount:       in.Amount,
 			PriceVersion: in.PriceVersion,
 			Strict:       in.Strict,
+			CashOnly:     in.CashOnly,
 		})
+	})
+	cat.Credits = catalog.GrantFunc(func(ctx context.Context, in catalog.GrantWalletReq) error {
+		_, err := svc.GrantWallet(ctx, billing.GrantWalletReq{
+			TenantID:  in.TenantID,
+			Kind:      in.Kind,
+			BundleID:  in.BundleID,
+			Remaining: in.Remaining,
+			Currency:  in.Currency,
+			ExpireAt:  in.ExpireAt,
+		})
+		return err
 	})
 	com := commerce.NewService(commerce.NewStore(st.DB), svc)
 	com.Catalog = cat

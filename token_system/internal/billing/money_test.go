@@ -3,7 +3,9 @@ package billing
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/shopspring/decimal"
 )
@@ -50,6 +52,16 @@ func TestComputeChargeNoFloat(t *testing.T) {
 	}
 }
 
+func TestUsageChargeRequestIDKeepsExistingPrefix(t *testing.T) {
+	got := usageChargeRequestID("compute", "compute:ci-1:1710000000000000000")
+	if got != "compute:ci-1:1710000000000000000" {
+		t.Fatalf("got %s", got)
+	}
+	if len(usageChargeRequestID("compute", strings.Repeat("a", 80))) > 64 {
+		t.Fatal("ledger request id must fit varchar(64)")
+	}
+}
+
 func TestComputeUsageCost(t *testing.T) {
 	got := ComputeUsageCost(3600, decimal.RequireFromString("0.0001"))
 	if !got.Equal(decimal.RequireFromString("0.36000000")) {
@@ -61,9 +73,30 @@ func TestComputeUsageCost(t *testing.T) {
 }
 
 func TestCashOnlyDeductor(t *testing.T) {
-	plan := CashOnly{}.Plan(decimal.RequireFromString("1.25"))
-	if !plan.Cash.Equal(decimal.RequireFromString("1.25")) {
+	plan, err := CashOnly{}.Split(context.Background(), nil, 1, decimal.RequireFromString("1.25"), time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !plan.Cash.Equal(decimal.RequireFromString("1.25")) || !plan.Gift.IsZero() {
 		t.Fatalf("%+v", plan)
+	}
+}
+
+func TestAllocateWalletsGiftThenBundleThenCash(t *testing.T) {
+	gift := openWallet{ID: 1, Kind: WalletGift, Remaining: decimal.RequireFromString("2")}
+	bundle := openWallet{ID: 2, Kind: WalletBundle, Remaining: decimal.RequireFromString("3")}
+	takes, cash := allocateWallets(decimal.RequireFromString("7"), []openWallet{gift, bundle})
+	if len(takes) != 2 {
+		t.Fatalf("takes=%d", len(takes))
+	}
+	if !takes[0].Amount.Equal(decimal.RequireFromString("2")) || takes[0].Kind != WalletGift {
+		t.Fatalf("gift take %+v", takes[0])
+	}
+	if !takes[1].Amount.Equal(decimal.RequireFromString("3")) || takes[1].Kind != WalletBundle {
+		t.Fatalf("bundle take %+v", takes[1])
+	}
+	if !cash.Equal(decimal.RequireFromString("2")) {
+		t.Fatalf("cash=%s", cash)
 	}
 }
 

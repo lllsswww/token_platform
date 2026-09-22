@@ -5,6 +5,7 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"time"
 
 	"token_system/internal/ai"
 	"token_system/internal/appconf"
@@ -71,6 +72,18 @@ func main() {
 			"amount":        in.Amount.StringFixed(8),
 			"price_version": in.PriceVersion,
 			"strict":        in.Strict,
+			"cash_only":     in.CashOnly,
+		}, &out)
+	})
+	cat.Credits = catalog.GrantFunc(func(ctx context.Context, in catalog.GrantWalletReq) error {
+		var out map[string]any
+		return billCLI.Post(ctx, "/internal/v1/credits", map[string]any{
+			"tenant_id": in.TenantID,
+			"kind":      in.Kind,
+			"bundle_id": in.BundleID,
+			"remaining": in.Remaining.StringFixed(8),
+			"currency":  in.Currency,
+			"expire_at": in.ExpireAt.Format(time.RFC3339Nano),
 		}, &out)
 	})
 	sealer, err := secret.NewLocalAES(cfg.LocalSecretKey)
@@ -79,6 +92,7 @@ func main() {
 	}
 
 	sessions := auth.SessionStore(auth.NewMemoryStore(cfg.SessionTTL))
+	states := auth.StateStore(auth.NewMemoryStateStore(10 * time.Minute))
 	var cache tokenstore.Cache
 	var rdb *redis.Client
 	rdb, err = tokenstore.TryRedis(cfg.RedisAddr)
@@ -89,9 +103,33 @@ func main() {
 	} else {
 		cache = tokenstore.NewRedisCache(rdb, cfg.TokenCacheTTL, cfg.TokenRevokedTTL)
 		sessions = auth.NewRedisStore(rdb, cfg.SessionTTL)
+		states = auth.NewRedisStateStore(rdb, 10*time.Minute)
 		log.Printf("token cache: redis %s", cfg.RedisAddr)
 		log.Printf("admin session: redis %s", cfg.RedisAddr)
 		defer rdb.Close()
+	}
+
+	authSvc := auth.NewService(st, cfg.AuthLocalEnabled)
+	authSvc.Resolver = sealer
+	authSvc.States = states
+	authSvc.PublicBase = cfg.AuthPublicBase
+
+	var testIdP *auth.TestIdP
+	if cfg.AuthTestIdP {
+		issuer := strings.TrimRight(cfg.AuthPublicBase, "/") + "/internal/oidc-test"
+		secretPlain := "token-ops-test-idp-secret"
+		ref, err := sealer.Seal(secretPlain)
+		if err != nil {
+			log.Fatalf("test idp secret: %v", err)
+		}
+		if _, err := st.SeedTestIdP("测试 IdP", issuer, "token-ops", ref, cfg.AuthSSORedirect, "ops_readonly"); err != nil {
+			log.Fatalf("test idp seed: %v", err)
+		}
+		testIdP, err = auth.NewTestIdP(issuer, "token-ops", secretPlain)
+		if err != nil {
+			log.Fatalf("test idp: %v", err)
+		}
+		log.Printf("auth test IdP: %s  default_role=ops_readonly", issuer)
 	}
 
 	var routeBook routing.Book
@@ -121,10 +159,13 @@ func main() {
 	srv := &controlplane.Server{
 		Store:          st,
 		Sealer:         sealer,
+		Resolver:       sealer,
 		WebDist:        cfg.WebDist,
 		Tokens:         tokenstore.NewInvalidator(cache),
-		Auth:           auth.NewLocal(st),
+		Auth:           authSvc,
 		Sessions:       sessions,
+		PublicBase:     cfg.AuthPublicBase,
+		TestIdP:        testIdP,
 		Redis:          rdb,
 		LimitCombine:   cfg.LimitCombine,
 		Routing:        routeBook,

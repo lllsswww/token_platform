@@ -32,6 +32,7 @@ CREATE TABLE IF NOT EXISTS tenant (
   name VARCHAR(128) NOT NULL,
   status VARCHAR(16) NOT NULL DEFAULT 'active',
   billing_cycle VARCHAR(16) NOT NULL DEFAULT 'monthly',
+  metering_window VARCHAR(16) NOT NULL DEFAULT 'hourly',
   settlement_currency VARCHAR(8) NOT NULL DEFAULT 'CNY',
   billing_mode VARCHAR(16) NOT NULL DEFAULT 'prepaid',
   grace_days INT NULL,
@@ -80,10 +81,14 @@ CREATE TABLE IF NOT EXISTS token_blacklist (
 CREATE TABLE IF NOT EXISTS admin_user (
   id BIGINT PRIMARY KEY AUTO_INCREMENT,
   name VARCHAR(128) NOT NULL,
-  password_hash VARCHAR(255) NOT NULL,
+  password_hash VARCHAR(255) NULL,
   status VARCHAR(16) NOT NULL DEFAULT 'active',
+  idp_id BIGINT NULL,
+  idp_sub VARCHAR(255) NULL,
+  email VARCHAR(255) NULL,
   created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
-  UNIQUE KEY uk_admin_user_name (name)
+  UNIQUE KEY uk_admin_user_name (name),
+  UNIQUE KEY uk_admin_user_idp (idp_id, idp_sub)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE IF NOT EXISTS admin_role (
@@ -301,6 +306,23 @@ CREATE TABLE IF NOT EXISTS ledger (
   INDEX idx_ledger_account_created (account_id, created_at),
   INDEX idx_ledger_tenant_created (tenant_id, created_at),
   CONSTRAINT fk_ledger_account FOREIGN KEY (account_id) REFERENCES accounts (account_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- Gift / bundle remaining is money, same currency as ledger. Unused does not roll over.
+CREATE TABLE IF NOT EXISTS credit_wallet (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  tenant_id BIGINT NOT NULL,
+  kind VARCHAR(16) NOT NULL,
+  bundle_id BIGINT NULL,
+  remaining DECIMAL(20,8) NOT NULL DEFAULT 0,
+  currency VARCHAR(8) NOT NULL DEFAULT 'CNY',
+  expire_at DATETIME(3) NOT NULL,
+  status VARCHAR(16) NOT NULL DEFAULT 'active',
+  version BIGINT NOT NULL DEFAULT 0,
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  INDEX idx_credit_wallet_tenant (tenant_id, status, expire_at),
+  CONSTRAINT fk_credit_wallet_tenant FOREIGN KEY (tenant_id) REFERENCES tenant (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE IF NOT EXISTS price_plan (
@@ -589,6 +611,7 @@ CREATE TABLE IF NOT EXISTS resource_sku (
   delivery_mode VARCHAR(32) NOT NULL DEFAULT 'provisioned',
   spec_json JSON NULL,
   billing_mode VARCHAR(16) NOT NULL DEFAULT 'metered',
+  bill_unit VARCHAR(32) NOT NULL DEFAULT 'million_tokens',
   status VARCHAR(16) NOT NULL DEFAULT 'on_sale',
   effective_from DATETIME(3) NULL,
   effective_to DATETIME(3) NULL,
@@ -682,6 +705,31 @@ CREATE TABLE IF NOT EXISTS provisioning_job (
   updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
   UNIQUE KEY uk_provisioning_order (order_id),
   INDEX idx_provisioning_tenant (tenant_id, status)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- Phase 19: enterprise IdP. Secrets stay in client_secret_ref (credential_ref), never plaintext.
+CREATE TABLE IF NOT EXISTS auth_idp (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  name VARCHAR(128) NOT NULL,
+  type VARCHAR(16) NOT NULL,
+  issuer VARCHAR(512) NULL,
+  client_id VARCHAR(255) NULL,
+  client_secret_ref VARCHAR(512) NULL,
+  status VARCHAR(16) NOT NULL DEFAULT 'enabled',
+  extra JSON NULL,
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  UNIQUE KEY uk_auth_idp_name (name)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS auth_idp_role_map (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  idp_id BIGINT NOT NULL,
+  external_group VARCHAR(255) NOT NULL,
+  role_code VARCHAR(64) NOT NULL,
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  UNIQUE KEY uk_idp_group (idp_id, external_group),
+  CONSTRAINT fk_idp_map_idp FOREIGN KEY (idp_id) REFERENCES auth_idp (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- Phase 13: append-only admin audit. No updates. Users/roles stay on phase 03 tables.

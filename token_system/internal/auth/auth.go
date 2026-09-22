@@ -2,14 +2,17 @@ package auth
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 )
 
 var ErrInvalidCredentials = errors.New("invalid credentials")
+var ErrSSONotConfigured = errors.New("sso not configured")
 
 type UserInfo struct {
-	ID   int64  `json:"id"`
-	Name string `json:"name"`
+	ID    int64  `json:"id"`
+	Name  string `json:"name"`
+	Email string `json:"email,omitempty"`
 }
 
 type DataScope struct {
@@ -22,6 +25,7 @@ type Identity struct {
 	Roles        []string  `json:"roles"`
 	Capabilities []string  `json:"capabilities"`
 	DataScope    DataScope `json:"data_scope"`
+	IdP          string    `json:"idp,omitempty"`
 }
 
 func (id Identity) Has(code string) bool {
@@ -45,8 +49,94 @@ type Principal struct {
 	Name   string
 }
 
-// Provider is the login source. Local accounts this phase; SSO later.
+// Provider is the login source. Local accounts plus optional SSO.
 type Provider interface {
 	Authenticate(ctx context.Context, name, password string) (Principal, error)
 	CurrentUser(ctx context.Context, userID int64) (Identity, error)
+}
+
+type Methods struct {
+	LocalEnabled bool          `json:"local_enabled"`
+	Items        []IdPPublic   `json:"items"`
+}
+
+type IdPPublic struct {
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
+	Type string `json:"type"`
+}
+
+type CallbackInput struct {
+	Code  string
+	State string
+	Raw   map[string][]string
+}
+
+// SSO extends Provider with IdP redirect, callback, and federated logout.
+type SSO interface {
+	Provider
+	Methods(ctx context.Context) (Methods, error)
+	StartSSO(ctx context.Context, idpID int64, returnTo string) (redirectURL string, err error)
+	HandleCallback(ctx context.Context, in CallbackInput) (Principal, string, error)
+	LogoutURL(ctx context.Context, userID int64, postLogoutRedirect string) (string, error)
+}
+
+type UserRow struct {
+	ID           int64
+	Name         string
+	PasswordHash string
+	Status       string
+	Email        string
+	IdPID        *int64
+	IdPSub       string
+}
+
+type RoleRow struct {
+	ID     int64
+	Code   string
+	Name   string
+	Status string
+}
+
+type BindRow struct {
+	TenantID  int64
+	RoleCode  string
+	IsDefault bool
+	Status    string
+}
+
+type IdPConfig struct {
+	ID              int64
+	Name            string
+	Type            string
+	Issuer          string
+	ClientID        string
+	ClientSecretRef string
+	Status          string
+	Extra           json.RawMessage
+}
+
+type RoleMap struct {
+	IdPID         int64
+	ExternalGroup string
+	RoleCode      string
+}
+
+type Directory interface {
+	GetAdminUserByName(name string) (UserRow, error)
+	GetAdminUser(id int64) (UserRow, error)
+	ListUserRoles(userID int64) ([]RoleRow, error)
+	ListUserBindings(userID int64) ([]BindRow, error)
+	CapabilityCodes(roleIDs []int64, roleCodes []string) ([]string, error)
+}
+
+type IdPDirectory interface {
+	Directory
+	ListEnabledIdPs() ([]IdPConfig, error)
+	GetIdPConfig(id int64) (IdPConfig, error)
+	ListIdPRoleMaps(idpID int64) ([]RoleMap, error)
+	GetAdminUserByIdP(idpID int64, sub string) (UserRow, error)
+	CreateSSOUser(name, email, status string, idpID int64, idpSub string) (int64, error)
+	GetAuthRoleByCode(code string) (RoleRow, error)
+	ReplaceUserRoles(userID int64, roleIDs []int64) error
 }

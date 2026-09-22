@@ -2,7 +2,9 @@ package catalog
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -17,6 +19,7 @@ type Service struct {
 	Network NetworkProvider
 	Orders  OrderSource
 	Billing MeterCharger
+	Credits CreditGranter
 	Now     func() time.Time
 }
 
@@ -43,6 +46,7 @@ type SKUWrite struct {
 	DeliveryMode  string          `json:"delivery_mode"`
 	Spec          json.RawMessage `json:"spec"`
 	BillingMode   string          `json:"billing_mode"`
+	BillUnit      string          `json:"bill_unit"`
 	Status        string          `json:"status"`
 	EffectiveFrom string          `json:"effective_from"`
 	EffectiveTo   string          `json:"effective_to"`
@@ -66,6 +70,7 @@ func (s *Service) ListCatalog(ctx context.Context, resourceType, status string) 
 			items[i].Price = &DisplayPrice{HasPublished: false, BillingMode: items[i].BillingMode, PriceHint: "尚未发布价格，改价请到价格页"}
 		}
 		items[i].Inventory = s.inventoryOf(ctx, items[i])
+		s.attachSKURefs(ctx, &items[i])
 	}
 	return items, nil
 }
@@ -82,12 +87,32 @@ func (s *Service) GetSKU(ctx context.Context, id int64) (SKU, error) {
 		sku.Price = &p
 	}
 	sku.Inventory = s.inventoryOf(ctx, sku)
+	s.attachSKURefs(ctx, &sku)
 	return sku, nil
+}
+
+func (s *Service) attachSKURefs(ctx context.Context, sku *SKU) {
+	if s == nil || s.Store == nil || sku == nil {
+		return
+	}
+	b, m, inst, o, err := s.Store.SKURefCounts(ctx, sku.ID, sku.SKUCode)
+	if err != nil {
+		return
+	}
+	live, err := s.Store.CountLiveInstances(ctx, sku.SKUCode)
+	if err != nil {
+		return
+	}
+	sku.Refs = &SKURefs{Bundles: b, Mappings: m, Instances: inst, Live: live, Orders: o}
+	sku.Deletable = skuDeleteBlock(b, m, live) == ""
 }
 
 func (s *Service) CreateSKU(ctx context.Context, in SKUWrite) (SKU, error) {
 	sku, err := parseSKUWrite(in)
 	if err != nil {
+		return SKU{}, err
+	}
+	if err := s.bindSaleSpec(ctx, &sku); err != nil {
 		return SKU{}, err
 	}
 	id, err := s.Store.InsertSKU(ctx, sku)
@@ -109,7 +134,25 @@ func (s *Service) UpdateSKU(ctx context.Context, id int64, in SKUWrite) (SKU, er
 	if sku.SKUCode == "" {
 		sku.SKUCode = cur.SKUCode
 	}
+	bundles, mappings, instances, orders, err := s.Store.SKURefCounts(ctx, cur.ID, cur.SKUCode)
+	if err != nil {
+		return SKU{}, err
+	}
+	if sku.SKUCode != cur.SKUCode && (bundles > 0 || mappings > 0 || instances > 0 || orders > 0) {
+		return SKU{}, fmt.Errorf("%w: 已有引用，不能修改 sku_code", ErrInUse)
+	}
+	if (sku.ResourceType != cur.ResourceType || sku.BillingMode != cur.BillingMode) && (instances > 0 || orders > 0) {
+		return SKU{}, fmt.Errorf("%w: 已有订单或实例，不能修改类型或计费方式", ErrInUse)
+	}
+	if err := s.bindSaleSpec(ctx, &sku); err != nil {
+		return SKU{}, err
+	}
 	sku.ID = id
+	if sku.SKUCode != cur.SKUCode {
+		if _, err := s.Store.DB.ExecContext(ctx, `UPDATE price_plan SET sku_code = ? WHERE sku_code = ?`, sku.SKUCode, cur.SKUCode); err != nil {
+			return SKU{}, err
+		}
+	}
 	if err := s.Store.UpdateSKU(ctx, sku); err != nil {
 		return SKU{}, err
 	}
@@ -121,14 +164,77 @@ func (s *Service) DeleteSKU(ctx context.Context, id int64) error {
 	if err != nil {
 		return err
 	}
-	bundles, mappings, instances, orders, err := s.Store.SKURefCounts(ctx, cur.ID, cur.SKUCode)
+	bundles, mappings, _, _, err := s.Store.SKURefCounts(ctx, cur.ID, cur.SKUCode)
 	if err != nil {
 		return err
 	}
-	if bundles > 0 || mappings > 0 || instances > 0 || orders > 0 {
-		return fmt.Errorf("%w: 仍被套餐、绑定规则、订单或已开通实例引用，请先解绑或下架", ErrInUse)
+	live, err := s.Store.CountLiveInstances(ctx, cur.SKUCode)
+	if err != nil {
+		return err
+	}
+	if msg := skuDeleteBlock(bundles, mappings, live); msg != "" {
+		return fmt.Errorf("%w: %s", ErrInUse, msg)
+	}
+	if _, err := s.Store.DB.ExecContext(ctx, `UPDATE order_item SET sku_id = NULL WHERE sku_id = ?`, cur.ID); err != nil {
+		return err
 	}
 	return s.Store.DeleteSKU(ctx, id)
+}
+
+type SaleTargets struct {
+	Models []string     `json:"models"`
+	Pools  []PoolTarget `json:"pools"`
+}
+
+func (s *Service) SaleTargets(ctx context.Context) (SaleTargets, error) {
+	models, err := s.Store.EnabledPublicModels(ctx)
+	if err != nil {
+		return SaleTargets{}, err
+	}
+	pools, err := s.Store.ActiveComputePools(ctx)
+	if err != nil {
+		return SaleTargets{}, err
+	}
+	if models == nil {
+		models = []string{}
+	}
+	if pools == nil {
+		pools = []PoolTarget{}
+	}
+	return SaleTargets{Models: models, Pools: pools}, nil
+}
+
+func (s *Service) bindSaleSpec(ctx context.Context, sku *SKU) error {
+	if sku.Status != StatusOnSale {
+		if len(sku.SpecJSON) == 0 {
+			sku.SpecJSON = json.RawMessage(`{}`)
+		}
+		return nil
+	}
+	models, err := s.Store.EnabledPublicModels(ctx)
+	if err != nil {
+		return err
+	}
+	pools, err := s.Store.ActiveComputePools(ctx)
+	if err != nil {
+		return err
+	}
+	bound, err := BindOnSaleSpec(sku.ResourceType, sku.SpecJSON, models, pools)
+	if err != nil {
+		return err
+	}
+	sku.SpecJSON = bound
+	return nil
+}
+
+func skuDeleteBlock(bundles, mappings, live int) string {
+	if live > 0 {
+		return "还有未释放的资源。请到「我的资源」把状态筛成全部，对运行中或失败的实例点「释放」，然后再删除这个 SKU"
+	}
+	if bundles > 0 || mappings > 0 {
+		return "还在套餐或绑定规则里。请先从套餐、绑定规则中去掉，再删除"
+	}
+	return ""
 }
 
 func parseSKUWrite(in SKUWrite) (SKU, error) {
@@ -154,6 +260,9 @@ func parseSKUWrite(in SKUWrite) (SKU, error) {
 	if mode != BillMetered && mode != BillSubscription {
 		return SKU{}, fmt.Errorf("%w: billing_mode must be metered or subscription", ErrInvalid)
 	}
+	if (typ == TypeStorage || typ == TypeNetwork) && mode == BillMetered {
+		mode = BillSubscription
+	}
 	status := strings.TrimSpace(in.Status)
 	if status == "" {
 		status = StatusOnSale
@@ -162,12 +271,10 @@ func parseSKUWrite(in SKUWrite) (SKU, error) {
 		return SKU{}, fmt.Errorf("%w: status must be on_sale or off_sale", ErrInvalid)
 	}
 	delivery := strings.TrimSpace(in.DeliveryMode)
-	if delivery == "" {
-		if typ == TypeToken {
-			delivery = "entitlement"
-		} else {
-			delivery = "provisioned"
-		}
+	if typ == TypeToken {
+		delivery = "entitlement"
+	} else {
+		delivery = "provisioned"
 	}
 	sku := SKU{
 		SKUCode:      code,
@@ -176,6 +283,7 @@ func parseSKUWrite(in SKUWrite) (SKU, error) {
 		DeliveryMode: delivery,
 		SpecJSON:     in.Spec,
 		BillingMode:  mode,
+		BillUnit:     NormalizeBillUnit(in.BillUnit, typ, mode),
 		Status:       status,
 	}
 	if t, err := parseTime(in.EffectiveFrom); err == nil && !t.IsZero() {
@@ -406,6 +514,10 @@ func (s *Service) parseMapping(ctx context.Context, in MappingWrite) (Mapping, e
 }
 
 func (s *Service) PreviewPlan(ctx context.Context, codes []string, bundleID int64) ([]PlanItem, error) {
+	return s.PreviewPlanWithQty(ctx, codes, nil, bundleID)
+}
+
+func (s *Service) PreviewPlanWithQty(ctx context.Context, codes []string, qtyByCode map[string]decimal.Decimal, bundleID int64) ([]PlanItem, error) {
 	skus, err := s.Store.ListSKUs(ctx, "", "")
 	if err != nil {
 		return nil, err
@@ -435,9 +547,15 @@ func (s *Service) PreviewPlan(ctx context.Context, codes []string, bundleID int6
 		if err != nil {
 			return nil, err
 		}
+		q := decimal.NewFromInt(1)
+		if qtyByCode != nil {
+			if v, ok := qtyByCode[sku.SKUCode]; ok && v.GreaterThan(decimal.Zero) {
+				q = v
+			}
+		}
 		plan = append(plan, PlanItem{
 			SKUID: sku.ID, SKUCode: sku.SKUCode, Name: sku.Name, ResourceType: sku.ResourceType,
-			BillingMode: sku.BillingMode, Quantity: decimal.NewFromInt(1), SpecJSON: sku.SpecJSON,
+			BillingMode: sku.BillingMode, Quantity: q, SpecJSON: sku.SpecJSON,
 		})
 	}
 	plan = ExpandMustBind(plan, skus, maps)
@@ -455,11 +573,11 @@ func (s *Service) PreviewPlan(ctx context.Context, codes []string, bundleID int6
 			plan[i].SpecJSON = sku.SpecJSON
 			plan[i].Name = sku.Name
 			plan[i].ResourceType = sku.ResourceType
-			if sku.Status == StatusOffSale {
+			if sku.Status == StatusOffSale || !withinSaleWindow(sku, s.now()) {
 				return nil, fmt.Errorf("%w: %s", ErrOffShelf, sku.SKUCode)
 			}
 			inv := s.inventoryOf(ctx, sku)
-			if inv != nil && !inv.Unlimited && inv.Available <= 0 {
+			if inv != nil && !inv.Unlimited && inv.Available < capacityNeed(sku, plan[i].Quantity) {
 				return nil, fmt.Errorf("%w: %s", ErrInventory, sku.SKUCode)
 			}
 		}
@@ -479,20 +597,59 @@ func (s *Service) PreviewPlan(ctx context.Context, codes []string, bundleID int6
 	return plan, nil
 }
 
+func withinSaleWindow(sku SKU, now time.Time) bool {
+	if sku.HasFrom && now.Before(sku.EffectiveFrom) {
+		return false
+	}
+	if sku.HasTo && now.After(sku.EffectiveTo) {
+		return false
+	}
+	return true
+}
+
+func capacityNeed(sku SKU, qty decimal.Decimal) int {
+	n := 1
+	if qty.GreaterThan(decimal.NewFromInt(1)) {
+		n = int(qty.IntPart())
+	}
+	if n < 1 {
+		n = 1
+	}
+	if sku.ResourceType == TypeCompute {
+		if gpu := ParseSpec(sku.SpecJSON).GPUCount; gpu > 0 {
+			return gpu
+		}
+	}
+	return n
+}
+
 func (s *Service) inventoryOf(ctx context.Context, sku SKU) *InventoryView {
 	spec := ParseSpec(sku.SpecJSON)
 	switch sku.ResourceType {
 	case TypeCompute:
 		view := &InventoryView{Kind: "gpu"}
-		row := s.Store.DB.QueryRowContext(ctx, `
-			SELECT p.capacity,
-			       IFNULL((SELECT SUM(i.gpu_count) FROM compute_instance i WHERE i.pool_id = p.id AND i.status IN ('creating','running')), 0)
-			FROM compute_pool p
-			WHERE p.status = 'active'
-			ORDER BY CASE WHEN ? <> '' AND p.gpu_type = ? THEN 0 ELSE 1 END, p.id ASC
-			LIMIT 1`, spec.GPUType, spec.GPUType)
+		var row *sql.Row
+		if spec.PoolID > 0 {
+			row = s.Store.DB.QueryRowContext(ctx, `
+				SELECT p.capacity,
+				       IFNULL((SELECT SUM(i.gpu_count) FROM compute_instance i WHERE i.pool_id = p.id AND i.status IN ('creating','running')), 0)
+				FROM compute_pool p
+				WHERE p.id = ? AND p.status = 'active'`, spec.PoolID)
+		} else {
+			row = s.Store.DB.QueryRowContext(ctx, `
+				SELECT p.capacity,
+				       IFNULL((SELECT SUM(i.gpu_count) FROM compute_instance i WHERE i.pool_id = p.id AND i.status IN ('creating','running')), 0)
+				FROM compute_pool p
+				WHERE p.status = 'active'
+				ORDER BY CASE WHEN ? <> '' AND p.gpu_type = ? THEN 0 ELSE 1 END, p.id ASC
+				LIMIT 1`, spec.GPUType, spec.GPUType)
+		}
 		if err := row.Scan(&view.Capacity, &view.Used); err != nil {
-			view.Unlimited = true
+			if errors.Is(err, sql.ErrNoRows) {
+				view.Unlimited = true
+				return view
+			}
+			view.Available = 0
 			return view
 		}
 		view.Available = view.Capacity - view.Used
@@ -504,7 +661,15 @@ func (s *Service) inventoryOf(ctx context.Context, sku SKU) *InventoryView {
 		if spec.Stock == nil {
 			return &InventoryView{Kind: "stock", Unlimited: true}
 		}
-		return &InventoryView{Kind: "stock", Capacity: *spec.Stock, Available: *spec.Stock}
+		var used int
+		_ = s.Store.DB.QueryRowContext(ctx, `
+			SELECT COUNT(*) FROM resource_instance
+			WHERE sku_code = ? AND status IN (?, ?)`, sku.SKUCode, InstCreating, InstRunning).Scan(&used)
+		remain := *spec.Stock
+		if remain < 0 {
+			remain = 0
+		}
+		return &InventoryView{Kind: "stock", Capacity: remain + used, Used: used, Available: remain}
 	}
 }
 

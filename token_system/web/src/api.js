@@ -13,7 +13,7 @@ async function request(path, opts = {}) {
     const msg = typeof data.error === 'string' ? data.error : data.error?.message || res.statusText
     const err = new Error(msg)
     err.status = res.status
-    if (res.status === 401 && path !== '/api/v1/auth/login' && path !== '/api/v1/auth/me') {
+    if (res.status === 401 && path !== '/api/v1/auth/login' && path !== '/api/v1/auth/me' && path !== '/api/v1/auth/methods') {
       window.dispatchEvent(new CustomEvent('cp:unauthorized'))
     }
     throw err
@@ -25,6 +25,7 @@ export const api = {
   login: (body) => request('/api/v1/auth/login', { method: 'POST', body: JSON.stringify(body) }),
   logout: () => request('/api/v1/auth/logout', { method: 'POST' }),
   me: () => request('/api/v1/auth/me'),
+  authMethods: () => request('/api/v1/auth/methods'),
   listChannels: () => request('/api/v1/channels'),
   createChannel: (body) => request('/api/v1/channels', { method: 'POST', body: JSON.stringify(body) }),
   updateChannel: (id, body) => request(`/api/v1/channels/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
@@ -66,6 +67,10 @@ export const api = {
     method: 'PUT',
     body: JSON.stringify({ codes }),
   }),
+  listIdPs: () => request('/api/v1/iam/idps'),
+  createIdP: (body) => request('/api/v1/iam/idps', { method: 'POST', body: JSON.stringify(body) }),
+  updateIdP: (id, body) => request(`/api/v1/iam/idps/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
+  deleteIdP: (id) => request(`/api/v1/iam/idps/${id}`, { method: 'DELETE' }),
   listRateLimits: () => request('/api/v1/rate-limits'),
   createRateLimit: (body) => request('/api/v1/rate-limits', { method: 'POST', body: JSON.stringify(body) }),
   updateRateLimit: (id, body) => request(`/api/v1/rate-limits/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
@@ -134,6 +139,9 @@ export const api = {
   completeOrder: (no) => request(`/api/v1/orders/${encodeURIComponent(no)}/complete`, { method: 'POST', body: '{}' }),
   closeOrder: (no, body) => request(`/api/v1/orders/${encodeURIComponent(no)}/close`, { method: 'POST', body: JSON.stringify(body || {}) }),
   listBills: (qs) => request(`/api/v1/bills${qs ? '?' + qs : ''}`),
+  billingGuide: (qs) => request(`/api/v1/billing-guide${qs ? '?' + qs : ''}`),
+  listCredits: (qs) => request(`/api/v1/credits${qs ? '?' + qs : ''}`),
+  grantCredit: (body) => request('/api/v1/credits', { method: 'POST', body: JSON.stringify(body) }),
   generateBill: (body) => request('/api/v1/bills', { method: 'POST', body: JSON.stringify(body) }),
   getBill: (no) => request(`/api/v1/bills/${encodeURIComponent(no)}`),
   markBillPaid: (no) => request(`/api/v1/bills/${encodeURIComponent(no)}/pay`, { method: 'POST', body: '{}' }),
@@ -168,13 +176,16 @@ export const api = {
   updateSKU: (id, body) => request(`/api/v1/skus/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
   deleteSKU: (id) => request(`/api/v1/skus/${id}`, { method: 'DELETE' }),
   previewPlan: (qs) => request(`/api/v1/catalog/preview${qs ? '?' + qs : ''}`),
+  catalogTargets: () => request('/api/v1/catalog/targets'),
   listBundles: () => request('/api/v1/bundles'),
   createBundle: (body) => request('/api/v1/bundles', { method: 'POST', body: JSON.stringify(body) }),
   updateBundle: (id, body) => request(`/api/v1/bundles/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
   listSKUMappings: () => request('/api/v1/sku-mappings'),
   listProvisioning: (qs) => request(`/api/v1/provisioning${qs ? '?' + qs : ''}`),
   retryProvisioning: (id) => request(`/api/v1/provisioning/${encodeURIComponent(id)}/retry`, { method: 'POST', body: '{}' }),
+  releaseProvisioning: (id) => request(`/api/v1/provisioning/${encodeURIComponent(id)}/release`, { method: 'POST', body: '{}' }),
   listResources: (qs) => request(`/api/v1/resources${qs ? '?' + qs : ''}`),
+  releaseResource: (id) => request(`/api/v1/resources/${encodeURIComponent(id)}/release`, { method: 'POST', body: '{}' }),
   health: () => request('/api/v1/health'),
   getTrace: (id) => request(`/api/v1/traces/${encodeURIComponent(id)}`),
   listAlerts: () => request('/api/v1/alerts'),

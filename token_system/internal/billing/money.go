@@ -1,13 +1,18 @@
 package billing
 
 import (
+	"context"
+	"database/sql"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/shopspring/decimal"
 )
 
-// TokenUnit is how many tokens one input/output price covers.
+// TokenUnit is how many tokens one stored input/output price covers (元 / 1K tokens).
+// Selling UI lists 元 / 百万 tokens (= stored × 1000); do not change this constant
+// without migrating published price_plan rows, or ledger amounts will jump 1000×.
 const TokenUnit int64 = 1000
 
 var (
@@ -99,23 +104,55 @@ func EstimateCost(prompt, completion int64, price PriceSnapshot) decimal.Decimal
 	return tokensCost(prompt, price.InputPrice).Add(tokensCost(completion, price.OutputPrice))
 }
 
-func ComputeUsageCost(gpuSeconds float64, unitPrice decimal.Decimal) decimal.Decimal {
-	if gpuSeconds <= 0 || unitPrice.LessThanOrEqual(zero) {
-		return zero
+func usageChargeRequestID(kind, requestID string) string {
+	requestID = strings.TrimSpace(requestID)
+	kind = strings.TrimSpace(kind)
+	if kind == "" {
+		kind = "compute"
 	}
-	return decimal.NewFromFloat(gpuSeconds).Mul(unitPrice).RoundBank(exp8)
+	for _, prefix := range []string{"compute:", "storage:", "network:", "token:"} {
+		if strings.HasPrefix(requestID, prefix) {
+			return fitLedgerID(requestID)
+		}
+	}
+	return fitLedgerID(kind + ":" + requestID)
 }
 
-// DeductPlan is the reserved deduction-order hook. This phase only uses cash.
+func fitLedgerID(id string) string {
+	if len(id) <= 64 {
+		return id
+	}
+	return id[:64]
+}
+
+func ComputeUsageCost(qty float64, unitPrice decimal.Decimal) decimal.Decimal {
+	if qty <= 0 || unitPrice.LessThanOrEqual(zero) {
+		return zero
+	}
+	return decimal.NewFromFloat(qty).Mul(unitPrice).RoundBank(exp8)
+}
+
+// DeductPlan splits a payable amount across gift, bundle, then cash.
 type DeductPlan struct {
-	Cash decimal.Decimal
+	Gift   decimal.Decimal
+	Bundle decimal.Decimal
+	Cash   decimal.Decimal
+	Takes  []WalletTake
+}
+
+func (p DeductPlan) Total() decimal.Decimal {
+	return p.Gift.Add(p.Bundle).Add(p.Cash)
 }
 
 type Deductor interface {
-	Plan(amount decimal.Decimal) DeductPlan
+	Split(ctx context.Context, tx *sql.Tx, tenantID int64, amount decimal.Decimal, now time.Time) (DeductPlan, error)
 }
 
 type CashOnly struct{}
+
+func (CashOnly) Split(_ context.Context, _ *sql.Tx, _ int64, amount decimal.Decimal, _ time.Time) (DeductPlan, error) {
+	return DeductPlan{Cash: amount}, nil
+}
 
 func (CashOnly) Plan(amount decimal.Decimal) DeductPlan {
 	return DeductPlan{Cash: amount}

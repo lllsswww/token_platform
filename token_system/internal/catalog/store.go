@@ -62,9 +62,9 @@ func (s *Store) GetSKUByCode(ctx context.Context, code string) (SKU, error) {
 
 func (s *Store) InsertSKU(ctx context.Context, in SKU) (int64, error) {
 	res, err := s.DB.ExecContext(ctx, `
-		INSERT INTO resource_sku (sku_code, name, resource_type, delivery_mode, spec_json, billing_mode, status, effective_from, effective_to)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		in.SKUCode, in.Name, in.ResourceType, in.DeliveryMode, nullJSON(in.SpecJSON), in.BillingMode, in.Status,
+		INSERT INTO resource_sku (sku_code, name, resource_type, delivery_mode, spec_json, billing_mode, bill_unit, status, effective_from, effective_to)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		in.SKUCode, in.Name, in.ResourceType, in.DeliveryMode, nullJSON(in.SpecJSON), in.BillingMode, in.BillUnit, in.Status,
 		nullTime(in.HasFrom, in.EffectiveFrom), nullTime(in.HasTo, in.EffectiveTo))
 	if err != nil {
 		return 0, err
@@ -75,10 +75,10 @@ func (s *Store) InsertSKU(ctx context.Context, in SKU) (int64, error) {
 func (s *Store) UpdateSKU(ctx context.Context, in SKU) error {
 	_, err := s.DB.ExecContext(ctx, `
 		UPDATE resource_sku
-		SET name = ?, resource_type = ?, delivery_mode = ?, spec_json = ?, billing_mode = ?, status = ?,
+		SET name = ?, resource_type = ?, delivery_mode = ?, spec_json = ?, billing_mode = ?, bill_unit = ?, status = ?,
 		    effective_from = ?, effective_to = ?
 		WHERE id = ?`,
-		in.Name, in.ResourceType, in.DeliveryMode, nullJSON(in.SpecJSON), in.BillingMode, in.Status,
+		in.Name, in.ResourceType, in.DeliveryMode, nullJSON(in.SpecJSON), in.BillingMode, in.BillUnit, in.Status,
 		nullTime(in.HasFrom, in.EffectiveFrom), nullTime(in.HasTo, in.EffectiveTo), in.ID)
 	return err
 }
@@ -105,6 +105,14 @@ func (s *Store) SKURefCounts(ctx context.Context, id int64, code string) (bundle
 	err = s.DB.QueryRowContext(ctx, `
 		SELECT COUNT(*) FROM order_item WHERE sku_id = ? OR sku_code = ?`, id, code).Scan(&orders)
 	return
+}
+
+func (s *Store) CountLiveInstances(ctx context.Context, code string) (int, error) {
+	var n int
+	err := s.DB.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM resource_instance
+		WHERE sku_code = ? AND status <> ?`, code, InstReleased).Scan(&n)
+	return n, err
 }
 
 func (s *Store) DeleteSKU(ctx context.Context, id int64) error {
@@ -424,7 +432,10 @@ func (s *Store) ListRunningTokenScopes(ctx context.Context) ([]TenantScope, erro
 		if err := rows.Scan(&tenantID, &spec); err != nil {
 			return nil, err
 		}
-		models := ParseSpec(json.RawMessage(spec.String)).ModelNames()
+		models := ParseSpec(json.RawMessage(spec.String)).EnforcedModels()
+		if len(models) == 0 {
+			continue
+		}
 		if byTenant[tenantID] == nil {
 			byTenant[tenantID] = map[string]struct{}{}
 		}
@@ -473,6 +484,13 @@ func (s *Store) ListBindings(ctx context.Context, instanceID string) ([]Binding,
 
 func (s *Store) DeleteBindings(ctx context.Context, tx queryer, instanceID string) error {
 	_, err := tx.ExecContext(ctx, `DELETE FROM resource_binding WHERE instance_id = ? OR bind_instance_id = ?`, instanceID, instanceID)
+	return err
+}
+
+func (s *Store) DeactivateBindings(ctx context.Context, tx queryer, instanceID string) error {
+	_, err := tx.ExecContext(ctx, `
+		UPDATE resource_binding SET status = 'released'
+		WHERE (instance_id = ? OR bind_instance_id = ?) AND status <> 'released'`, instanceID, instanceID)
 	return err
 }
 
@@ -579,7 +597,7 @@ func (s *Store) CurrentSKUPrices(ctx context.Context, at time.Time) (map[string]
 	rows, err := s.DB.QueryContext(ctx, `
 		SELECT sku_code, public_model, currency, input_price, output_price, unit_price, version, status
 		FROM price_plan
-		WHERE status IN ('published', 'retired') AND sku_code IS NOT NULL AND sku_code <> ''
+		WHERE status = 'published' AND sku_code IS NOT NULL AND sku_code <> ''
 		  AND effective_from IS NOT NULL AND effective_from <= ?
 		ORDER BY sku_code ASC, effective_from DESC, version DESC`, at)
 	if err != nil {
@@ -633,7 +651,8 @@ func (s *Store) EffectivePriceBySKU(ctx context.Context, skuCode string, at time
 }
 
 const skuSelect = `
-	SELECT s.id, s.sku_code, s.name, s.resource_type, s.delivery_mode, s.spec_json, s.billing_mode, s.status,
+	SELECT s.id, s.sku_code, s.name, s.resource_type, s.delivery_mode, s.spec_json, s.billing_mode,
+	       IFNULL(s.bill_unit, ''), s.status,
 	       s.effective_from, s.effective_to, s.created_at, s.updated_at
 	FROM resource_sku s`
 
@@ -664,10 +683,11 @@ func scanSKU(row interface{ Scan(dest ...any) error }) (SKU, error) {
 	var s SKU
 	var spec sql.NullString
 	var from, to sql.NullTime
-	if err := row.Scan(&s.ID, &s.SKUCode, &s.Name, &s.ResourceType, &s.DeliveryMode, &spec, &s.BillingMode, &s.Status,
+	if err := row.Scan(&s.ID, &s.SKUCode, &s.Name, &s.ResourceType, &s.DeliveryMode, &spec, &s.BillingMode, &s.BillUnit, &s.Status,
 		&from, &to, &s.CreatedAt, &s.UpdatedAt); err != nil {
 		return SKU{}, err
 	}
+	s.BillUnit = NormalizeBillUnit(s.BillUnit, s.ResourceType, s.BillingMode)
 	if spec.Valid {
 		s.SpecJSON = json.RawMessage(spec.String)
 	}

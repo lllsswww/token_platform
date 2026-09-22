@@ -46,6 +46,7 @@ type SKU struct {
 	DeliveryMode  string
 	SpecJSON      json.RawMessage
 	BillingMode   string
+	BillUnit      string
 	Status        string
 	EffectiveFrom time.Time
 	HasFrom       bool
@@ -56,6 +57,16 @@ type SKU struct {
 	Price         *DisplayPrice
 	BindHints     []BindHint
 	Inventory     *InventoryView
+	Refs          *SKURefs
+	Deletable     bool
+}
+
+type SKURefs struct {
+	Bundles   int `json:"bundles"`
+	Mappings  int `json:"mappings"`
+	Instances int `json:"instances"`
+	Live      int `json:"live"`
+	Orders    int `json:"orders"`
 }
 
 type DisplayPrice struct {
@@ -70,12 +81,12 @@ type DisplayPrice struct {
 }
 
 type BindHint struct {
-	Relation     string `json:"relation"`
-	TargetCode   string `json:"target_sku_code"`
-	TargetName   string `json:"target_name"`
-	TargetType   string `json:"target_type"`
-	BindingRule  string `json:"binding_rule,omitempty"`
-	Hint         string `json:"hint"`
+	Relation    string `json:"relation"`
+	TargetCode  string `json:"target_sku_code"`
+	TargetName  string `json:"target_name"`
+	TargetType  string `json:"target_type"`
+	BindingRule string `json:"binding_rule,omitempty"`
+	Hint        string `json:"hint"`
 }
 
 type InventoryView struct {
@@ -94,6 +105,8 @@ type SKUDTO struct {
 	DeliveryMode  string          `json:"delivery_mode"`
 	Spec          json.RawMessage `json:"spec,omitempty"`
 	BillingMode   string          `json:"billing_mode"`
+	BillUnit      string          `json:"bill_unit"`
+	BillUnitLabel string          `json:"bill_unit_label,omitempty"`
 	Status        string          `json:"status"`
 	EffectiveFrom string          `json:"effective_from,omitempty"`
 	EffectiveTo   string          `json:"effective_to,omitempty"`
@@ -102,23 +115,29 @@ type SKUDTO struct {
 	Price         *DisplayPrice   `json:"price,omitempty"`
 	BindHints     []BindHint      `json:"bind_hints,omitempty"`
 	Inventory     *InventoryView  `json:"inventory,omitempty"`
+	Refs          *SKURefs        `json:"refs,omitempty"`
+	Deletable     bool            `json:"deletable"`
 }
 
 func (s SKU) ToDTO() SKUDTO {
 	dto := SKUDTO{
-		ID:           s.ID,
-		SKUCode:      s.SKUCode,
-		Name:         s.Name,
-		ResourceType: s.ResourceType,
-		DeliveryMode: s.DeliveryMode,
-		Spec:         s.SpecJSON,
-		BillingMode:  s.BillingMode,
-		Status:       s.Status,
-		CreatedAt:    s.CreatedAt.Format(time.RFC3339Nano),
-		UpdatedAt:    s.UpdatedAt.Format(time.RFC3339Nano),
-		Price:        s.Price,
-		BindHints:    s.BindHints,
-		Inventory:    s.Inventory,
+		ID:            s.ID,
+		SKUCode:       s.SKUCode,
+		Name:          s.Name,
+		ResourceType:  s.ResourceType,
+		DeliveryMode:  s.DeliveryMode,
+		Spec:          s.SpecJSON,
+		BillingMode:   s.BillingMode,
+		BillUnit:      s.BillUnit,
+		BillUnitLabel: BillUnitLabel(s.BillUnit),
+		Status:        s.Status,
+		CreatedAt:     s.CreatedAt.Format(time.RFC3339Nano),
+		UpdatedAt:     s.UpdatedAt.Format(time.RFC3339Nano),
+		Price:         s.Price,
+		BindHints:     s.BindHints,
+		Inventory:     s.Inventory,
+		Refs:          s.Refs,
+		Deletable:     s.Deletable,
 	}
 	if s.HasFrom {
 		dto.EffectiveFrom = s.EffectiveFrom.Format(time.RFC3339Nano)
@@ -139,6 +158,9 @@ type Spec struct {
 	CapacityGB    int      `json:"capacity_gb,omitempty"`
 	BandwidthMbps int      `json:"bandwidth_mbps,omitempty"`
 	Stock         *int     `json:"stock,omitempty"`
+	// EnforceModels publishes spec models as a gateway allow-list.
+	// Left unset, a token SKU does not narrow tenants who could already call every model.
+	EnforceModels bool `json:"enforce_models,omitempty"`
 }
 
 func ParseSpec(raw json.RawMessage) Spec {
@@ -148,6 +170,15 @@ func ParseSpec(raw json.RawMessage) Spec {
 	}
 	_ = json.Unmarshal(raw, &s)
 	return s
+}
+
+// EnforcedModels is the gateway allow-list for this spec.
+// An empty result means the instance adds no extra model restriction.
+func (s Spec) EnforcedModels() []string {
+	if !s.EnforceModels {
+		return nil
+	}
+	return s.ModelNames()
 }
 
 func (s Spec) ModelNames() []string {
@@ -215,18 +246,18 @@ type BundleItem struct {
 }
 
 type BundleDTO struct {
-	ID             int64            `json:"id"`
-	Name           string           `json:"name"`
-	BundleType     string           `json:"bundle_type"`
-	DurationMonths int              `json:"duration_months,omitempty"`
-	PriceMode      string           `json:"price_mode"`
-	Status         string           `json:"status"`
-	TenantTier     string           `json:"tenant_tier,omitempty"`
-	CreatedAt      string           `json:"created_at"`
-	UpdatedAt      string           `json:"updated_at"`
-	Items          []BundleItemDTO  `json:"items,omitempty"`
-	BindHints      []BindHint       `json:"bind_hints,omitempty"`
-	DisplayTotal   string           `json:"display_total,omitempty"`
+	ID             int64           `json:"id"`
+	Name           string          `json:"name"`
+	BundleType     string          `json:"bundle_type"`
+	DurationMonths int             `json:"duration_months,omitempty"`
+	PriceMode      string          `json:"price_mode"`
+	Status         string          `json:"status"`
+	TenantTier     string          `json:"tenant_tier,omitempty"`
+	CreatedAt      string          `json:"created_at"`
+	UpdatedAt      string          `json:"updated_at"`
+	Items          []BundleItemDTO `json:"items,omitempty"`
+	BindHints      []BindHint      `json:"bind_hints,omitempty"`
+	DisplayTotal   string          `json:"display_total,omitempty"`
 }
 
 type BundleItemDTO struct {

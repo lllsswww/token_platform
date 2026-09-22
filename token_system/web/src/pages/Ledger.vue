@@ -13,7 +13,9 @@
         <select v-model="filters.type">
           <option value="">全部</option>
           <option value="HOLD">HOLD 冻结</option>
-          <option value="CHARGE">CHARGE 扣费</option>
+          <option value="CHARGE">CHARGE 现金</option>
+          <option value="GIFT_CHARGE">GIFT_CHARGE 赠送</option>
+          <option value="BUNDLE_CHARGE">BUNDLE_CHARGE 套餐</option>
           <option value="RELEASE">RELEASE 释放</option>
           <option value="TOPUP">TOPUP 充值</option>
           <option value="REFUND">REFUND 退款</option>
@@ -44,7 +46,7 @@
         </thead>
         <tbody>
           <tr v-if="!loading && items.length === 0">
-            <td colspan="7" class="muted">还没有流水。成功请求会先 HOLD，结算后再 CHARGE + RELEASE。</td>
+            <td colspan="7" class="muted">还没有流水。成功请求会先 HOLD，结算后按赠送 → 套餐 → 现金拆成 GIFT_CHARGE / BUNDLE_CHARGE / CHARGE，再 RELEASE。</td>
           </tr>
           <tr v-for="item in items" :key="item.id">
             <td>{{ formatTime(item.created_at) }}</td>
@@ -146,13 +148,13 @@ function shortId(id) {
 
 function typeClass(type) {
   if (type === 'HOLD') return 'tone-frozen'
-  if (type === 'CHARGE' || type === 'TOPUP' || type === 'REFUND') return 'tone-available'
+  if (type === 'CHARGE' || type === 'GIFT_CHARGE' || type === 'BUNDLE_CHARGE' || type === 'TOPUP' || type === 'REFUND') return 'tone-available'
   return 'off'
 }
 
 function amountClass(type) {
   if (type === 'HOLD') return 'amt-frozen'
-  if (type === 'CHARGE' || type === 'TOPUP' || type === 'REFUND') return 'amt-available'
+  if (type === 'CHARGE' || type === 'GIFT_CHARGE' || type === 'BUNDLE_CHARGE' || type === 'TOPUP' || type === 'REFUND') return 'amt-available'
   return ''
 }
 

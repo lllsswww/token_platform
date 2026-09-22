@@ -70,6 +70,9 @@ func (s *Sweeper) tick(ctx context.Context) {
 			log.Printf("billing sweeper release request_id=%s: %v", h.RequestID, err)
 		}
 	}
+	if _, err := s.Svc.ExpireWallets(ctx, now); err != nil {
+		log.Printf("billing sweeper expire wallets: %v", err)
+	}
 }
 
 func (s *Sweeper) alive(ctx context.Context, holdID string) bool {

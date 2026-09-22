@@ -22,23 +22,36 @@ type userWrite struct {
 type userDTO struct {
 	ID        int64                 `json:"id"`
 	Name      string                `json:"name"`
+	Email     string                `json:"email,omitempty"`
 	Status    string                `json:"status"`
+	Source    string                `json:"source"`
+	IdPID     *int64                `json:"idp_id,omitempty"`
 	CreatedAt string                `json:"created_at"`
 	Roles     []store.AdminRole     `json:"roles"`
 	Bindings  []store.TenantBinding `json:"bindings"`
 }
 
-func toUserDTO(u store.AdminUser, roles []store.AdminRole, binds []store.TenantBinding) userDTO {
+func toUserDTO(u store.AdminUser, roles []store.AdminRole, binds []store.TenantBinding, source string) userDTO {
 	if roles == nil {
 		roles = []store.AdminRole{}
 	}
 	if binds == nil {
 		binds = []store.TenantBinding{}
 	}
+	if source == "" {
+		if u.IdPID != nil {
+			source = "oidc"
+		} else {
+			source = "local"
+		}
+	}
 	return userDTO{
 		ID:        u.ID,
 		Name:      u.Name,
+		Email:     u.Email,
 		Status:    u.Status,
+		Source:    source,
+		IdPID:     u.IdPID,
 		CreatedAt: u.CreatedAt.Format("2006-01-02 15:04:05"),
 		Roles:     roles,
 		Bindings:  binds,
@@ -58,7 +71,15 @@ func (s *Server) loadUserDTO(id int64) (userDTO, error) {
 	if err != nil {
 		return userDTO{}, err
 	}
-	return toUserDTO(u, roles, binds), nil
+	source := "local"
+	if u.IdPID != nil {
+		if idp, err := s.Store.GetIdP(*u.IdPID); err == nil {
+			source = idp.Type
+		} else {
+			source = "oidc"
+		}
+	}
+	return toUserDTO(u, roles, binds, source), nil
 }
 
 func (s *Server) listUsers(c *gin.Context) {
@@ -129,7 +150,8 @@ func (s *Server) updateUser(c *gin.Context) {
 	if !ok {
 		return
 	}
-	if _, err := s.Store.GetAdminUserRecord(id); err != nil {
+	cur, err := s.Store.GetAdminUserRecord(id)
+	if err != nil {
 		notFoundOr500(c, err)
 		return
 	}
@@ -151,6 +173,10 @@ func (s *Server) updateUser(c *gin.Context) {
 	}
 	hash := ""
 	if strings.TrimSpace(in.Password) != "" {
+		if cur.IdPID != nil {
+			fail(c, http.StatusBadRequest, "cannot change password for SSO user")
+			return
+		}
 		if len(in.Password) < 6 {
 			fail(c, http.StatusBadRequest, "password must be at least 6 characters")
 			return

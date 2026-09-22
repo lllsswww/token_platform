@@ -377,10 +377,6 @@ func (s *Service) buildOrderItems(ctx context.Context, in CreateOrderIn) ([]Orde
 		if s.Catalog == nil {
 			return nil, decimal.Zero, fmt.Errorf("catalog is not configured")
 		}
-		plan, err := s.Catalog.PreviewPlan(ctx, codes, in.BundleID)
-		if err != nil {
-			return nil, decimal.Zero, err
-		}
 		qtyByCode := map[string]decimal.Decimal{}
 		for _, it := range in.Items {
 			if q := strings.TrimSpace(it.Quantity); q != "" {
@@ -389,6 +385,10 @@ func (s *Service) buildOrderItems(ctx context.Context, in CreateOrderIn) ([]Orde
 					qtyByCode[strings.TrimSpace(it.SKUCode)] = d
 				}
 			}
+		}
+		plan, err := s.Catalog.PreviewPlanWithQty(ctx, codes, qtyByCode, in.BundleID)
+		if err != nil {
+			return nil, decimal.Zero, err
 		}
 		items := make([]OrderItem, 0, len(plan))
 		total := decimal.Zero
@@ -646,10 +646,14 @@ func balanceAmount(o Order) decimal.Decimal {
 	sum := decimal.Zero
 	resource := false
 	for _, it := range o.Items {
-		if strings.EqualFold(strings.TrimSpace(it.SKUCode), SKUBalance) || strings.TrimSpace(it.SKUCode) == "" {
+		code := strings.TrimSpace(it.SKUCode)
+		if strings.EqualFold(code, SKUBalance) || code == "" {
 			sum = sum.Add(it.Amount)
-		} else {
-			resource = true
+			continue
+		}
+		resource = true
+		if it.Amount.GreaterThan(decimal.Zero) {
+			sum = sum.Add(it.Amount)
 		}
 	}
 	if !resource {

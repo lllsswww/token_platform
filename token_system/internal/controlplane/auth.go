@@ -2,7 +2,9 @@ package controlplane
 
 import (
 	"errors"
+	"log"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"token_system/internal/auth"
@@ -15,6 +17,103 @@ const sessionCookie = "cp_sid"
 type loginBody struct {
 	Name     string `json:"name"`
 	Password string `json:"password"`
+}
+
+func (s *Server) asSSO() auth.SSO {
+	sso, ok := s.Auth.(auth.SSO)
+	if !ok {
+		return nil
+	}
+	return sso
+}
+
+func (s *Server) publicOrigin(c *gin.Context) string {
+	if strings.TrimSpace(s.PublicBase) != "" {
+		return strings.TrimRight(s.PublicBase, "/")
+	}
+	host := c.Request.Host
+	if host == "" {
+		return "http://127.0.0.1:8081"
+	}
+	scheme := "http"
+	if c.Request.TLS != nil {
+		scheme = "https"
+	}
+	return scheme + "://" + host
+}
+
+func (s *Server) authMethods(c *gin.Context) {
+	out := auth.Methods{LocalEnabled: true, Items: []auth.IdPPublic{}}
+	if sso := s.asSSO(); sso != nil {
+		m, err := sso.Methods(c.Request.Context())
+		if err != nil {
+			fail(c, http.StatusInternalServerError, "auth methods unavailable")
+			return
+		}
+		out = m
+	}
+	c.JSON(http.StatusOK, out)
+}
+
+func (s *Server) ssoStart(c *gin.Context) {
+	sso := s.asSSO()
+	if sso == nil {
+		c.Redirect(http.StatusFound, "/login?error=sso")
+		return
+	}
+	idpID, _ := strconv.ParseInt(strings.TrimSpace(c.Query("idp_id")), 10, 64)
+	if idpID <= 0 {
+		c.Redirect(http.StatusFound, "/login?error=sso")
+		return
+	}
+	url, err := sso.StartSSO(c.Request.Context(), idpID, c.Query("redirect"))
+	if err != nil {
+		log.Printf("sso start: %v", err)
+		c.Redirect(http.StatusFound, "/login?error=sso")
+		return
+	}
+	c.Redirect(http.StatusFound, url)
+}
+
+func (s *Server) ssoCallback(c *gin.Context) {
+	sso := s.asSSO()
+	if sso == nil {
+		c.Redirect(http.StatusFound, "/login?error=sso")
+		return
+	}
+	_ = c.Request.ParseForm()
+	in := auth.CallbackInput{
+		Code:  firstForm(c, "code"),
+		State: firstForm(c, "state"),
+		Raw:   c.Request.Form,
+	}
+	p, returnTo, err := sso.HandleCallback(c.Request.Context(), in)
+	if err != nil {
+		log.Printf("sso callback: %v", err)
+		c.Redirect(http.StatusFound, "/login?error=sso")
+		return
+	}
+	if _, err := s.Auth.CurrentUser(c.Request.Context(), p.UserID); err != nil {
+		c.Redirect(http.StatusFound, "/login?error=sso")
+		return
+	}
+	sid, err := s.Sessions.Create(c.Request.Context(), p.UserID)
+	if err != nil {
+		c.Redirect(http.StatusFound, "/login?error=sso")
+		return
+	}
+	setSessionCookie(c, sid, int(s.Sessions.TTL().Seconds()))
+	if returnTo == "" {
+		returnTo = "/home"
+	}
+	c.Redirect(http.StatusFound, returnTo)
+}
+
+func firstForm(c *gin.Context, key string) string {
+	if v := strings.TrimSpace(c.Query(key)); v != "" {
+		return v
+	}
+	return strings.TrimSpace(c.PostForm(key))
 }
 
 func (s *Server) login(c *gin.Context) {
@@ -43,10 +142,21 @@ func (s *Server) login(c *gin.Context) {
 }
 
 func (s *Server) logout(c *gin.Context) {
+	var userID int64
 	if sid, err := c.Cookie(sessionCookie); err == nil && sid != "" {
+		userID, _ = s.Sessions.Get(c.Request.Context(), sid)
 		_ = s.Sessions.Delete(c.Request.Context(), sid)
 	}
 	clearSessionCookie(c)
+	if userID > 0 {
+		if sso := s.asSSO(); sso != nil {
+			dest := s.publicOrigin(c) + "/login"
+			if url, err := sso.LogoutURL(c.Request.Context(), userID, dest); err == nil && url != "" {
+				c.JSON(http.StatusOK, gin.H{"idp_logout_url": url})
+				return
+			}
+		}
+	}
 	c.Status(http.StatusNoContent)
 }
 

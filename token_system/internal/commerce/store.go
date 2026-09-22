@@ -37,7 +37,7 @@ func (s *Store) TenantCycle(ctx context.Context, tenantID int64) (string, error)
 	if err != nil {
 		return "", err
 	}
-	return NormalizeBillingCycle(cycle.String), nil
+	return NormalizeInvoiceCycle(cycle.String), nil
 }
 
 type TenantCycleRow struct {
@@ -57,7 +57,7 @@ func (s *Store) ListTenantCycles(ctx context.Context) ([]TenantCycleRow, error) 
 		if err := rows.Scan(&row.ID, &row.Cycle); err != nil {
 			return nil, err
 		}
-		row.Cycle = NormalizeBillingCycle(row.Cycle)
+		row.Cycle = NormalizeInvoiceCycle(row.Cycle)
 		out = append(out, row)
 	}
 	return out, rows.Err()

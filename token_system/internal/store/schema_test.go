@@ -40,6 +40,9 @@ func TestPhase09CommerceTables(t *testing.T) {
 	if !strings.Contains(tenant, "billing_cycle") || !strings.Contains(tenant, "settlement_currency") {
 		t.Fatal("tenant must gain billing_cycle and settlement_currency in phase 09")
 	}
+	if !strings.Contains(tenant, "metering_window") {
+		t.Fatal("tenant must split metering_window from invoice billing_cycle")
+	}
 	for _, name := range []string{"recharge", "payment_record", "order_item", "billing_record", "idempotency_record"} {
 		if tableDDL(schemaSQL, name) == "" {
 			t.Fatalf("%s missing", name)
@@ -101,6 +104,16 @@ func TestPhase08FundsTables(t *testing.T) {
 	}
 	if tableDDL(schemaSQL, "accounts") == "" || tableDDL(schemaSQL, "ledger") == "" || tableDDL(schemaSQL, "price_plan") == "" {
 		t.Fatal("accounts / ledger / price_plan required")
+	}
+	if tableDDL(schemaSQL, "credit_wallet") == "" {
+		t.Fatal("credit_wallet required for gift/bundle deduct")
+	}
+	if strings.Contains(strings.ToLower(tableDDL(schemaSQL, "credit_wallet")), "tenant.balance") {
+		t.Fatal("must not copy remaining onto tenant.balance")
+	}
+	sku := tableDDL(schemaSQL, "resource_sku")
+	if !strings.Contains(sku, "bill_unit") {
+		t.Fatal("resource_sku must have bill_unit")
 	}
 }
 
@@ -326,6 +339,36 @@ func TestPhase17PaymentRecordColumns(t *testing.T) {
 	lower := strings.ToLower(pay)
 	if strings.Contains(lower, "card_no") || strings.Contains(lower, "bank_card") {
 		t.Fatal("payment_record must not store card numbers")
+	}
+}
+
+func TestPhase19SSOTables(t *testing.T) {
+	idp := tableDDL(schemaSQL, "auth_idp")
+	if idp == "" {
+		t.Fatal("auth_idp missing")
+	}
+	for _, col := range []string{"name", "type", "issuer", "client_id", "client_secret_ref", "status", "extra"} {
+		if !strings.Contains(idp, col) {
+			t.Fatalf("auth_idp missing %s", col)
+		}
+	}
+	mp := tableDDL(schemaSQL, "auth_idp_role_map")
+	if mp == "" {
+		t.Fatal("auth_idp_role_map missing")
+	}
+	for _, col := range []string{"idp_id", "external_group", "role_code"} {
+		if !strings.Contains(mp, col) {
+			t.Fatalf("auth_idp_role_map missing %s", col)
+		}
+	}
+	user := tableDDL(schemaSQL, "admin_user")
+	for _, col := range []string{"idp_id", "idp_sub", "email"} {
+		if !strings.Contains(user, col) {
+			t.Fatalf("admin_user missing %s", col)
+		}
+	}
+	if !strings.Contains(user, "password_hash VARCHAR(255) NULL") {
+		t.Fatal("admin_user.password_hash must be nullable for SSO users")
 	}
 }
 

@@ -34,11 +34,13 @@
           </div>
           <div>
             <label>支付渠道</label>
-            <select v-model="form.psp">
-              <option value="wechat">微信支付</option>
-              <option value="alipay">支付宝</option>
-              <option value="manual">人工确认（内网对账）</option>
-            </select>
+            <SearchSelect
+              v-model="form.psp"
+              :options="pspOptions"
+              required
+              placeholder="选择支付渠道"
+              search-placeholder="搜索微信 / 支付宝 / 人工"
+            />
           </div>
         </div>
         <p class="muted tiny" style="margin-top:10px;">默认走微信/支付宝沙箱。人工确认只留给内网到账。测试充值入口已关闭。</p>
@@ -54,7 +56,10 @@
       <div class="pay-box">
         <div class="qr-frame">{{ (paying.payment && paying.payment.payment_no) || paying.payment_no }}</div>
         <div>
-          <p class="muted tiny">{{ pspLabel(paying.payment?.psp || form.psp) }} · {{ statusLabel(paying.status) }}</p>
+          <p class="muted tiny psp-inline">
+            <PspMark :code="paying.payment?.psp || form.psp" />
+            {{ pspLabel(paying.payment?.psp || form.psp) }} · {{ statusLabel(paying.status) }}
+          </p>
           <a v-if="payURL(paying)" class="usage-link" :href="payURL(paying)" target="_blank" rel="noreferrer">打开支付链接</a>
           <p v-if="payURL(paying)" class="mono tiny">{{ payURL(paying) }}</p>
         </div>
@@ -100,7 +105,12 @@
             <td class="mono">{{ row.recharge_no }}</td>
             <td>{{ row.tenant_name || ('#' + row.tenant_id) }}</td>
             <td class="num money amt-available">{{ formatMoney(row.amount) }} {{ row.currency }}</td>
-            <td>{{ pspLabel(row.payment?.psp) }}</td>
+            <td>
+              <span class="psp-inline">
+                <PspMark v-if="row.payment?.psp" :code="row.payment.psp" />
+                {{ pspLabel(row.payment?.psp) }}
+              </span>
+            </td>
             <td><span class="badge" :class="statusClass(row.status)">{{ statusLabel(row.status) }}</span></td>
             <td class="muted tiny">{{ formatTime(row.confirmed_at || row.created_at) }}</td>
             <td v-if="canConfirm || canRefund">
@@ -151,6 +161,9 @@ import { api } from '../api'
 import { hasCap, session } from '../auth'
 import Can from '../components/Can.vue'
 import TenantSelect from '../components/TenantSelect.vue'
+import SearchSelect from '../components/SearchSelect.vue'
+import PspMark from '../components/PspMark.vue'
+import { PSP_OPTIONS, pspLabel } from '../psp-options'
 
 const items = ref([])
 const accounts = ref([])
@@ -163,6 +176,7 @@ const busy = ref('')
 const paying = ref(null)
 const filters = reactive({ tenant_id: '', status: '' })
 const form = reactive({ tenant_id: '', amount: '', psp: 'wechat' })
+const pspOptions = PSP_OPTIONS
 
 const canPickTenant = computed(() => hasCap('tenant.read') && session.data_scope?.type !== 'tenant')
 const canConfirm = computed(() => hasCap('recharge.confirm'))
@@ -196,13 +210,6 @@ function statusClass(s) {
   if (s === 'confirmed') return 'on'
   if (s === 'failed') return 'danger-badge'
   return 'warn'
-}
-
-function pspLabel(p) {
-  if (p === 'alipay') return '支付宝'
-  if (p === 'manual') return '人工'
-  if (p === 'wechat') return '微信'
-  return p || '—'
 }
 
 function isManual(row) {

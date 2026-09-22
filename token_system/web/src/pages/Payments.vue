@@ -88,6 +88,13 @@
                   :disabled="busy === row.payment_no"
                   @click="syncRow(row)"
                 >补单</button>
+                <button
+                  v-if="(row.status === 'CREATED' || row.status === 'PAYING') && row.psp !== 'manual'"
+                  class="btn secondary btn-sm"
+                  type="button"
+                  :disabled="busy === row.payment_no"
+                  @click="sandboxRow(row)"
+                >沙箱支付</button>
               </Can>
               <Can cap="payment.refund">
                 <button
@@ -174,6 +181,23 @@ async function reload() {
     error.value = e.message
   } finally {
     loading.value = false
+  }
+}
+
+async function sandboxRow(row) {
+  busy.value = row.payment_no
+  error.value = ''
+  notice.value = ''
+  try {
+    const out = await api.sandboxPay(row.payment_no)
+    notice.value = out.settled || out.status === 'PAID'
+      ? `沙箱已付 ${row.payment_no}，订单会变成已付并开通。`
+      : `${row.payment_no} 仍待支付`
+    await reload()
+  } catch (e) {
+    error.value = e.message
+  } finally {
+    busy.value = ''
   }
 }
 

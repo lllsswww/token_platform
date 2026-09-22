@@ -129,6 +129,51 @@ func (s *Server) listTopups(c *gin.Context) {
 	s.proxyBillingGet(c, "/internal/v1/topups", true)
 }
 
+func (s *Server) listCredits(c *gin.Context) {
+	s.proxyBillingGet(c, "/internal/v1/credits", true)
+}
+
+func (s *Server) grantCredit(c *gin.Context) {
+	cli := s.requireBilling(c)
+	if cli == nil {
+		return
+	}
+	var in map[string]any
+	if err := c.ShouldBindJSON(&in); err != nil {
+		fail(c, http.StatusBadRequest, "invalid json")
+		return
+	}
+	if id, scoped := s.scopeTenantID(c); scoped {
+		in["tenant_id"] = id
+	}
+	tid, _ := jsonNumber(in["tenant_id"])
+	if s.denyIfOutsideScope(c, tid) {
+		return
+	}
+	var out gin.H
+	if err := cli.Post(c.Request.Context(), "/internal/v1/credits", in, &out); err != nil {
+		failBilling(c, err)
+		return
+	}
+	c.JSON(http.StatusCreated, out)
+}
+
+func jsonNumber(v any) (int64, bool) {
+	switch n := v.(type) {
+	case float64:
+		return int64(n), true
+	case int:
+		return int64(n), true
+	case int64:
+		return n, true
+	case string:
+		i, err := strconv.ParseInt(strings.TrimSpace(n), 10, 64)
+		return i, err == nil
+	default:
+		return 0, false
+	}
+}
+
 func (s *Server) listPrices(c *gin.Context) {
 	s.proxyBillingGet(c, "/internal/v1/price-plans", false)
 }

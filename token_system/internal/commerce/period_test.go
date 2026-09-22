@@ -117,6 +117,18 @@ func TestPreviousClosedPeriod(t *testing.T) {
 	}
 }
 
+func TestNormalizeInvoiceCycleDropsMeteringWindows(t *testing.T) {
+	if NormalizeInvoiceCycle(CycleHourly) != CycleDaily {
+		t.Fatal(NormalizeInvoiceCycle(CycleHourly))
+	}
+	if NormalizeInvoiceCycle(CycleMinutely) != CycleDaily {
+		t.Fatal(NormalizeInvoiceCycle(CycleMinutely))
+	}
+	if NormalizeInvoiceCycle(CycleMonthly) != CycleMonthly {
+		t.Fatal(NormalizeInvoiceCycle(CycleMonthly))
+	}
+}
+
 func TestBillNoFollowsCycle(t *testing.T) {
 	loc := time.UTC
 	day, _, err := ParseCyclePeriod("2026-09-21", CycleDaily, loc)

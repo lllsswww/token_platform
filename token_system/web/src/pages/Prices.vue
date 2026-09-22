@@ -1,6 +1,6 @@
 <template>
   <section class="card">
-    <p class="lead tight">Token 用对外模型名对价；GPU / 存储 / 网络用 <span class="mono">sku_code</span> 对已发布价格。按量填 <span class="mono">unit_price</span>（例如每 GPU·秒），包月也填单价。已发布价不能改、不能删（账本要按当时单价对账）。产品不卖了请「停售」：Freeze 不再取这份价，历史版本还在，也可以重新开售。</p>
+    <p class="lead tight">Token 标价按 <strong>元 / 百万 tokens</strong> 填写。GPU / 存储 / 网络请切到「资源商品」，从目录选 SKU，单价按该 SKU 的计费单位填写（例如每 GPU·秒、每 GB·月）。已发布价不能改、不能删。产品不卖了请「停售」：Freeze 不再取这份价，历史版本还在，也可以重新开售。</p>
     <div v-if="error" class="alert err">{{ error }}</div>
     <div v-if="notice" class="alert ok">{{ notice }}</div>
 
@@ -21,7 +21,7 @@
       </label>
       <label class="inline-filter grow">
         关键词
-        <input v-model="modelKeyword" list="price-filter-models" placeholder="输入过滤模型名" autocomplete="off" />
+        <input v-model="modelKeyword" list="price-filter-models" placeholder="输入过滤模型名或 SKU" autocomplete="off" />
         <datalist id="price-filter-models">
           <option v-for="m in mappedModels" :key="'f-' + m" :value="m" />
         </datalist>
@@ -30,27 +30,50 @@
     <p v-if="!mappedModels.length" class="muted tiny">还没有映射模型。先到映射页登记对外名，这里的下拉才会有选项；也可以先手填一个名字。</p>
 
     <form v-if="editing" class="inset-form" @submit.prevent="save">
+      <div class="kind-switch" role="tablist" aria-label="价格类型">
+        <button type="button" :class="{ 'is-on': form.kind === 'token' }" :disabled="!!form.id" @click="setKind('token')">模型 Token</button>
+        <button type="button" :class="{ 'is-on': form.kind === 'resource' }" :disabled="!!form.id" @click="setKind('resource')">资源商品</button>
+      </div>
+
       <div class="grid2">
-        <div>
+        <div v-if="form.kind === 'token'">
           <label>对外模型</label>
           <SearchSelect
             v-model="form.public_model"
             :options="modelOptions"
             placeholder="Token 价格填映射里的对外名"
             search-placeholder="搜索或输入对外名"
-            :required="!form.sku_code"
+            :required="form.kind === 'token'"
             :disabled="!!form.id"
             allow-custom
           />
-          <p class="muted tiny" v-if="form.public_model && !isMapped(form.public_model) && !form.sku_code">
+          <p class="muted tiny" v-if="form.public_model && !isMapped(form.public_model)">
             这个名字还不在映射里。能存草稿，但客户端请求必须用同一个 model，否则对不上价。
           </p>
           <p class="muted tiny" v-else-if="isMapped(form.public_model)">已与映射中的对外模型对齐。</p>
         </div>
-        <div>
-          <label>SKU 编码</label>
-          <input v-model="form.sku_code" :disabled="!!form.id" placeholder="sku-gpu-a100，资源商品必填" autocomplete="off" />
-          <p class="muted tiny">目录里的商品用这个字段找生效价，不要在 SKU 上另写一份单价。</p>
+        <div v-else>
+          <label>资源 SKU</label>
+          <SearchSelect
+            v-model="form.sku_code"
+            :options="skuOptions"
+            placeholder="从目录选择 GPU / 存储 / 网络"
+            search-placeholder="搜索名称或 sku_code"
+            :required="form.kind === 'resource'"
+            :disabled="!!form.id"
+            allow-custom
+            @change="onSkuChange"
+          />
+          <p class="muted tiny" v-if="selectedSku">
+            {{ typeLabel(selectedSku.resource_type) }} · {{ billLabel(selectedSku.billing_mode) }} · {{ billUnitLabel(selectedSku.bill_unit) }}。单价不在目录里填。
+          </p>
+          <p class="muted tiny" v-else-if="form.sku_code">
+            目录里没有这个编码。能存草稿，选好单位以免填错口径。
+          </p>
+          <p class="muted tiny" v-else-if="!resourceSkus.length">
+            还没有资源 SKU。可手填编码，或先到目录页上架 GPU / 存储 / 网络。
+          </p>
+          <p class="muted tiny" v-else>目录里的商品用这个字段找生效价，不要在 SKU 上另写一份单价。</p>
         </div>
         <div>
           <label>币种</label>
@@ -63,17 +86,26 @@
           />
           <p class="muted tiny">账户本阶段默认 CNY，也没有汇率表。选其他币种不会换算。</p>
         </div>
-        <div>
-          <label>输入价 / 1K tokens</label>
-          <input v-model="form.input_price" inputmode="decimal" placeholder="0.0020" />
-        </div>
-        <div>
-          <label>输出价 / 1K tokens</label>
-          <input v-model="form.output_price" inputmode="decimal" placeholder="0.0080" />
-        </div>
-        <div>
-          <label>资源单价 unit_price</label>
-          <input v-model="form.unit_price" inputmode="decimal" placeholder="GPU·秒或包月规格价" />
+        <template v-if="form.kind === 'token'">
+          <div>
+            <label>输入价 / 百万 tokens</label>
+            <input v-model="form.input_price" inputmode="decimal" placeholder="例如 1，即 1 元 / 百万 tokens" />
+            <p class="muted tiny">按刊例填写。Freeze / Charge 仍按实际 token 数精确结算。</p>
+          </div>
+          <div>
+            <label>输出价 / 百万 tokens</label>
+            <input v-model="form.output_price" inputmode="decimal" placeholder="例如 4" />
+          </div>
+        </template>
+        <div v-else>
+          <label>资源单价 / {{ billUnitLabel(form.bill_unit) || '计费单位' }}</label>
+          <div class="price-amount">
+            <input v-model="form.unit_price" inputmode="decimal" :placeholder="unitPlaceholder" required />
+            <select v-model="form.bill_unit" :disabled="unitLocked" :title="unitLocked ? '单位来自目录 SKU' : '选择计费单位'">
+              <option v-for="u in unitOptions" :key="u.value" :value="u.value">{{ u.label }}</option>
+            </select>
+          </div>
+          <p class="muted tiny">{{ unitHint }}</p>
         </div>
       </div>
       <div class="actions" style="margin-top: 14px;">
@@ -88,8 +120,8 @@
         <thead>
           <tr>
             <th>模型 / SKU</th>
-            <th class="num">输入价</th>
-            <th class="num">输出价</th>
+            <th class="num">输入价 / 百万</th>
+            <th class="num">输出价 / 百万</th>
             <th class="num">资源单价</th>
             <th>币种</th>
             <th>版本</th>
@@ -104,11 +136,17 @@
           <tr v-for="item in filteredCurrent" :key="'cur-' + item.id">
             <td class="mono">
               {{ item.public_model }}
-              <div class="muted tiny" v-if="item.sku_code">{{ item.sku_code }}</div>
+              <div class="muted tiny" v-if="item.sku_code">{{ skuRowHint(item) }}</div>
             </td>
-            <td class="num money">{{ formatMoney(item.input_price) }}</td>
-            <td class="num money">{{ formatMoney(item.output_price) }}</td>
-            <td class="num money">{{ item.unit_price ? formatMoney(item.unit_price) : '—' }}</td>
+            <td class="num money">{{ toMillionPrice(item.input_price) }}</td>
+            <td class="num money">{{ toMillionPrice(item.output_price) }}</td>
+            <td class="num money">
+              <template v-if="item.unit_price">
+                {{ formatMoney(item.unit_price) }}
+                <div class="muted tiny" v-if="skuUnitLabel(item)">/ {{ skuUnitLabel(item) }}</div>
+              </template>
+              <template v-else>—</template>
+            </td>
             <td class="muted">
               <span class="ccy-inline">
                 <FlagMark :code="currencyMeta(item.currency).flag" />
@@ -134,8 +172,8 @@
         <thead>
           <tr>
             <th>模型 / SKU</th>
-            <th class="num">输入价</th>
-            <th class="num">输出价</th>
+            <th class="num">输入价 / 百万</th>
+            <th class="num">输出价 / 百万</th>
             <th class="num">资源单价</th>
             <th>币种</th>
             <th>版本</th>
@@ -150,11 +188,17 @@
           <tr v-for="item in filteredItems" :key="item.id">
             <td class="mono">
               {{ item.public_model }}
-              <div class="muted tiny" v-if="item.sku_code">{{ item.sku_code }}</div>
+              <div class="muted tiny" v-if="item.sku_code">{{ skuRowHint(item) }}</div>
             </td>
-            <td class="num money">{{ formatMoney(item.input_price) }}</td>
-            <td class="num money">{{ formatMoney(item.output_price) }}</td>
-            <td class="num money">{{ item.unit_price ? formatMoney(item.unit_price) : '—' }}</td>
+            <td class="num money">{{ toMillionPrice(item.input_price) }}</td>
+            <td class="num money">{{ toMillionPrice(item.output_price) }}</td>
+            <td class="num money">
+              <template v-if="item.unit_price">
+                {{ formatMoney(item.unit_price) }}
+                <div class="muted tiny" v-if="skuUnitLabel(item)">/ {{ skuUnitLabel(item) }}</div>
+              </template>
+              <template v-else>—</template>
+            </td>
             <td class="muted">
               <span class="ccy-inline">
                 <FlagMark :code="currencyMeta(item.currency).flag" />
@@ -192,6 +236,8 @@ import SearchSelect from '../components/SearchSelect.vue'
 import FlagMark from '../components/FlagMark.vue'
 import { CURRENCY_OPTIONS, currencyMeta } from '../currency-options'
 import { stringOptions } from '../select-options'
+import { fromMillionPrice, toMillionPrice } from '../token-price'
+import { RESOURCE_BILL_UNITS, billUnitLabel, billUnitMeta, defaultBillUnit } from '../bill-unit'
 
 const currencyOptions = CURRENCY_OPTIONS
 const modelOptions = computed(() => stringOptions(mappedModels.value))
@@ -199,6 +245,7 @@ const modelOptions = computed(() => stringOptions(mappedModels.value))
 const items = ref([])
 const current = ref([])
 const mappedModels = ref([])
+const skus = ref([])
 const error = ref('')
 const notice = ref('')
 const editing = ref(false)
@@ -206,7 +253,117 @@ const saving = ref(false)
 const modelPick = ref('')
 const modelKeyword = ref('')
 const canPublish = computed(() => hasCap('price.publish'))
-const form = reactive({ id: null, public_model: '', sku_code: '', currency: 'CNY', input_price: '', output_price: '', unit_price: '' })
+const form = reactive({
+  id: null,
+  kind: 'token',
+  public_model: '',
+  sku_code: '',
+  currency: 'CNY',
+  input_price: '',
+  output_price: '',
+  unit_price: '',
+  bill_unit: 'gpu_second',
+})
+
+const resourceSkus = computed(() => skus.value.filter((s) => s.resource_type && s.resource_type !== 'token'))
+
+const skuByCode = computed(() => {
+  const map = new Map()
+  for (const s of skus.value) {
+    const code = String(s.sku_code || '').trim().toLowerCase()
+    if (code) map.set(code, s)
+  }
+  return map
+})
+
+const skuOptions = computed(() => {
+  const seen = new Set()
+  const out = []
+  for (const s of resourceSkus.value) {
+    const code = String(s.sku_code || '').trim()
+    if (!code || seen.has(code)) continue
+    seen.add(code)
+    out.push({
+      value: code,
+      label: s.name ? `${s.name}` : code,
+      hint: `${code} · ${typeLabel(s.resource_type)} · ${billUnitLabel(s.bill_unit)}`,
+      search: `${code} ${s.name || ''} ${s.resource_type || ''} ${s.bill_unit || ''}`,
+    })
+  }
+  for (const row of [...items.value, ...current.value]) {
+    const code = String(row.sku_code || '').trim()
+    if (!code || seen.has(code)) continue
+    const sku = findSku(code)
+    if (sku?.resource_type === 'token') continue
+    seen.add(code)
+    out.push({
+      value: code,
+      label: code,
+      hint: sku ? `${typeLabel(sku.resource_type)} · ${billUnitLabel(sku.bill_unit)}` : '价格里已有',
+      search: code,
+    })
+  }
+  return out
+})
+
+const selectedSku = computed(() => findSku(form.sku_code))
+const unitLocked = computed(() => !!selectedSku.value)
+const unitOptions = computed(() => {
+  const list = [...RESOURCE_BILL_UNITS]
+  const code = String(form.bill_unit || '').trim()
+  if (code && !list.some((u) => u.value === code)) {
+    list.push({ value: code, label: billUnitLabel(code) || code, hint: '' })
+  }
+  return list
+})
+const unitPlaceholder = computed(() => {
+  const label = billUnitLabel(form.bill_unit)
+  return label ? `例如每 ${label} 的单价` : '按量或包月规格价'
+})
+const unitHint = computed(() => {
+  const meta = billUnitMeta(form.bill_unit)
+  if (unitLocked.value) {
+    return `${meta?.hint || ''} 单位来自目录 SKU，改单位请到目录页。`.trim()
+  }
+  return meta?.hint || '手填 SKU 时先选单位，避免把 GPU·秒和包月规格价填混。'
+})
+
+function findSku(code) {
+  return skuByCode.value.get(String(code || '').trim().toLowerCase()) || null
+}
+
+function typeLabel(t) {
+  return { token: 'Token', compute: 'GPU', storage: '存储', network: '网络' }[t] || t || ''
+}
+
+function billLabel(t) {
+  return t === 'subscription' ? '包月按规格' : '按量'
+}
+
+function skuUnitLabel(item) {
+  const sku = findSku(item.sku_code)
+  if (sku?.bill_unit) return billUnitLabel(sku.bill_unit)
+  return ''
+}
+
+function skuRowHint(item) {
+  const sku = findSku(item.sku_code)
+  if (sku) return `${item.sku_code} · ${typeLabel(sku.resource_type)}`
+  return item.sku_code
+}
+
+function detectKind(item) {
+  const sku = findSku(item.sku_code)
+  if (sku) return sku.resource_type === 'token' ? 'token' : 'resource'
+  if (String(item.sku_code || '').trim() && Number(item.unit_price || 0) > 0) return 'resource'
+  return 'token'
+}
+
+function unitForItem(item) {
+  const sku = findSku(item.sku_code)
+  if (sku) return sku.bill_unit || defaultBillUnit(sku.resource_type, sku.billing_mode)
+  return 'gpu_second'
+}
 
 function matchPrice(it) {
   const pick = modelPick.value.trim().toLowerCase()
@@ -254,6 +411,41 @@ function onPickModel() {
   if (modelPick.value) modelKeyword.value = ''
 }
 
+function setKind(kind) {
+  if (form.id || form.kind === kind) return
+  form.kind = kind
+  if (kind === 'token') {
+    form.sku_code = ''
+    form.unit_price = ''
+    form.bill_unit = 'gpu_second'
+  } else {
+    form.public_model = ''
+    form.input_price = ''
+    form.output_price = ''
+  }
+}
+
+function onSkuChange() {
+  const sku = findSku(form.sku_code)
+  if (!sku) return
+  form.bill_unit = sku.bill_unit || defaultBillUnit(sku.resource_type, sku.billing_mode)
+}
+
+function fillForm(item, id) {
+  const kind = item ? detectKind(item) : 'token'
+  Object.assign(form, {
+    id: id ?? null,
+    kind,
+    public_model: item?.public_model || (kind === 'token' ? modelPick.value : '') || '',
+    sku_code: item?.sku_code || '',
+    currency: item?.currency || 'CNY',
+    input_price: item ? toMillionPrice(item.input_price) : '',
+    output_price: item ? toMillionPrice(item.output_price) : '',
+    unit_price: item?.unit_price ? formatMoney(item.unit_price) : '',
+    bill_unit: item ? unitForItem(item) : 'gpu_second',
+  })
+}
+
 async function loadLookups() {
   const names = new Set()
   try {
@@ -266,6 +458,12 @@ async function loadLookups() {
     /* price.read 不一定有 route.read，下面用已有价格名兜底 */
   }
   mappedModels.value = [...names].sort((a, b) => a.localeCompare(b))
+  try {
+    const data = await api.listSKUs()
+    skus.value = data.items || []
+  } catch {
+    skus.value = []
+  }
 }
 
 async function load() {
@@ -286,43 +484,19 @@ async function load() {
 
 function startCreate() {
   notice.value = ''
-  Object.assign(form, {
-    id: null,
-    public_model: modelPick.value || '',
-    sku_code: '',
-    currency: 'CNY',
-    input_price: '',
-    output_price: '',
-    unit_price: '',
-  })
+  fillForm(null, null)
   editing.value = true
 }
 
 function startEdit(item) {
   notice.value = ''
-  Object.assign(form, {
-    id: item.id,
-    public_model: item.public_model,
-    sku_code: item.sku_code || '',
-    currency: item.currency || 'CNY',
-    input_price: formatMoney(item.input_price),
-    output_price: formatMoney(item.output_price),
-    unit_price: item.unit_price ? formatMoney(item.unit_price) : '',
-  })
+  fillForm(item, item.id)
   editing.value = true
 }
 
 function startFrom(item) {
   notice.value = '基于当前价新建草稿。发布后才会替换生效版本，历史价保留。'
-  Object.assign(form, {
-    id: null,
-    public_model: item.public_model,
-    sku_code: item.sku_code || '',
-    currency: item.currency || 'CNY',
-    input_price: formatMoney(item.input_price),
-    output_price: formatMoney(item.output_price),
-    unit_price: item.unit_price ? formatMoney(item.unit_price) : '',
-  })
+  fillForm(item, null)
   editing.value = true
 }
 
@@ -330,13 +504,20 @@ async function save() {
   saving.value = true
   error.value = ''
   try {
+    if (form.kind === 'resource') {
+      const sku = form.sku_code.trim()
+      if (!sku) throw new Error('资源价格请选择或填写 SKU 编码')
+      if (!form.unit_price.trim()) throw new Error('请填写资源单价')
+    } else if (!form.public_model.trim()) {
+      throw new Error('Token 价格请填写对外模型名')
+    }
     const body = {
-      public_model: form.public_model.trim() || form.sku_code.trim(),
+      public_model: form.kind === 'resource' ? form.sku_code.trim() : form.public_model.trim(),
       sku_code: form.sku_code.trim(),
       currency: form.currency.trim() || 'CNY',
-      input_price: form.input_price.trim() || '0',
-      output_price: form.output_price.trim() || '0',
-      unit_price: form.unit_price.trim(),
+      input_price: form.kind === 'token' ? fromMillionPrice(form.input_price) : '0',
+      output_price: form.kind === 'token' ? fromMillionPrice(form.output_price) : '0',
+      unit_price: form.kind === 'resource' ? form.unit_price.trim() : '',
     }
     if (form.id) await api.updatePrice(form.id, body)
     else await api.createPrice(body)

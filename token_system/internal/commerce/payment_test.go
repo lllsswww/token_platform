@@ -5,6 +5,8 @@ import (
 	"errors"
 	"net/http"
 	"testing"
+
+	"github.com/shopspring/decimal"
 )
 
 func TestNormalizePSP(t *testing.T) {
@@ -76,6 +78,25 @@ func TestMapErrorPaymentCodes(t *testing.T) {
 	status, code, _ = MapError(ErrRefundNotAllowed)
 	if status != http.StatusConflict || code != "REFUND_NOT_ALLOWED" {
 		t.Fatalf("refund %d %s", status, code)
+	}
+}
+
+func TestBalanceAmountCreditsPrepaidResourceLines(t *testing.T) {
+	o := Order{TotalAmount: decimal.RequireFromString("15"), Items: []OrderItem{
+		{SKUCode: "sku-gpu-a100", Amount: decimal.Zero},
+		{SKUCode: "sku-storage-100g", Amount: decimal.RequireFromString("10")},
+		{SKUCode: "sku-net-1g", Amount: decimal.RequireFromString("5")},
+	}}
+	if !balanceAmount(o).Equal(decimal.RequireFromString("15")) {
+		t.Fatalf("prepaid resource payment must fund the wallet, got %s", balanceAmount(o))
+	}
+	metered := Order{TotalAmount: decimal.Zero, Items: []OrderItem{{SKUCode: "sku-gpu-a100", Amount: decimal.Zero}}}
+	if !balanceAmount(metered).IsZero() {
+		t.Fatal("metered resource order must not top up")
+	}
+	bal := Order{TotalAmount: decimal.RequireFromString("20"), Items: []OrderItem{{SKUCode: SKUBalance, Amount: decimal.RequireFromString("20")}}}
+	if !balanceAmount(bal).Equal(decimal.RequireFromString("20")) {
+		t.Fatal(balanceAmount(bal))
 	}
 }
 

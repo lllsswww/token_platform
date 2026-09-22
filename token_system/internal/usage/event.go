@@ -40,6 +40,7 @@ type ExtraUsage struct {
 	ToolCallCount    *int64      `json:"tool_call_count"`
 	CacheWriteTokens *int64      `json:"cache_write_tokens"`
 	CacheReadTokens  *int64      `json:"cache_read_tokens"`
+	Quantity         *float64    `json:"quantity,omitempty"`
 	ComputeUsage     any         `json:"compute_usage"`
 	StorageUsage     any         `json:"storage_usage"`
 	NetworkUsage     any         `json:"network_usage"`
@@ -101,6 +102,22 @@ func ParseComputeUsage(extra json.RawMessage) (ComputeUsage, bool) {
 		return ComputeUsage{}, false
 	}
 	return *wrap.Compute, true
+}
+
+func ParseQuantity(extra json.RawMessage) (float64, bool) {
+	if len(extra) == 0 {
+		return 0, false
+	}
+	var wrap struct {
+		Quantity *float64 `json:"quantity"`
+	}
+	if err := json.Unmarshal(extra, &wrap); err != nil || wrap.Quantity == nil {
+		return 0, false
+	}
+	if *wrap.Quantity <= 0 {
+		return 0, false
+	}
+	return *wrap.Quantity, true
 }
 
 func (e *Event) Normalize() {

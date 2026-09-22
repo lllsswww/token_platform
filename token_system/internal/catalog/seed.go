@@ -3,6 +3,7 @@ package catalog
 import (
 	"database/sql"
 	"encoding/json"
+	"strings"
 	"time"
 )
 
@@ -16,7 +17,10 @@ func (s *Store) SeedCatalog() error {
 			return err
 		}
 	}
-	return s.seedPrices()
+	if err := s.seedPrices(); err != nil {
+		return err
+	}
+	return s.alignSeedGPUPool()
 }
 
 func (s *Store) seedSKUs() error {
@@ -26,21 +30,21 @@ func (s *Store) seedSKUs() error {
 	netSpec, _ := json.Marshal(map[string]any{"bandwidth_mbps": 1000, "stock": 50})
 
 	type row struct {
-		code, name, typ, delivery, billing string
-		spec                               []byte
+		code, name, typ, delivery, billing, unit string
+		spec                                     []byte
 	}
 	skus := []row{
-		{"sku-token-chat", "对话 Token 能力", TypeToken, "entitlement", BillMetered, tokenSpec},
-		{"sku-gpu-a100", "GPU A100 实例", TypeCompute, "provisioned", BillMetered, gpuSpec},
-		{"sku-storage-100g", "对象存储 100GB", TypeStorage, "provisioned", BillSubscription, storageSpec},
-		{"sku-net-1g", "内网 1Gbps", TypeNetwork, "provisioned", BillSubscription, netSpec},
+		{"sku-token-chat", "对话 Token 能力", TypeToken, "entitlement", BillMetered, UnitMillionTokens, tokenSpec},
+		{"sku-gpu-a100", "GPU A100 实例", TypeCompute, "provisioned", BillMetered, UnitGPUSecond, gpuSpec},
+		{"sku-storage-100g", "对象存储 100GB", TypeStorage, "provisioned", BillSubscription, UnitGBMonth, storageSpec},
+		{"sku-net-1g", "内网 1Gbps", TypeNetwork, "provisioned", BillSubscription, UnitMonth, netSpec},
 	}
 	ids := map[string]int64{}
 	for _, sku := range skus {
 		res, err := s.DB.Exec(`
-			INSERT INTO resource_sku (sku_code, name, resource_type, delivery_mode, spec_json, billing_mode, status)
-			VALUES (?, ?, ?, ?, ?, ?, 'on_sale')`,
-			sku.code, sku.name, sku.typ, sku.delivery, sku.spec, sku.billing)
+			INSERT INTO resource_sku (sku_code, name, resource_type, delivery_mode, spec_json, billing_mode, bill_unit, status)
+			VALUES (?, ?, ?, ?, ?, ?, ?, 'on_sale')`,
+			sku.code, sku.name, sku.typ, sku.delivery, sku.spec, sku.billing, sku.unit)
 		if err != nil {
 			return err
 		}
@@ -79,7 +83,7 @@ func (s *Store) seedPrices() error {
 		model, sku, inP, outP, unit string
 	}
 	rows := []price{
-		{"sku-token-chat", "sku-token-chat", "0.00200000", "0.00800000", ""},
+		{"demo-gpu", "sku-token-chat", "0.00200000", "0.00800000", ""},
 		{"sku-gpu-a100", "sku-gpu-a100", "0", "0", "0.00010000"},
 		{"sku-storage-100g", "sku-storage-100g", "0", "0", "10.00000000"},
 		{"sku-net-1g", "sku-net-1g", "0", "0", "5.00000000"},
@@ -103,7 +107,73 @@ func (s *Store) seedPrices() error {
 			return err
 		}
 	}
+	if err := s.alignSeedTokenPrice(); err != nil {
+		return err
+	}
 	return nil
+}
+
+func (s *Store) alignSeedTokenPrice() error {
+	var model string
+	err := s.DB.QueryRow(`
+		SELECT public_model FROM price_plan
+		WHERE sku_code = 'sku-token-chat' AND status = 'published'
+		ORDER BY version DESC LIMIT 1`).Scan(&model)
+	if err != nil {
+		return nil
+	}
+	if model != "sku-token-chat" {
+		return nil
+	}
+	var n int
+	if err := s.DB.QueryRow(`SELECT COUNT(*) FROM price_plan WHERE public_model = 'demo-gpu'`).Scan(&n); err != nil {
+		return err
+	}
+	if n > 0 {
+		return nil
+	}
+	_, err = s.DB.Exec(`
+		UPDATE price_plan SET public_model = 'demo-gpu'
+		WHERE sku_code = 'sku-token-chat' AND public_model = 'sku-token-chat'`)
+	return err
+}
+
+func (s *Store) alignSeedGPUPool() error {
+	var raw []byte
+	err := s.DB.QueryRow(`SELECT spec_json FROM resource_sku WHERE sku_code = 'sku-gpu-a100'`).Scan(&raw)
+	if err != nil {
+		return nil
+	}
+	spec := ParseSpec(raw)
+	if spec.PoolID > 0 {
+		return nil
+	}
+	var id int64
+	var gpu string
+	err = s.DB.QueryRow(`
+		SELECT id, gpu_type FROM compute_pool
+		WHERE status = 'active'
+		ORDER BY (gpu_type = ?) DESC, id ASC
+		LIMIT 1`, spec.GPUType).Scan(&id, &gpu)
+	if err != nil {
+		return nil
+	}
+	obj := specObject(raw)
+	obj["pool_id"] = id
+	obj["gpu_type"] = gpu
+	if spec.GPUCount <= 0 {
+		obj["gpu_count"] = 1
+	}
+	if strings.TrimSpace(spec.Model) == "" && strings.TrimSpace(spec.PublicModel) == "" {
+		obj["model"] = "demo-gpu"
+		obj["public_model"] = "demo-gpu"
+	}
+	body, err := json.Marshal(obj)
+	if err != nil {
+		return err
+	}
+	_, err = s.DB.Exec(`UPDATE resource_sku SET spec_json = ? WHERE sku_code = 'sku-gpu-a100' AND spec_json = ?`, body, raw)
+	return err
 }
 
 func (s *Store) SKUCount() (int, error) {

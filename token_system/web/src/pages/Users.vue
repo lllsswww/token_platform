@@ -24,7 +24,15 @@
         </div>
         <div>
           <label>密码{{ form.id ? '（留空则不修改）' : '' }}</label>
-          <input v-model="form.password" :required="!form.id" type="password" autocomplete="new-password" minlength="6" />
+          <input
+            v-if="!form.source || form.source === 'local'"
+            v-model="form.password"
+            :required="!form.id"
+            type="password"
+            autocomplete="new-password"
+            minlength="6"
+          />
+          <p v-else class="muted tiny">企业身份源用户，不能改 IdP 密码。</p>
         </div>
       </div>
       <div style="margin-top: 14px;">
@@ -77,6 +85,7 @@
       <thead>
         <tr>
           <th>账号</th>
+          <th>来源</th>
           <th>状态</th>
           <th>角色</th>
           <th>租户绑定</th>
@@ -85,10 +94,11 @@
       </thead>
       <tbody>
         <tr v-if="items.length === 0">
-          <td :colspan="canWrite ? 5 : 4" class="muted">还没有用户</td>
+          <td :colspan="canWrite ? 6 : 5" class="muted">还没有用户</td>
         </tr>
         <tr v-for="item in items" :key="item.id">
           <td>{{ item.name }}</td>
+          <td class="muted">{{ sourceLabel(item.source) }}</td>
           <td><span class="badge" :class="item.status === 'active' ? 'on' : 'off'">{{ item.status === 'active' ? '启用' : '停用' }}</span></td>
           <td class="muted">{{ (item.roles || []).map((r) => r.name || r.code).join('、') || '—' }}</td>
           <td class="muted">{{ bindText(item.bindings) }}</td>
@@ -120,7 +130,13 @@ const canWrite = computed(() => hasCap('iam.write'))
 const form = reactive(emptyForm())
 
 function emptyForm() {
-  return { id: null, name: '', password: '', status: 'active', role_ids: [], bindings: [] }
+  return { id: null, name: '', password: '', status: 'active', source: 'local', role_ids: [], bindings: [] }
+}
+
+function sourceLabel(src) {
+  if (src === 'oidc') return 'OIDC'
+  if (src === 'ldap') return 'LDAP'
+  return '本地'
 }
 
 const tenantRoles = computed(() => roles.value.filter((r) => isTenantPreset(r.code)))
@@ -160,6 +176,7 @@ function startEdit(item) {
     name: item.name,
     password: '',
     status: item.status,
+    source: item.source || 'local',
     role_ids: (item.roles || []).map((r) => r.id),
     bindings: (item.bindings || []).map((b) => ({
       tenant_id: b.tenant_id,

@@ -33,6 +33,7 @@ func (h *HTTPAPI) Mux() *http.ServeMux {
 	mux.HandleFunc("/internal/v1/price-plans/", h.priceItem)
 	mux.HandleFunc("/internal/v1/topups", h.topups)
 	mux.HandleFunc("/internal/v1/charges", h.charges)
+	mux.HandleFunc("/internal/v1/credits", h.credits)
 	return mux
 }
 
@@ -408,6 +409,7 @@ func (h *HTTPAPI) charges(w http.ResponseWriter, r *http.Request) {
 		Amount       string `json:"amount"`
 		PriceVersion int    `json:"price_version"`
 		Strict       bool   `json:"strict"`
+		CashOnly     bool   `json:"cash_only"`
 	}
 	if err := decodeJSON(r, &in); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
@@ -426,12 +428,71 @@ func (h *HTTPAPI) charges(w http.ResponseWriter, r *http.Request) {
 		Amount:       amt,
 		PriceVersion: in.PriceVersion,
 		Strict:       in.Strict,
+		CashOnly:     in.CashOnly,
 	}); err != nil {
 		code, msg := MapRPCError(err)
 		writeErr(w, code, msg)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (h *HTTPAPI) credits(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		tenantID, _ := strconv.ParseInt(r.URL.Query().Get("tenant_id"), 10, 64)
+		items, err := h.Svc.Store.ListWallets(r.Context(), tenantID)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		out := make([]CreditWalletDTO, 0, len(items))
+		for _, wlt := range items {
+			out = append(out, wlt.ToDTO())
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"items": out, "carry_over": false})
+	case http.MethodPost:
+		var in struct {
+			TenantID  int64  `json:"tenant_id"`
+			Kind      string `json:"kind"`
+			BundleID  int64  `json:"bundle_id"`
+			Remaining string `json:"remaining"`
+			Currency  string `json:"currency"`
+			ExpireAt  string `json:"expire_at"`
+		}
+		if err := decodeJSON(r, &in); err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		amt, err := parseMoney(in.Remaining)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		exp, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(in.ExpireAt))
+		if err != nil {
+			exp, err = time.Parse(time.RFC3339, strings.TrimSpace(in.ExpireAt))
+		}
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, "expire_at must be RFC3339")
+			return
+		}
+		wlt, err := h.Svc.GrantWallet(r.Context(), GrantWalletReq{
+			TenantID:  in.TenantID,
+			Kind:      in.Kind,
+			BundleID:  in.BundleID,
+			Remaining: amt,
+			Currency:  in.Currency,
+			ExpireAt:  exp,
+		})
+		if err != nil {
+			writeMappedErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusCreated, wlt.ToDTO())
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
 }
 
 func pageOf(r *http.Request) int {

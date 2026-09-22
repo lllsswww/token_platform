@@ -28,8 +28,12 @@ func (s *Server) listSKUs(c *gin.Context) {
 		failCatalog(c, err)
 		return
 	}
+	_, tenantScoped := s.scopeTenantID(c)
 	out := make([]catalog.SKUDTO, 0, len(items))
 	for _, it := range items {
+		if tenantScoped {
+			it.Refs = nil
+		}
 		out = append(out, it.ToDTO())
 	}
 	c.JSON(http.StatusOK, gin.H{"items": out})
@@ -48,6 +52,9 @@ func (s *Server) getSKU(c *gin.Context) {
 	if err != nil {
 		failCatalog(c, err)
 		return
+	}
+	if _, scoped := s.scopeTenantID(c); scoped {
+		item.Refs = nil
 	}
 	c.JSON(http.StatusOK, item.ToDTO())
 }
@@ -106,6 +113,19 @@ func (s *Server) deleteSKU(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"ok": true})
+}
+
+func (s *Server) catalogTargets(c *gin.Context) {
+	cat := s.requireCatalog(c)
+	if cat == nil {
+		return
+	}
+	out, err := cat.SaleTargets(c.Request.Context())
+	if err != nil {
+		failCatalog(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, out)
 }
 
 func (s *Server) previewPlan(c *gin.Context) {
@@ -317,6 +337,47 @@ func (s *Server) retryProvisioning(c *gin.Context) {
 	c.JSON(http.StatusOK, item.ToDTO())
 }
 
+func (s *Server) releaseProvisioning(c *gin.Context) {
+	cat := s.requireCatalog(c)
+	if cat == nil {
+		return
+	}
+	job, err := cat.Store.GetJob(c.Request.Context(), c.Param("id"))
+	if err != nil {
+		failCatalog(c, err)
+		return
+	}
+	if s.denyIfOutsideScope(c, job.TenantID) {
+		return
+	}
+	peers, err := cat.Store.ListInstancesByProvisioning(c.Request.Context(), job.ProvisioningID)
+	if err != nil {
+		failCatalog(c, err)
+		return
+	}
+	target := ""
+	for _, p := range peers {
+		if p.Status != catalog.InstReleased {
+			target = p.InstanceID
+			break
+		}
+	}
+	if target == "" {
+		c.JSON(http.StatusOK, job.ToDTO())
+		return
+	}
+	if _, err := cat.ReleaseInstance(c.Request.Context(), target); err != nil {
+		failCatalog(c, err)
+		return
+	}
+	out, err := cat.Store.GetJob(c.Request.Context(), job.ProvisioningID)
+	if err != nil {
+		failCatalog(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, out.ToDTO())
+}
+
 func (s *Server) listResources(c *gin.Context) {
 	cat := s.requireCatalog(c)
 	if cat == nil {
@@ -359,6 +420,27 @@ func (s *Server) getResource(c *gin.Context) {
 		return
 	}
 	if s.denyIfOutsideScope(c, item.TenantID) {
+		return
+	}
+	c.JSON(http.StatusOK, item.ToDTO())
+}
+
+func (s *Server) releaseResource(c *gin.Context) {
+	cat := s.requireCatalog(c)
+	if cat == nil {
+		return
+	}
+	cur, err := cat.Store.GetInstance(c.Request.Context(), c.Param("id"))
+	if err != nil {
+		failCatalog(c, err)
+		return
+	}
+	if s.denyIfOutsideScope(c, cur.TenantID) {
+		return
+	}
+	item, err := cat.ReleaseInstance(c.Request.Context(), c.Param("id"))
+	if err != nil {
+		failCatalog(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, item.ToDTO())

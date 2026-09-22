@@ -289,8 +289,8 @@ func (s *Store) SumCharges(ctx context.Context, tenantID int64, start, end time.
 	err := s.DB.QueryRowContext(ctx, `
 		SELECT COALESCE(SUM(amount), 0), COALESCE(SUM(input_tokens + output_tokens), 0)
 		FROM ledger
-		WHERE tenant_id = ? AND type = ? AND status = ? AND created_at >= ? AND created_at < ?`,
-		tenantID, LedgerCharge, LedgerConfirmed, start, end).Scan(&amount, &tokens)
+		WHERE tenant_id = ? AND type IN (?, ?, ?) AND status = ? AND created_at >= ? AND created_at < ?`,
+		tenantID, LedgerCharge, LedgerGiftCharge, LedgerBundleCharge, LedgerConfirmed, start, end).Scan(&amount, &tokens)
 	if err != nil {
 		return zero, 0, err
 	}
@@ -317,8 +317,8 @@ func (s *Store) SumChargesByKind(ctx context.Context, tenantID int64, start, end
 			COALESCE(SUM(amount), 0),
 			COALESCE(SUM(input_tokens + output_tokens), 0)
 		FROM ledger
-		WHERE tenant_id = ? AND type = ? AND status = ? AND created_at >= ? AND created_at < ?
-		GROUP BY kind`, tenantID, LedgerCharge, LedgerConfirmed, start, end)
+		WHERE tenant_id = ? AND type IN (?, ?, ?) AND status = ? AND created_at >= ? AND created_at < ?
+		GROUP BY kind`, tenantID, LedgerCharge, LedgerGiftCharge, LedgerBundleCharge, LedgerConfirmed, start, end)
 	if err != nil {
 		return zero, zero, zero, zero, 0, err
 	}
@@ -356,10 +356,10 @@ func (s *Store) SumChargesByModel(ctx context.Context, tenantID int64, start, en
 		FROM ledger l
 		LEFT JOIN holds h ON h.request_id = l.request_id
 		LEFT JOIN usage_event e ON e.request_id = l.request_id
-		WHERE l.tenant_id = ? AND l.type = ? AND l.status = ? AND l.created_at >= ? AND l.created_at < ?
+		WHERE l.tenant_id = ? AND l.type IN (?, ?, ?) AND l.status = ? AND l.created_at >= ? AND l.created_at < ?
 		GROUP BY model
 		ORDER BY SUM(l.amount) DESC`,
-		tenantID, LedgerCharge, LedgerConfirmed, start, end)
+		tenantID, LedgerCharge, LedgerGiftCharge, LedgerBundleCharge, LedgerConfirmed, start, end)
 	if err != nil {
 		return nil, err
 	}
@@ -416,6 +416,15 @@ func (s *Store) ListTenantIDs(ctx context.Context) ([]int64, error) {
 func (s *Store) HasLedgerType(ctx context.Context, requestID, typ string) (bool, error) {
 	var n int
 	err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM ledger WHERE request_id = ? AND type = ?`, requestID, typ).Scan(&n)
+	return n > 0, err
+}
+
+func (s *Store) HasSettledCharge(ctx context.Context, requestID string) (bool, error) {
+	var n int
+	err := s.DB.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM ledger
+		WHERE request_id = ? AND type IN (?, ?, ?)`,
+		requestID, LedgerCharge, LedgerGiftCharge, LedgerBundleCharge).Scan(&n)
 	return n > 0, err
 }
 
@@ -534,10 +543,10 @@ func (s *Store) latestPrice(ctx context.Context, col, value string, at time.Time
 		SELECT id, public_model, IFNULL(sku_code, ''), currency, input_price, output_price, unit_price,
 		       version, status, effective_from, created_at, updated_at
 		FROM price_plan
-		WHERE ` + col + ` = ? AND status IN (?, ?) AND effective_from IS NOT NULL AND effective_from <= ?
+		WHERE ` + col + ` = ? AND status = ? AND effective_from IS NOT NULL AND effective_from <= ?
 		ORDER BY effective_from DESC, version DESC
 		LIMIT 1`
-	return scanPrice(s.DB.QueryRowContext(ctx, q, value, PricePublished, PriceRetired, at))
+	return scanPrice(s.DB.QueryRowContext(ctx, q, value, PricePublished, at))
 }
 
 func (s *Store) ListPrices(ctx context.Context, model, status string) ([]PricePlan, error) {

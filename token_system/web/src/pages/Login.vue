@@ -22,9 +22,9 @@
         </div>
       </div>
       <p class="eyebrow">登录</p>
-      <p class="lead">用账号密码进入控制面。试调用仍需单独填写签发的 Key。</p>
+      <p class="lead">账号进控制面。试调用仍需单独填写签发的 Key。企业登录后菜单只认能力码，不认 IdP 组名。</p>
       <div v-if="error" class="alert err">{{ error }}</div>
-      <form class="field-stack" @submit.prevent="submit">
+      <form v-if="showPassword" class="field-stack" @submit.prevent="submit">
         <div>
           <label>账号</label>
           <input v-model="name" required autocomplete="username" placeholder="请输入账号" />
@@ -42,12 +42,21 @@
           </span>
         </button>
       </form>
+      <div v-if="oidcItems.length" class="auth-sso">
+        <p v-if="showPassword" class="muted tiny auth-sso-or">或</p>
+        <a
+          v-for="idp in oidcItems"
+          :key="idp.id"
+          class="btn secondary btn-cta"
+          :href="ssoHref(idp.id)"
+        >企业登录{{ oidcItems.length > 1 ? ' · ' + idp.name : '' }}</a>
+      </div>
     </section>
   </section>
 </template>
 
 <script setup>
-import { ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api } from '../api'
 import { applyIdentity } from '../auth'
@@ -58,6 +67,19 @@ const name = ref('')
 const password = ref('')
 const error = ref('')
 const saving = ref(false)
+const localEnabled = ref(true)
+const idps = ref([])
+
+const oidcItems = computed(() => (idps.value || []).filter((i) => i.type === 'oidc'))
+const hasLdap = computed(() => (idps.value || []).some((i) => i.type === 'ldap'))
+const showPassword = computed(() => localEnabled.value || hasLdap.value)
+
+function ssoHref(id) {
+  const redirect = typeof route.query.redirect === 'string' && route.query.redirect.startsWith('/')
+    ? route.query.redirect
+    : '/home'
+  return `/api/v1/auth/sso/start?idp_id=${encodeURIComponent(id)}&redirect=${encodeURIComponent(redirect)}`
+}
 
 async function submit() {
   saving.value = true
@@ -75,4 +97,18 @@ async function submit() {
     saving.value = false
   }
 }
+
+onMounted(async () => {
+  if (route.query.error === 'sso') {
+    error.value = '企业登录失败'
+  }
+  try {
+    const data = await api.authMethods()
+    localEnabled.value = data.local_enabled !== false
+    idps.value = data.items || []
+  } catch {
+    localEnabled.value = true
+    idps.value = []
+  }
+})
 </script>

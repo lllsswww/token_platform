@@ -29,6 +29,14 @@ func NormalizeBillingCycle(s string) string {
 	}
 }
 
+func NormalizeInvoiceCycle(s string) string {
+	c := NormalizeBillingCycle(s)
+	if c == CycleMinutely || c == CycleHourly {
+		return CycleDaily
+	}
+	return c
+}
+
 func startOfDay(t time.Time, loc *time.Location) time.Time {
 	t = t.In(loc)
 	return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, loc)

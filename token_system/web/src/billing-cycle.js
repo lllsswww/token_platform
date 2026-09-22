@@ -1,16 +1,28 @@
-export const BILLING_CYCLES = [
-  { value: 'minutely', label: '按分', hint: '每一分钟一张账单。定时任务会补扫最近 20 分钟内已结束的分钟。' },
-  { value: 'hourly', label: '按时', hint: '每个自然小时一张账单。定时任务会补扫最近几小时。' },
-  { value: 'daily', label: '按日', hint: '每个自然日一张账单。后台会出已经结束的上一天。' },
+export const INVOICE_CYCLES = [
+  { value: 'daily', label: '按日', hint: '每个自然日出具一张账单。后台会出已经结束的上一天。' },
   { value: 'weekly', label: '按周', hint: '周一至周日为一期。后台会出上一完整周。' },
   { value: 'monthly', label: '按月', hint: '按自然月出账。后台会出上一完整月。' },
   { value: 'quarterly', label: '按季', hint: '按自然季度出账（1–3 / 4–6 / 7–9 / 10–12 月）。' },
   { value: 'yearly', label: '按年', hint: '按自然年出账。后台会出上一个完整年。' },
 ]
 
+export const METERING_WINDOWS = [
+  { value: 'hourly', label: '按小时汇总', hint: '用量写入小时桶，给报表和对账用，不会每小时出一张账单。' },
+  { value: 'minutely', label: '按分钟汇总', hint: '更细的内部汇总粒度。仍然按日出账周期出账单，不会每分钟一张 billing_record。' },
+]
+
+export const BILLING_CYCLES = INVOICE_CYCLES
+
+const ALL_CYCLE_META = [
+  ...INVOICE_CYCLES,
+  ...METERING_WINDOWS,
+  { value: 'hourly', label: '按时（历史账单）', hint: '旧数据：曾按小时出账，现已改为计量窗口。' },
+  { value: 'minutely', label: '按分（历史账单）', hint: '旧数据：曾按分钟出账，现已改为计量窗口。' },
+]
+
 export function cycleMeta(code) {
   const value = String(code || 'monthly').toLowerCase()
-  return BILLING_CYCLES.find((c) => c.value === value) || BILLING_CYCLES.find((c) => c.value === 'monthly')
+  return ALL_CYCLE_META.find((c) => c.value === value) || INVOICE_CYCLES.find((c) => c.value === 'monthly')
 }
 
 export function cycleLabel(code) {
@@ -19,6 +31,19 @@ export function cycleLabel(code) {
 
 export function cycleHint(code) {
   return cycleMeta(code).hint
+}
+
+export function windowMeta(code) {
+  const value = String(code || 'hourly').toLowerCase()
+  return METERING_WINDOWS.find((c) => c.value === value) || METERING_WINDOWS[0]
+}
+
+export function windowLabel(code) {
+  return windowMeta(code).label
+}
+
+export function windowHint(code) {
+  return windowMeta(code).hint
 }
 
 function pad(n) {

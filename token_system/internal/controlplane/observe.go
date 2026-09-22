@@ -302,6 +302,12 @@ func auditMeta(c *gin.Context) (action, targetType, targetID string) {
 		return verbAction(c.Request.Method, "validate"), "validate_policy", id
 	case strings.Contains(path, "/safety/"):
 		return verbAction(c.Request.Method, "safety"), "safety", id
+	case strings.Contains(path, "/resources") && strings.Contains(path, "/release"):
+		return "provisioning.release", "resource_instance", id
+	case strings.Contains(path, "/provisioning") && strings.Contains(path, "/release"):
+		return "provisioning.release", "provisioning_job", id
+	case strings.Contains(path, "/skus"):
+		return verbAction(c.Request.Method, "sku"), "resource_sku", id
 	case strings.Contains(path, "/tenants"):
 		return verbAction(c.Request.Method, "tenant"), "tenant", id
 	default:

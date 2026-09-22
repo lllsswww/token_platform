@@ -8,7 +8,7 @@
     <article class="hero-card">
       <div class="stat-kicker">类型</div>
       <div class="hero-money">{{ types.length }}</div>
-      <p class="muted tiny">至少包含 Token 与 GPU；存储和网络是占位规格。</p>
+      <p class="muted tiny">在售商品必须关联模型、算力资源池，或明确的容量与带宽。</p>
     </article>
     <article class="hero-card">
       <div class="stat-kicker">绑定规则</div>
@@ -49,11 +49,11 @@
         </div>
         <div>
           <label>SKU 编码</label>
-          <input v-model="form.sku_code" required placeholder="sku-gpu-h100" autocomplete="off" />
+          <input v-model="form.sku_code" required placeholder="sku-gpu-h100" autocomplete="off" :disabled="!!form.id" />
         </div>
         <div>
           <label>类型</label>
-          <select v-model="form.resource_type" @change="onTypeChange">
+          <select v-model="form.resource_type" :disabled="form.lockShape" @change="onTypeChange">
             <option value="token">Token</option>
             <option value="compute">GPU</option>
             <option value="storage">存储</option>
@@ -62,17 +62,20 @@
         </div>
         <div>
           <label>计费</label>
-          <select v-model="form.billing_mode">
-            <option value="metered">按量</option>
+          <select v-model="form.billing_mode" :disabled="form.lockShape" @change="onBillChange">
+            <option v-if="form.resource_type === 'token' || form.resource_type === 'compute'" value="metered">按量</option>
             <option value="subscription">包月</option>
           </select>
         </div>
         <div>
-          <label>交付</label>
-          <select v-model="form.delivery_mode">
-            <option value="entitlement">权益开通</option>
-            <option value="provisioned">开通实例</option>
+          <label>计费单位</label>
+          <select v-model="form.bill_unit">
+            <option v-for="u in unitChoices" :key="u.value" :value="u.value">{{ u.label }}</option>
           </select>
+        </div>
+        <div>
+          <label>交付</label>
+          <input :value="form.resource_type === 'token' ? '权益开通' : '开通实例'" disabled />
         </div>
         <div>
           <label>状态</label>
@@ -81,12 +84,58 @@
             <option value="off_sale">下架</option>
           </select>
         </div>
-        <div style="grid-column: 1 / -1;">
-          <label>规格 JSON（可选）</label>
-          <input v-model="form.spec_text" placeholder='{"gpu_type":"H100","gpu_count":1}' autocomplete="off" />
+        <div v-if="form.resource_type === 'token' || form.resource_type === 'compute'" style="grid-column: 1 / -1;">
+          <label>关联模型</label>
+          <SearchSelect
+            v-model="form.public_model"
+            :options="modelOptions"
+            :required="form.status === 'on_sale'"
+            placeholder="选择已启用路由上的模型"
+            search-placeholder="搜索模型"
+          />
+          <p class="muted tiny" style="margin-top:6px;">
+            必须是路由页里已启用的模型。
+            <router-link class="usage-link" to="/routes">去配置路由</router-link>
+          </p>
+        </div>
+        <div v-if="form.resource_type === 'token'" style="grid-column: 1 / -1;">
+          <label class="inline-filter">
+            <input v-model="form.enforce_models" type="checkbox" />
+            购买后只允许调用这个模型
+          </label>
+        </div>
+        <div v-if="form.resource_type === 'compute'">
+          <label>算力资源池</label>
+          <SearchSelect
+            v-model="form.pool_id"
+            :options="poolOptions"
+            :required="form.status === 'on_sale'"
+            placeholder="选择启用中的资源池"
+            search-placeholder="搜索资源池"
+          />
+        </div>
+        <div v-if="form.resource_type === 'compute'">
+          <label>GPU 数量</label>
+          <input v-model.number="form.gpu_count" type="number" min="1" step="1" required />
+          <p class="muted tiny" style="margin-top:6px;">
+            卡型和上限跟资源池走，不能手填一套对不上的规格。
+            <router-link class="usage-link" to="/compute/pools">去看资源池</router-link>
+          </p>
+        </div>
+        <div v-if="form.resource_type === 'storage'">
+          <label>容量（GB）</label>
+          <input v-model.number="form.capacity_gb" type="number" min="1" step="1" required />
+        </div>
+        <div v-if="form.resource_type === 'network'">
+          <label>带宽（Mbps）</label>
+          <input v-model.number="form.bandwidth_mbps" type="number" min="1" step="1" required />
+        </div>
+        <div v-if="form.resource_type === 'storage' || form.resource_type === 'network'">
+          <label>可售库存</label>
+          <input v-model.number="form.stock" type="number" min="0" step="1" required />
         </div>
       </div>
-      <p class="muted tiny" style="margin-top:10px;">单价不在这里填。保存后到价格页用同一个 sku_code 发布版本，目录才会显示生效价。</p>
+      <p class="muted tiny" style="margin-top:10px;">{{ linkHint }} 单价不在这里填。保存后到价格页用同一个 sku_code 发布版本，目录才会显示生效价。</p>
       <div class="actions" style="margin-top:14px;">
         <button class="btn secondary" type="button" @click="editing = false">取消</button>
         <button class="btn" type="submit" :disabled="saving">保存</button>
@@ -102,6 +151,10 @@
             <div class="sku-type">{{ typeLabel(item.resource_type) }}</div>
             <div class="account-name">{{ item.name }}</div>
             <div class="muted tiny mono">{{ item.sku_code }} · {{ billLabel(item.billing_mode) }}</div>
+            <div class="tiny" :class="bindingOk(item) ? 'muted' : ''">
+              {{ bindingLabel(item) }}
+              <span v-if="item.status === 'on_sale' && !bindingOk(item)" class="badge warn">关联不完整</span>
+            </div>
           </div>
           <span class="badge" :class="item.status === 'on_sale' ? 'tone-available' : 'off'">
             {{ item.status === 'on_sale' ? '在售' : '已下架' }}
@@ -130,10 +183,13 @@
             >立即下单</button>
           </Can>
           <Can cap="sku.write">
+            <button class="btn link" type="button" @click="startEdit(item)">编辑</button>
             <button class="btn link" type="button" @click="toggleShelf(item)">
               {{ item.status === 'on_sale' ? '下架' : '重新上架' }}
             </button>
-            <button class="btn link" type="button" @click="remove(item)">删除</button>
+            <button v-if="item.deletable" class="btn link" type="button" @click="remove(item)">删除</button>
+            <router-link v-else-if="item.refs?.live" class="usage-link" to="/resources">去释放资源</router-link>
+            <span v-else class="muted tiny">先从套餐或绑定规则里去掉</span>
           </Can>
           <Can cap="price.publish">
             <router-link class="usage-link" to="/prices">改价</router-link>
@@ -146,7 +202,7 @@
   <div v-if="checkout" class="checkout-mask" @click.self="checkout = null">
     <section class="card checkout-panel">
       <h2 class="section-label" style="margin-top:0;">确认开通清单</h2>
-      <p class="muted tiny">按量 SKU 开通款为 0，之后按用量扣费。包月规格会从账户余额扣除。必须绑定的网络/存储会自动加入。</p>
+      <p class="muted tiny">按量 SKU 开通款为 0，之后按用量扣费。包月开通费含在应付金额里：支付后入账，开通时扣回同一笔，不会再从原有余额扣一次。必须绑定的网络/存储会自动加入。</p>
       <div v-if="canPickTenant" style="margin:12px 0;">
         <label>开通到哪个租户</label>
         <TenantSelect v-model="checkoutTenant" :tenants="tenants" required placeholder="选择租户" />
@@ -175,7 +231,10 @@ import { useRouter } from 'vue-router'
 import { api } from '../api'
 import { hasCap, session } from '../auth'
 import Can from '../components/Can.vue'
+import SearchSelect from '../components/SearchSelect.vue'
 import TenantSelect from '../components/TenantSelect.vue'
+import { BILL_UNITS, billUnitLabel, defaultBillUnit } from '../bill-unit'
+import { toMillionPrice } from '../token-price'
 
 const router = useRouter()
 const items = ref([])
@@ -193,18 +252,60 @@ const editing = ref(false)
 const saving = ref(false)
 const canPickTenant = computed(() => hasCap('tenant.read') && session.data_scope?.type !== 'tenant')
 
+const targets = ref({ models: [], pools: [] })
+const targetsLoaded = ref(false)
+
 function emptyForm() {
   return {
+    id: 0,
     sku_code: '',
     name: '',
     resource_type: 'compute',
     billing_mode: 'metered',
+    bill_unit: 'gpu_second',
     delivery_mode: 'provisioned',
     status: 'on_sale',
-    spec_text: '',
+    public_model: '',
+    pool_id: '',
+    gpu_count: 1,
+    capacity_gb: 100,
+    bandwidth_mbps: 1000,
+    stock: 50,
+    enforce_models: false,
+    lockShape: false,
   }
 }
 const form = ref(emptyForm())
+const modelOptions = computed(() => {
+  const models = targets.value.models || []
+  const opts = models.map((m) => ({ value: m, label: m }))
+  const cur = form.value.public_model
+  if (cur && !models.includes(cur)) opts.unshift({ value: cur, label: cur, hint: '路由未启用' })
+  return opts
+})
+const poolOptions = computed(() => {
+  const pools = targets.value.pools || []
+  const opts = pools.map((p) => ({
+    value: String(p.id),
+    label: p.name || `资源池 #${p.id}`,
+    hint: `${p.gpu_type || '未标卡型'} · 可用 ${p.available ?? 0}/${p.capacity ?? 0}`,
+  }))
+  const cur = String(form.value.pool_id || '')
+  if (cur && !opts.some((o) => o.value === cur)) {
+    opts.unshift({ value: cur, label: `资源池 #${cur}`, hint: '未启用或不存在' })
+  }
+  return opts
+})
+const linkHint = computed(() => {
+  if (form.value.resource_type === 'token') return '在售时必须关联已启用的模型。推理按这个模型计费。'
+  if (form.value.resource_type === 'compute') return '在售时必须关联启用中的算力资源池和模型。下单时再按资源池剩余卡数校验。'
+  if (form.value.resource_type === 'storage') return '平台没有独立存储池，开通时按这里的容量创建。在售时容量和库存都要填写。'
+  return '平台没有独立带宽池，开通时按这里的带宽创建。在售时带宽和库存都要填写。'
+})
+const unitChoices = computed(() => {
+  const preferred = defaultBillUnit(form.value.resource_type, form.value.billing_mode)
+  return BILL_UNITS.filter((u) => u.value === preferred)
+})
 
 const filtered = computed(() => {
   const q = keyword.value.trim().toLowerCase()
@@ -236,16 +337,14 @@ function priceText(item) {
   const p = item.price || {}
   if (!p.has_published) return '待发布'
   if (item.billing_mode === 'metered' && Number(p.unit_price || 0) > 0) return formatMoney(p.unit_price)
-  if (item.resource_type === 'token') return `${formatMoney(p.input_price)} / ${formatMoney(p.output_price)}`
+  if (item.resource_type === 'token') return `${toMillionPrice(p.input_price)} / ${toMillionPrice(p.output_price)}`
   if (Number(p.unit_price || 0) > 0) return formatMoney(p.unit_price)
   return '按量计费'
 }
 function priceUnit(item) {
   if (!item.price?.has_published) return ''
-  if (item.resource_type === 'token') return '/ 1K tokens'
-  if (item.billing_mode === 'subscription') return '/ 月'
-  if (item.resource_type === 'compute') return '/ GPU·秒'
-  return ''
+  const label = item.bill_unit_label || billUnitLabel(item.bill_unit)
+  return label ? `/ ${label}` : ''
 }
 function invPct(item) {
   const cap = item.inventory?.capacity || 0
@@ -312,6 +411,7 @@ async function toggleShelf(item) {
       resource_type: item.resource_type,
       delivery_mode: item.delivery_mode,
       billing_mode: item.billing_mode,
+      bill_unit: item.bill_unit,
       spec: item.spec,
       status: item.status === 'on_sale' ? 'off_sale' : 'on_sale',
     })
@@ -322,36 +422,164 @@ async function toggleShelf(item) {
   }
 }
 
+function specOf(item) {
+  const s = item?.spec
+  if (!s || typeof s !== 'object' || Array.isArray(s)) return {}
+  return s
+}
+
+function listedModel(name) {
+  if (!name || !targetsLoaded.value) return true
+  return (targets.value.models || []).includes(name)
+}
+
+function listedPool(id) {
+  if (!id || !targetsLoaded.value) return true
+  return (targets.value.pools || []).some((p) => String(p.id) === String(id))
+}
+
+function bindingLabel(item) {
+  const s = specOf(item)
+  if (item.resource_type === 'token') {
+    const model = s.public_model || s.model || (Array.isArray(s.models) ? s.models[0] : '')
+    if (!model) return '未关联模型'
+    return listedModel(model) ? `模型 ${model}` : `模型 ${model}（路由未启用）`
+  }
+  if (item.resource_type === 'compute') {
+    if (!s.pool_id) return '未关联算力资源池'
+    const model = s.model || s.public_model || ''
+    const poolText = listedPool(s.pool_id) ? `资源池 #${s.pool_id}` : `资源池 #${s.pool_id}（未启用）`
+    const cards = `${s.gpu_type || '资源池'} × ${s.gpu_count || 1}`
+    const modelText = !model ? '' : listedModel(model) ? ` · 模型 ${model}` : ` · 模型 ${model}（路由未启用）`
+    return `${poolText} · ${cards}${modelText}`
+  }
+  if (item.resource_type === 'storage') {
+    if (!s.capacity_gb) return '未填写存储容量'
+    return `容量 ${s.capacity_gb} GB · 库存 ${s.stock ?? '—'}`
+  }
+  if (!s.bandwidth_mbps) return '未填写带宽'
+  return `带宽 ${s.bandwidth_mbps} Mbps · 库存 ${s.stock ?? '—'}`
+}
+
+function bindingOk(item) {
+  if (item.status !== 'on_sale') return true
+  const s = specOf(item)
+  if (item.resource_type === 'token') {
+    const model = s.public_model || s.model || (Array.isArray(s.models) ? s.models[0] : '')
+    return !!model && listedModel(model)
+  }
+  if (item.resource_type === 'compute') {
+    const model = s.model || s.public_model
+    return !!s.pool_id && listedPool(s.pool_id) && !!model && listedModel(model) && Number(s.gpu_count) > 0
+  }
+  if (item.resource_type === 'storage') return Number(s.capacity_gb) > 0 && s.stock != null
+  if (item.resource_type === 'network') return Number(s.bandwidth_mbps) > 0 && s.stock != null
+  return true
+}
+
 function startCreate() {
   error.value = ''
   notice.value = ''
   form.value = emptyForm()
   editing.value = true
+  loadTargets()
+}
+
+function startEdit(item) {
+  const s = specOf(item)
+  error.value = ''
+  notice.value = ''
+  form.value = {
+    ...emptyForm(),
+    id: item.id,
+    sku_code: item.sku_code,
+    name: item.name,
+    resource_type: item.resource_type,
+    billing_mode: item.billing_mode,
+    bill_unit: item.bill_unit || defaultBillUnit(item.resource_type, item.billing_mode),
+    delivery_mode: item.resource_type === 'token' ? 'entitlement' : 'provisioned',
+    status: item.status,
+    public_model: s.public_model || s.model || (Array.isArray(s.models) ? s.models[0] : '') || '',
+    pool_id: s.pool_id ? String(s.pool_id) : '',
+    gpu_count: s.gpu_count || 1,
+    capacity_gb: s.capacity_gb || 100,
+    bandwidth_mbps: s.bandwidth_mbps || 1000,
+    stock: s.stock == null ? 50 : Number(s.stock),
+    enforce_models: !!s.enforce_models,
+    lockShape: !!(item.refs && (item.refs.orders || item.refs.instances)),
+  }
+  editing.value = true
+  loadTargets()
 }
 
 function onTypeChange() {
   if (form.value.resource_type === 'token') {
     form.value.billing_mode = 'metered'
     form.value.delivery_mode = 'entitlement'
-    return
-  }
-  if (form.value.resource_type === 'compute') {
+  } else if (form.value.resource_type === 'compute') {
     form.value.billing_mode = 'metered'
     form.value.delivery_mode = 'provisioned'
-    return
+  } else {
+    form.value.billing_mode = 'subscription'
+    form.value.delivery_mode = 'provisioned'
   }
-  form.value.billing_mode = 'subscription'
-  form.value.delivery_mode = 'provisioned'
+  onBillChange()
 }
 
-function parseSpec(text) {
-  const t = (text || '').trim()
-  if (!t) return {}
-  const obj = JSON.parse(t)
-  if (typeof obj !== 'object' || Array.isArray(obj) || obj == null) {
-    throw new Error('规格必须是 JSON 对象')
+function onBillChange() {
+  const choices = unitChoices.value.map((u) => u.value)
+  if (!choices.includes(form.value.bill_unit)) {
+    form.value.bill_unit = defaultBillUnit(form.value.resource_type, form.value.billing_mode)
   }
-  return obj
+}
+
+function buildSpec() {
+  const f = form.value
+  const onSale = f.status === 'on_sale'
+  if (f.resource_type === 'token') {
+    if (onSale && !f.public_model) throw new Error('请选择已启用路由上的模型')
+    if (!f.public_model) return {}
+    const spec = { public_model: f.public_model, model: f.public_model, models: [f.public_model] }
+    if (f.enforce_models) spec.enforce_models = true
+    return spec
+  }
+  if (f.resource_type === 'compute') {
+    if (onSale && !f.pool_id) throw new Error('请选择启用中的算力资源池')
+    if (onSale && !f.public_model) throw new Error('请选择开通实例时使用的模型')
+    if (onSale && (!Number.isInteger(Number(f.gpu_count)) || Number(f.gpu_count) < 1)) {
+      throw new Error('GPU 数量必须是大于 0 的整数')
+    }
+    const pool = (targets.value.pools || []).find((p) => String(p.id) === String(f.pool_id))
+    const spec = {}
+    if (f.pool_id) spec.pool_id = Number(f.pool_id)
+    if (Number(f.gpu_count) > 0) spec.gpu_count = Number(f.gpu_count)
+    if (pool?.gpu_type) spec.gpu_type = pool.gpu_type
+    if (f.public_model) {
+      spec.model = f.public_model
+      spec.public_model = f.public_model
+    }
+    return spec
+  }
+  if (f.resource_type === 'storage') {
+    if (onSale && !(Number(f.capacity_gb) > 0)) throw new Error('请填写大于 0 的存储容量')
+    if (onSale && (f.stock == null || Number(f.stock) < 0)) throw new Error('请填写大于等于 0 的可售库存')
+    return { capacity_gb: Number(f.capacity_gb) || 0, stock: Number(f.stock) || 0 }
+  }
+  if (onSale && !(Number(f.bandwidth_mbps) > 0)) throw new Error('请填写大于 0 的带宽')
+  if (onSale && (f.stock == null || Number(f.stock) < 0)) throw new Error('请填写大于等于 0 的可售库存')
+  return { bandwidth_mbps: Number(f.bandwidth_mbps) || 0, stock: Number(f.stock) || 0 }
+}
+
+async function loadTargets() {
+  try {
+    const data = await api.catalogTargets()
+    targets.value = { models: data.models || [], pools: data.pools || [] }
+    targetsLoaded.value = true
+  } catch (e) {
+    targets.value = { models: [], pools: [] }
+    targetsLoaded.value = false
+    if (!error.value) error.value = e.message
+  }
 }
 
 async function save() {
@@ -359,17 +587,24 @@ async function save() {
   error.value = ''
   notice.value = ''
   try {
-    await api.createSKU({
+    const body = {
       sku_code: form.value.sku_code,
       name: form.value.name,
       resource_type: form.value.resource_type,
-      delivery_mode: form.value.delivery_mode,
+      delivery_mode: form.value.resource_type === 'token' ? 'entitlement' : 'provisioned',
       billing_mode: form.value.billing_mode,
+      bill_unit: form.value.bill_unit,
       status: form.value.status,
-      spec: parseSpec(form.value.spec_text),
-    })
+      spec: buildSpec(),
+    }
+    if (form.value.id) {
+      await api.updateSKU(form.value.id, body)
+      notice.value = '已保存关联。在售商品会按模型、资源池或容量规格开通。'
+    } else {
+      await api.createSKU(body)
+      notice.value = '已创建 SKU。到价格页用同一个编码发布单价后，目录才会显示价格。'
+    }
     editing.value = false
-    notice.value = '已创建 SKU。到价格页用同一个编码发布单价后，目录才会显示价格。'
     await reload()
   } catch (e) {
     error.value = e.message
@@ -379,7 +614,7 @@ async function save() {
 }
 
 async function remove(item) {
-  if (!confirm(`删除 SKU「${item.name}」？已被套餐、订单或实例引用时无法删除。`)) return
+  if (!confirm(`删除 SKU「${item.name}」？历史订单仍保留商品编码。未释放的资源需要先到「我的资源」释放。`)) return
   error.value = ''
   notice.value = ''
   try {
@@ -395,6 +630,6 @@ onMounted(async () => {
   if (hasCap('tenant.read')) {
     try { tenants.value = (await api.listTenants()).items || [] } catch { tenants.value = [] }
   }
-  await reload()
+  await Promise.all([reload(), loadTargets()])
 })
 </script>

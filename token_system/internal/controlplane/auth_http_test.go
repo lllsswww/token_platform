@@ -156,6 +156,21 @@ func TestMeAndForbiddenWrite(t *testing.T) {
 	if replay.Code != http.StatusForbidden || !strings.Contains(replay.Body.String(), "metering.replay") {
 		t.Fatalf("replay status=%d body=%s", replay.Code, replay.Body.String())
 	}
+	idp := doJSON(r, http.MethodPost, "/api/v1/iam/idps", `{"name":"x","type":"oidc","issuer":"http://127.0.0.1","client_id":"x","client_secret":"s"}`, cks)
+	if idp.Code != http.StatusForbidden || !strings.Contains(idp.Body.String(), "iam.idp.write") {
+		t.Fatalf("idp status=%d body=%s", idp.Code, idp.Body.String())
+	}
+}
+
+func TestAuthMethodsIsPublic(t *testing.T) {
+	r := testCP(auth.Identity{User: auth.UserInfo{ID: 1, Name: "admin"}}, "secret1")
+	w := doJSON(r, http.MethodGet, "/api/v1/auth/methods", "", nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), "local_enabled") {
+		t.Fatalf("body=%s", w.Body.String())
+	}
 }
 
 func TestLoginSuccessSetsHttpOnlyCookie(t *testing.T) {

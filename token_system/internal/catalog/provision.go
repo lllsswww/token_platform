@@ -81,9 +81,6 @@ func (s *Service) RunProvisioning(ctx context.Context, order PaidOrder) error {
 		if !ok {
 			return fmt.Errorf("%w: %s", ErrNotFound, plan[i].SKUCode)
 		}
-		if sku.Status == StatusOffSale {
-			return fmt.Errorf("%w: %s", ErrOffShelf, sku.SKUCode)
-		}
 		plan[i].SKUID = sku.ID
 		plan[i].Name = sku.Name
 		plan[i].ResourceType = sku.ResourceType
@@ -93,6 +90,9 @@ func (s *Service) RunProvisioning(ctx context.Context, order PaidOrder) error {
 			plan[i].Quantity = decimal.NewFromInt(1)
 		}
 		plan[i].QuantityStr = plan[i].Quantity.String()
+		if plan[i].Amount.GreaterThan(decimal.Zero) {
+			plan[i].AmountStr = plan[i].Amount.StringFixed(8)
+		}
 	}
 	raw, _ := json.Marshal(plan)
 	job := Job{
@@ -159,6 +159,13 @@ type sagaStep struct {
 }
 
 func (s *Service) execute(ctx context.Context, job Job, plan []PlanItem, byCode map[string]SKU) error {
+	for i := range plan {
+		if plan[i].Amount.IsZero() && strings.TrimSpace(plan[i].AmountStr) != "" {
+			if d, err := decimal.NewFromString(plan[i].AmountStr); err == nil {
+				plan[i].Amount = d
+			}
+		}
+	}
 	now := s.now()
 	job.Status = JobProvisioning
 	job.StartedAt = now
@@ -245,14 +252,10 @@ func (s *Service) execute(ctx context.Context, job Job, plan []PlanItem, byCode 
 		return fail(err)
 	}
 
-	if s.Billing != nil {
-		for _, inst := range created {
-			sku := byCode[inst.SKUCode]
-			if err := s.chargeSubscription(ctx, job.TenantID, sku, inst); err != nil {
-				return fail(err)
-			}
-		}
+	if err := s.settlePrepaid(ctx, job, plan); err != nil {
+		return fail(err)
 	}
+	s.grantBundleCredits(ctx, job)
 
 	job.Status = JobActive
 	job.FinishedAt = s.now()
@@ -375,65 +378,97 @@ func (s *Service) reserveStock(ctx context.Context, sku SKU, item PlanItem) erro
 	if sku.ResourceType == TypeCompute {
 		return nil
 	}
-	spec := ParseSpec(sku.SpecJSON)
-	if spec.Stock == nil {
-		return nil
-	}
-	need := 1
-	if item.Quantity.GreaterThan(decimal.NewFromInt(1)) {
-		need = int(item.Quantity.IntPart())
-	}
-	if *spec.Stock < need {
-		return fmt.Errorf("%w: %s stock=%d need=%d", ErrInventory, sku.SKUCode, *spec.Stock, need)
-	}
-	left := *spec.Stock - need
-	spec.Stock = &left
-	raw, _ := json.Marshal(spec)
-	_, err := s.Store.DB.ExecContext(ctx, `UPDATE resource_sku SET spec_json = ? WHERE id = ?`, raw, sku.ID)
-	return err
+	return s.adjustSKUStock(ctx, sku.ID, -stockNeed(item.Quantity))
 }
 
 func (s *Service) releaseStock(ctx context.Context, sku SKU, item PlanItem) error {
-	cur, err := s.Store.GetSKU(ctx, sku.ID)
+	if sku.ResourceType == TypeCompute {
+		return nil
+	}
+	return s.adjustSKUStock(ctx, sku.ID, stockNeed(item.Quantity))
+}
+
+func (s *Service) adjustSKUStock(ctx context.Context, skuID int64, delta int) error {
+	if s == nil || s.Store == nil || s.Store.DB == nil || skuID <= 0 || delta == 0 {
+		return nil
+	}
+	tx, err := s.Store.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
-	spec := ParseSpec(cur.SpecJSON)
-	if spec.Stock == nil {
-		return nil
+	defer func() { _ = tx.Rollback() }()
+	var raw sql.NullString
+	if err := tx.QueryRowContext(ctx, `SELECT spec_json FROM resource_sku WHERE id = ? FOR UPDATE`, skuID).Scan(&raw); err != nil {
+		return err
 	}
-	need := 1
-	if item.Quantity.GreaterThan(decimal.NewFromInt(1)) {
-		need = int(item.Quantity.IntPart())
+	next, err := adjustStockJSON(json.RawMessage(raw.String), delta)
+	if err != nil {
+		return err
 	}
-	left := *spec.Stock + need
-	spec.Stock = &left
-	raw, _ := json.Marshal(spec)
-	_, err = s.Store.DB.ExecContext(ctx, `UPDATE resource_sku SET spec_json = ? WHERE id = ?`, raw, sku.ID)
-	return err
+	if _, err := tx.ExecContext(ctx, `UPDATE resource_sku SET spec_json = ? WHERE id = ?`, next, skuID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
-func (s *Service) chargeSubscription(ctx context.Context, tenantID int64, sku SKU, inst Instance) error {
-	if sku.BillingMode != BillSubscription {
+// settlePrepaid deducts the amount already priced on the paid order.
+// Request ids are stable per order line, so a retry does not charge the line again.
+func (s *Service) settlePrepaid(ctx context.Context, job Job, plan []PlanItem) error {
+	if s == nil || s.Billing == nil {
 		return nil
 	}
-	price, err := s.Store.EffectivePriceBySKU(ctx, sku.SKUCode, s.now())
-	if err != nil || !price.HasPublished {
-		return nil
+	for _, it := range plan {
+		if it.BillingMode != BillSubscription || it.OrderItemID <= 0 || !it.Amount.GreaterThan(decimal.Zero) {
+			continue
+		}
+		kind := it.ResourceType
+		if kind == "" {
+			kind = TypeCompute
+		}
+		price, _ := s.Store.EffectivePriceBySKU(ctx, it.SKUCode, s.now())
+		if err := s.Billing.DirectCharge(ctx, DirectChargeReq{
+			TenantID:     job.TenantID,
+			RequestID:    fmt.Sprintf("%s:%s:%d", kind, job.OrderID, it.OrderItemID),
+			SKUCode:      it.SKUCode,
+			Kind:         kind,
+			Amount:       it.Amount,
+			PriceVersion: price.Version,
+			Strict:       true,
+			CashOnly:     true,
+		}); err != nil {
+			return err
+		}
 	}
-	amt := CheckoutUnit(sku.BillingMode, price)
+	return nil
+}
+
+func (s *Service) grantBundleCredits(ctx context.Context, job Job) {
+	if s == nil || s.Credits == nil || job.TenantID <= 0 {
+		return
+	}
+	var items []PlanItem
+	if len(job.PlanJSON) > 0 {
+		_ = json.Unmarshal(job.PlanJSON, &items)
+	}
+	amt := decimal.Zero
+	for _, it := range items {
+		if it.ResourceType != TypeToken || it.BillingMode != BillMetered {
+			continue
+		}
+		if it.Amount.GreaterThan(decimal.Zero) {
+			amt = amt.Add(it.Amount)
+		}
+	}
 	if amt.LessThanOrEqual(decimal.Zero) {
-		return nil
+		return
 	}
-	kind := sku.ResourceType
-	return s.Billing.DirectCharge(ctx, DirectChargeReq{
-		TenantID:     tenantID,
-		RequestID:    kind + ":" + inst.InstanceID + ":setup",
-		SKUCode:      sku.SKUCode,
-		Kind:         kind,
-		Amount:       amt,
-		PriceVersion: price.Version,
-		Strict:       true,
+	expire := s.now().AddDate(0, 1, 0)
+	_ = s.Credits.GrantWallet(ctx, GrantWalletReq{
+		TenantID:  job.TenantID,
+		Kind:      "bundle",
+		Remaining: amt,
+		Currency:  "CNY",
+		ExpireAt:  expire,
 	})
 }
 

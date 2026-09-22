@@ -48,6 +48,15 @@
             @click="retry(row)"
           >重试</button>
         </Can>
+        <Can cap="provisioning.release">
+          <button
+            v-if="row.status === 'ACTIVE' && hasRunning(row)"
+            class="btn secondary btn-sm"
+            type="button"
+            :disabled="busy === row.provisioning_id"
+            @click="release(row)"
+          >释放资源</button>
+        </Can>
         <router-link class="usage-link" to="/resources">我的资源</router-link>
       </div>
     </article>
@@ -76,6 +85,9 @@ function jobClass(s) {
   if (s === 'FAILED' || s === 'ROLLED_BACK') return 'danger-badge'
   return 'warn'
 }
+function hasRunning(row) {
+  return (row.instances || []).some((x) => x.status && x.status !== 'RELEASED')
+}
 function formatTime(iso) {
   if (!iso) return ''
   const d = new Date(iso)
@@ -100,6 +112,22 @@ async function retry(row) {
   try {
     await api.retryProvisioning(row.provisioning_id)
     notice.value = '已重试'
+    await reload()
+  } catch (e) {
+    error.value = e.message
+  } finally {
+    busy.value = ''
+  }
+}
+
+async function release(row) {
+  if (!window.confirm(`释放订单 ${row.order_id} 开通的全部实例？GPU 卡退回计算池，订单不退款。`)) return
+  busy.value = row.provisioning_id
+  error.value = ''
+  notice.value = ''
+  try {
+    await api.releaseProvisioning(row.provisioning_id)
+    notice.value = '已释放本次开通的资源'
     await reload()
   } catch (e) {
     error.value = e.message

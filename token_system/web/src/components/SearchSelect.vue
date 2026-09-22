@@ -34,7 +34,8 @@
       @keydown="onKey"
     >
       <span v-if="selected" class="search-select-value">
-        <FlagMark v-if="selected.flag" :code="selected.flag" />
+        <PspMark v-if="selected.icon" :code="selected.icon" />
+        <FlagMark v-else-if="selected.flag" :code="selected.flag" />
         <span class="search-select-text">{{ selected.label }}</span>
         <span v-if="selected.hint" class="search-select-hint">{{ selected.hint }}</span>
       </span>
@@ -88,7 +89,8 @@
             @mouseenter="active = i"
             @mousedown.prevent="pick(opt)"
           >
-            <FlagMark v-if="opt.flag" :code="opt.flag" />
+            <PspMark v-if="opt.icon" :code="opt.icon" />
+            <FlagMark v-else-if="opt.flag" :code="opt.flag" />
             <span class="search-select-text">{{ opt.label }}</span>
             <span v-if="opt.hint" class="search-select-hint">{{ opt.hint }}</span>
           </li>
@@ -102,6 +104,7 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import FlagMark from './FlagMark.vue'
+import PspMark from './PspMark.vue'
 
 let seq = 0
 

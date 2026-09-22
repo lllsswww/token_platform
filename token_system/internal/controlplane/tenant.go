@@ -15,6 +15,7 @@ type tenantWrite struct {
 	Name               string `json:"name"`
 	Status             string `json:"status"`
 	BillingCycle       string `json:"billing_cycle"`
+	MeteringWindow     string `json:"metering_window"`
 	SettlementCurrency string `json:"settlement_currency"`
 }
 
@@ -76,6 +77,7 @@ func (s *Server) createTenant(c *gin.Context) {
 		Name:               name,
 		Status:             store.TenantActive,
 		BillingCycle:       store.NormalizeBillingCycle(in.BillingCycle),
+		MeteringWindow:     store.NormalizeMeteringWindow(in.MeteringWindow),
 		SettlementCurrency: normalizeCurrency(in.SettlementCurrency),
 		BillingMode:        store.TenantPrepaid,
 	})
@@ -119,6 +121,7 @@ func (s *Server) updateTenant(c *gin.Context) {
 		ID:                 id,
 		Name:               name,
 		BillingCycle:       store.NormalizeBillingCycle(in.BillingCycle),
+		MeteringWindow:     store.NormalizeMeteringWindow(in.MeteringWindow),
 		SettlementCurrency: normalizeCurrency(in.SettlementCurrency),
 	}); err != nil {
 		notFoundOr500(c, err)

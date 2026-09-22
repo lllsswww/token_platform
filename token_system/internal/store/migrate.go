@@ -17,6 +17,7 @@ func (s *Store) migrateColumns() error {
 		{"usage_event", "sku_code", "ALTER TABLE usage_event ADD COLUMN sku_code VARCHAR(64) NULL"},
 		{"usage_event", "resource_id", "ALTER TABLE usage_event ADD COLUMN resource_id VARCHAR(64) NULL"},
 		{"tenant", "billing_cycle", "ALTER TABLE tenant ADD COLUMN billing_cycle VARCHAR(16) NOT NULL DEFAULT 'monthly'"},
+		{"tenant", "metering_window", "ALTER TABLE tenant ADD COLUMN metering_window VARCHAR(16) NOT NULL DEFAULT 'hourly'"},
 		{"tenant", "settlement_currency", "ALTER TABLE tenant ADD COLUMN settlement_currency VARCHAR(8) NOT NULL DEFAULT 'CNY'"},
 		{"knowledge_base", "system_prompt", "ALTER TABLE knowledge_base ADD COLUMN system_prompt TEXT NULL"},
 		{"order_item", "sku_id", "ALTER TABLE order_item ADD COLUMN sku_id BIGINT NULL"},
@@ -36,8 +37,12 @@ func (s *Store) migrateColumns() error {
 		{"tenant", "grace_days", "ALTER TABLE tenant ADD COLUMN grace_days INT NULL"},
 		{"tenant", "grace_until", "ALTER TABLE tenant ADD COLUMN grace_until DATETIME(3) NULL"},
 		{"tenant", "status_reason", "ALTER TABLE tenant ADD COLUMN status_reason VARCHAR(16) NULL"},
+		{"resource_sku", "bill_unit", "ALTER TABLE resource_sku ADD COLUMN bill_unit VARCHAR(32) NOT NULL DEFAULT 'million_tokens'"},
 		{"billing_record", "due_at", "ALTER TABLE billing_record ADD COLUMN due_at DATETIME(3) NULL"},
 		{"billing_record", "overdue_at", "ALTER TABLE billing_record ADD COLUMN overdue_at DATETIME(3) NULL"},
+		{"admin_user", "idp_id", "ALTER TABLE admin_user ADD COLUMN idp_id BIGINT NULL"},
+		{"admin_user", "idp_sub", "ALTER TABLE admin_user ADD COLUMN idp_sub VARCHAR(255) NULL"},
+		{"admin_user", "email", "ALTER TABLE admin_user ADD COLUMN email VARCHAR(255) NULL"},
 	}
 	for _, a := range adds {
 		ok, err := s.hasColumn(a.table, a.column)
@@ -54,13 +59,91 @@ func (s *Store) migrateColumns() error {
 	if err := s.ensureTokenBlacklistTable(); err != nil {
 		return err
 	}
+	if err := s.ensureCreditWalletTable(); err != nil {
+		return err
+	}
 	if err := s.migrateDisabledTenants(); err != nil {
 		return err
 	}
 	if err := s.backfillBillDueAt(); err != nil {
 		return err
 	}
+	if err := s.splitMeteringFromInvoice(); err != nil {
+		return err
+	}
+	if err := s.backfillSKUBillUnit(); err != nil {
+		return err
+	}
+	if err := s.migrateAdminUserSSO(); err != nil {
+		return err
+	}
+	if err := s.ensureAuthIdPTables(); err != nil {
+		return err
+	}
 	return s.relaxKBPublicModel()
+}
+
+func (s *Store) migrateAdminUserSSO() error {
+	ok, err := s.hasColumn("admin_user", "password_hash")
+	if err != nil || !ok {
+		return err
+	}
+	if _, err := s.DB.Exec(`ALTER TABLE admin_user MODIFY COLUMN password_hash VARCHAR(255) NULL`); err != nil {
+		return fmt.Errorf("migrate admin_user.password_hash null: %w", err)
+	}
+	hasIdx, err := s.hasIndex("admin_user", "uk_admin_user_idp")
+	if err != nil {
+		return err
+	}
+	if !hasIdx {
+		if _, err := s.DB.Exec(`ALTER TABLE admin_user ADD UNIQUE KEY uk_admin_user_idp (idp_id, idp_sub)`); err != nil {
+			return fmt.Errorf("migrate admin_user.uk_admin_user_idp: %w", err)
+		}
+	}
+	return nil
+}
+
+func (s *Store) ensureAuthIdPTables() error {
+	ok, err := s.hasTable("auth_idp")
+	if err != nil {
+		return err
+	}
+	if !ok {
+		if _, err := s.DB.Exec(`
+			CREATE TABLE IF NOT EXISTS auth_idp (
+			  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+			  name VARCHAR(128) NOT NULL,
+			  type VARCHAR(16) NOT NULL,
+			  issuer VARCHAR(512) NULL,
+			  client_id VARCHAR(255) NULL,
+			  client_secret_ref VARCHAR(512) NULL,
+			  status VARCHAR(16) NOT NULL DEFAULT 'enabled',
+			  extra JSON NULL,
+			  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+			  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+			  UNIQUE KEY uk_auth_idp_name (name)
+			) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`); err != nil {
+			return fmt.Errorf("migrate auth_idp: %w", err)
+		}
+	}
+	ok, err = s.hasTable("auth_idp_role_map")
+	if err != nil || ok {
+		return err
+	}
+	_, err = s.DB.Exec(`
+		CREATE TABLE IF NOT EXISTS auth_idp_role_map (
+		  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+		  idp_id BIGINT NOT NULL,
+		  external_group VARCHAR(255) NOT NULL,
+		  role_code VARCHAR(64) NOT NULL,
+		  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+		  UNIQUE KEY uk_idp_group (idp_id, external_group),
+		  CONSTRAINT fk_idp_map_idp FOREIGN KEY (idp_id) REFERENCES auth_idp (id)
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`)
+	if err != nil {
+		return fmt.Errorf("migrate auth_idp_role_map: %w", err)
+	}
+	return nil
 }
 
 func (s *Store) migrateDisabledTenants() error {
@@ -85,6 +168,70 @@ func (s *Store) backfillBillDueAt() error {
 		WHERE due_at IS NULL AND status IN ('billed', 'issued') AND paid_at IS NULL`)
 	if err != nil {
 		return fmt.Errorf("migrate billing_record.due_at backfill: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) splitMeteringFromInvoice() error {
+	ok, err := s.hasColumn("tenant", "metering_window")
+	if err != nil || !ok {
+		return err
+	}
+	_, err = s.DB.Exec(`
+		UPDATE tenant
+		SET metering_window = billing_cycle,
+		    billing_cycle = 'daily'
+		WHERE billing_cycle IN ('minutely', 'hourly')`)
+	if err != nil {
+		return fmt.Errorf("migrate tenant metering_window split: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) backfillSKUBillUnit() error {
+	ok, err := s.hasColumn("resource_sku", "bill_unit")
+	if err != nil || !ok {
+		return err
+	}
+	stmts := []string{
+		`UPDATE resource_sku SET bill_unit = 'million_tokens' WHERE resource_type = 'token' AND (bill_unit = '' OR bill_unit = 'million_tokens')`,
+		`UPDATE resource_sku SET bill_unit = 'gpu_second' WHERE resource_type = 'compute' AND billing_mode = 'metered' AND (bill_unit = '' OR bill_unit = 'million_tokens')`,
+		`UPDATE resource_sku SET bill_unit = 'month' WHERE resource_type = 'compute' AND billing_mode = 'subscription' AND (bill_unit = '' OR bill_unit = 'million_tokens')`,
+		`UPDATE resource_sku SET bill_unit = 'gb' WHERE resource_type = 'storage' AND billing_mode = 'metered' AND (bill_unit = '' OR bill_unit = 'million_tokens')`,
+		`UPDATE resource_sku SET bill_unit = 'gb_month' WHERE resource_type = 'storage' AND billing_mode = 'subscription' AND (bill_unit = '' OR bill_unit = 'million_tokens')`,
+		`UPDATE resource_sku SET bill_unit = 'mbps' WHERE resource_type = 'network' AND billing_mode = 'metered' AND (bill_unit = '' OR bill_unit = 'million_tokens')`,
+		`UPDATE resource_sku SET bill_unit = 'month' WHERE resource_type = 'network' AND billing_mode = 'subscription' AND (bill_unit = '' OR bill_unit = 'million_tokens')`,
+	}
+	for _, q := range stmts {
+		if _, err := s.DB.Exec(q); err != nil {
+			return fmt.Errorf("migrate resource_sku.bill_unit: %w", err)
+		}
+	}
+	return nil
+}
+
+func (s *Store) ensureCreditWalletTable() error {
+	ok, err := s.hasTable("credit_wallet")
+	if err != nil || ok {
+		return err
+	}
+	_, err = s.DB.Exec(`
+		CREATE TABLE IF NOT EXISTS credit_wallet (
+		  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+		  tenant_id BIGINT NOT NULL,
+		  kind VARCHAR(16) NOT NULL,
+		  bundle_id BIGINT NULL,
+		  remaining DECIMAL(20,8) NOT NULL DEFAULT 0,
+		  currency VARCHAR(8) NOT NULL DEFAULT 'CNY',
+		  expire_at DATETIME(3) NOT NULL,
+		  status VARCHAR(16) NOT NULL DEFAULT 'active',
+		  version BIGINT NOT NULL DEFAULT 0,
+		  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+		  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+		  INDEX idx_credit_wallet_tenant (tenant_id, status, expire_at)
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`)
+	if err != nil {
+		return fmt.Errorf("migrate credit_wallet: %w", err)
 	}
 	return nil
 }
@@ -131,6 +278,15 @@ func (s *Store) hasTable(table string) (bool, error) {
 	err := s.DB.QueryRow(`
 		SELECT COUNT(*) FROM information_schema.TABLES
 		WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?`, table).Scan(&n)
+	return n > 0, err
+}
+
+func (s *Store) hasIndex(table, index string) (bool, error) {
+	var n int
+	err := s.DB.QueryRow(`
+		SELECT COUNT(*) FROM information_schema.STATISTICS
+		WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND INDEX_NAME = ?`,
+		table, index).Scan(&n)
 	return n > 0, err
 }
 

@@ -16,6 +16,7 @@ var (
 	ErrInvalid          = errors.New("invalid request")
 	ErrJobStatus        = errors.New("provisioning job cannot be retried")
 	ErrInUse            = errors.New("sku is still referenced")
+	ErrAlreadyReleased  = errors.New("instance already released")
 )
 
 func MapError(err error) (int, string, string) {
@@ -30,6 +31,8 @@ func MapError(err error) (int, string, string) {
 		return http.StatusBadRequest, httperr.CodeSKUOffShelf, err.Error()
 	case errors.Is(err, ErrNotFound):
 		return http.StatusNotFound, "NOT_FOUND", err.Error()
+	case errors.Is(err, ErrAlreadyReleased):
+		return http.StatusConflict, "ALREADY_RELEASED", err.Error()
 	case errors.Is(err, ErrJobStatus), errors.Is(err, ErrInvalid):
 		return http.StatusBadRequest, "INVALID_REQUEST", err.Error()
 	case errors.Is(err, ErrInUse):

@@ -670,6 +670,53 @@ h1 {
   background: var(--card-inner);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65);
 }
+
+.kind-switch {
+  display: inline-flex;
+  gap: 0.2rem;
+  padding: 0.18rem;
+  margin-bottom: 0.95rem;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.72);
+}
+.kind-switch button {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-weight: 600;
+  padding: 0.42rem 0.95rem;
+  border-radius: 999px;
+  cursor: pointer;
+}
+.kind-switch button.is-on {
+  background: var(--accent);
+  color: #fff;
+  box-shadow: 0 0.25rem 0.7rem rgba(45, 93, 104, 0.2);
+}
+
+.price-amount {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 8.75rem;
+}
+.price-amount input {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+.price-amount select {
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+  margin-left: -1px;
+  background: var(--card-inner);
+  color: var(--text);
+  font-weight: 600;
+}
+.price-amount select:disabled {
+  opacity: 1;
+  color: var(--text);
+  cursor: default;
+}
 .drop-zone {
   transition: border-color 0.35s var(--ease), background 0.35s var(--ease), box-shadow 0.35s var(--ease);
 }
@@ -680,6 +727,17 @@ h1 {
 }
 
 .field-stack { display: flex; flex-direction: column; gap: 0.85rem; }
+
+.auth-sso {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  margin-top: 1rem;
+}
+.auth-sso-or {
+  text-align: center;
+  margin: 0;
+}
 
 .row { display: flex; gap: 0.75rem; flex-wrap: wrap; align-items: center; }
 .grow { flex: 1; min-width: 11.25rem; }
@@ -865,6 +923,39 @@ input:focus, select:focus, textarea:focus {
   text-align: center;
   color: var(--accent);
   background: var(--accent-soft);
+}
+.psp-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 1.25rem;
+  height: 1.25rem;
+  overflow: hidden;
+  border-radius: 0.32rem;
+  box-shadow: 0 0 0 1px rgba(23, 25, 30, 0.1);
+  background: var(--card-inner);
+}
+.psp-mark svg {
+  display: block;
+  width: 1.25rem;
+  height: 1.25rem;
+}
+.psp-mark-fallback {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  font-size: 0.62rem;
+  font-weight: 750;
+  color: #fff;
+  background: #8a93a0;
+}
+.psp-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
 }
 .ccy-inline {
   display: inline-flex;
@@ -1685,7 +1776,11 @@ td .usage-link { margin-left: 0; }
     border-bottom: 1px solid rgba(23, 25, 30, 0.06);
   }
   .workspace { padding: 0.95rem 1rem 3.5rem; }
-  .grid2, .check-grid, .bind-row, .stat-grid, .filter-board, .usage-strip, .usage-detail, .account-grid, .home-grid, .home-grid[data-cols], .money-pair, .hero-row, .timeline, .recon-box, .playground-split, .sku-grid, .role-pick, .health-grid { grid-template-columns: 1fr; }
+  .grid2, .check-grid, .bind-row, .stat-grid, .filter-board, .usage-strip, .usage-detail, .account-grid, .home-grid, .home-grid[data-cols], .money-pair, .hero-row, .timeline, .recon-box, .playground-split, .sku-grid, .role-pick, .health-grid, .price-amount { grid-template-columns: 1fr; }
+  .price-amount input, .price-amount select {
+    border-radius: 0.85rem;
+    margin-left: 0;
+  }
   .hero-card { grid-column: auto; }
   .filter-span, .usage-detail .span2 { grid-column: auto; }
   .userchip { width: 100%; }

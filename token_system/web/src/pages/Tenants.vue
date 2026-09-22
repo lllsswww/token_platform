@@ -14,11 +14,18 @@
           <input v-model="form.name" required placeholder="默认租户" />
         </div>
         <div>
-          <label>账期</label>
+          <label>出账周期</label>
           <select v-model="form.billing_cycle">
             <option v-for="c in billingCycles" :key="c.value" :value="c.value">{{ c.label }}</option>
           </select>
-          <p class="muted tiny">{{ cycleHint(form.billing_cycle) }} 已出账单按当时账期保留，改周期从下一期生效。</p>
+          <p class="muted tiny">{{ cycleHint(form.billing_cycle) }} 已出账单按当时账期保留。按时、按分只做用量汇总，不会每分钟出账单。</p>
+        </div>
+        <div>
+          <label>计量窗口</label>
+          <select v-model="form.metering_window">
+            <option v-for="c in meteringWindows" :key="c.value" :value="c.value">{{ c.label }}</option>
+          </select>
+          <p class="muted tiny">{{ windowHint(form.metering_window) }}</p>
         </div>
         <div>
           <label>结算币种</label>
@@ -65,7 +72,7 @@
           <th>状态</th>
           <th>宽限截止</th>
           <th>计费</th>
-          <th>账期 / 币种</th>
+          <th>出账 / 计量 / 币种</th>
           <th v-if="canWrite || canBilling">操作</th>
         </tr>
       </thead>
@@ -79,7 +86,7 @@
           <td class="muted tiny">{{ formatUntil(item.grace_until) }}</td>
           <td class="muted">{{ modeLabel(item.billing_mode) }}{{ item.grace_days != null ? ' · ' + item.grace_days + ' 天' : '' }}</td>
           <td class="muted">
-            {{ cycleLabel(item.billing_cycle) }} ·
+            {{ cycleLabel(item.billing_cycle) }} · {{ windowLabel(item.metering_window) }} ·
             <span class="ccy-inline">
               <FlagMark :code="currencyMeta(item.settlement_currency).flag" />
               {{ currencyMeta(item.settlement_currency).value }}
@@ -104,10 +111,11 @@ import { hasCap, session } from '../auth'
 import SearchSelect from '../components/SearchSelect.vue'
 import FlagMark from '../components/FlagMark.vue'
 import { CURRENCY_OPTIONS, currencyMeta } from '../currency-options'
-import { BILLING_CYCLES, cycleHint, cycleLabel } from '../billing-cycle'
+import { BILLING_CYCLES, METERING_WINDOWS, cycleHint, cycleLabel, windowHint, windowLabel } from '../billing-cycle'
 
 const currencyOptions = CURRENCY_OPTIONS
 const billingCycles = BILLING_CYCLES
+const meteringWindows = METERING_WINDOWS
 
 const items = ref([])
 const error = ref('')
@@ -118,7 +126,7 @@ const saving = ref(false)
 const canWrite = computed(() => hasCap('tenant.write'))
 const canBilling = computed(() => hasCap('tenant.billing.write'))
 const canCreate = computed(() => canWrite.value && session.data_scope?.type !== 'tenant')
-const form = reactive({ id: null, name: '', billing_cycle: 'monthly', settlement_currency: 'CNY' })
+const form = reactive({ id: null, name: '', billing_cycle: 'monthly', metering_window: 'hourly', settlement_currency: 'CNY' })
 const billingForm = reactive({ id: null, billing_mode: 'prepaid', grace_days: '' })
 
 function admitted(item) {
@@ -160,7 +168,7 @@ async function load() {
 function startCreate() {
   notice.value = ''
   billingEdit.value = false
-  Object.assign(form, { id: null, name: '', billing_cycle: 'monthly', settlement_currency: 'CNY' })
+  Object.assign(form, { id: null, name: '', billing_cycle: 'monthly', metering_window: 'hourly', settlement_currency: 'CNY' })
   editing.value = true
 }
 
@@ -171,6 +179,7 @@ function startEdit(item) {
     id: item.id,
     name: item.name,
     billing_cycle: item.billing_cycle || 'monthly',
+    metering_window: item.metering_window || 'hourly',
     settlement_currency: item.settlement_currency || 'CNY',
   })
   editing.value = true
@@ -195,6 +204,7 @@ async function save() {
     const body = {
       name: form.name,
       billing_cycle: form.billing_cycle,
+      metering_window: form.metering_window,
       settlement_currency: String(form.settlement_currency || 'CNY').trim().toUpperCase(),
     }
     if (form.id) await api.updateTenant(form.id, body)
