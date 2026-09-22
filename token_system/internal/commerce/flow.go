@@ -198,7 +198,11 @@ func (s *Service) HandlePaid(ctx context.Context, paymentNo, pspTxnID string) (P
 	if pay.OrderNo != "" {
 		s.afterOrderPaid(ctx, order)
 	}
-	if pay.TenantID > 0 {
+	if strings.TrimSpace(pay.BillNo) != "" {
+		if _, err := s.MarkBillPaid(ctx, pay.BillNo); err != nil {
+			fmt.Printf("commerce bill payment=%s: %v\n", pay.PaymentNo, err)
+		}
+	} else if pay.TenantID > 0 {
 		_ = s.RestoreTenantAfterPayment(ctx, pay.TenantID)
 	} else if pay.RechargeNo != "" || pay.OrderNo != "" {
 		fresh, _ := s.Store.GetPayment(ctx, paymentNo)
@@ -322,6 +326,11 @@ func (s *Service) RefundPayment(ctx context.Context, paymentNo string) (Payment,
 		UPDATE payment_record SET refund_status = ?, status = ? WHERE payment_no = ?`,
 		RefundSuccess, PayRefunded, pay.PaymentNo); err != nil {
 		return Payment{}, err
+	}
+	if strings.TrimSpace(pay.BillNo) != "" {
+		if err := s.Store.ReopenPaidBill(ctx, tx, pay.BillNo); err != nil {
+			return Payment{}, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return Payment{}, err

@@ -417,6 +417,7 @@ CREATE TABLE IF NOT EXISTS payment_record (
   payment_no VARCHAR(64) PRIMARY KEY,
   recharge_no VARCHAR(64) NULL,
   order_no VARCHAR(64) NULL,
+  bill_no VARCHAR(64) NULL,
   tenant_id BIGINT NOT NULL,
   psp VARCHAR(32) NOT NULL DEFAULT 'manual',
   amount DECIMAL(20,8) NOT NULL,
@@ -435,6 +436,7 @@ CREATE TABLE IF NOT EXISTS payment_record (
   INDEX idx_payment_tenant (tenant_id, created_at),
   INDEX idx_payment_recharge (recharge_no),
   INDEX idx_payment_order (order_no),
+  INDEX idx_payment_bill (bill_no),
   INDEX idx_payment_open (status, created_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 

@@ -256,6 +256,7 @@ type Payment struct {
 	PaymentNo           string
 	RechargeNo          string
 	OrderNo             string
+	BillNo              string
 	TenantID            int64
 	PSP                 string
 	Amount              decimal.Decimal
@@ -281,6 +282,7 @@ type PaymentDTO struct {
 	PaymentNo           string `json:"payment_no"`
 	RechargeNo          string `json:"recharge_no,omitempty"`
 	OrderNo             string `json:"order_no,omitempty"`
+	BillNo              string `json:"bill_no,omitempty"`
 	TenantID            int64  `json:"tenant_id"`
 	PSP                 string `json:"psp"`
 	Amount              string `json:"amount"`
@@ -305,6 +307,7 @@ func (p Payment) ToDTO() PaymentDTO {
 		PaymentNo:        p.PaymentNo,
 		RechargeNo:       p.RechargeNo,
 		OrderNo:          p.OrderNo,
+		BillNo:           p.BillNo,
 		TenantID:         p.TenantID,
 		PSP:              p.PSP,
 		Amount:           moneyString(p.Amount),
@@ -334,6 +337,7 @@ type Bill struct {
 	BillNo               string
 	TenantID             int64
 	TenantName           string
+	BillingMode          string
 	BillingCycle         string
 	PeriodStart          time.Time
 	PeriodEnd            time.Time
@@ -381,6 +385,7 @@ type BillDTO struct {
 	BillNo               string         `json:"bill_no"`
 	TenantID             int64          `json:"tenant_id"`
 	TenantName           string         `json:"tenant_name,omitempty"`
+	BillingMode          string         `json:"billing_mode,omitempty"`
 	BillingCycle         string         `json:"billing_cycle"`
 	PeriodStart          string         `json:"period_start"`
 	PeriodEnd            string         `json:"period_end"`
@@ -415,6 +420,7 @@ func (b Bill) ToDTO() BillDTO {
 		BillNo:               b.BillNo,
 		TenantID:             b.TenantID,
 		TenantName:           b.TenantName,
+		BillingMode:          b.BillingMode,
 		BillingCycle:         b.BillingCycle,
 		PeriodStart:          b.PeriodStart.Format(time.RFC3339Nano),
 		PeriodEnd:            b.PeriodEnd.Format(time.RFC3339Nano),

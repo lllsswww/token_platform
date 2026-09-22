@@ -21,6 +21,8 @@
     <div v-if="error" class="alert err">{{ error }}</div>
     <div v-if="notice" class="alert ok">{{ notice }}</div>
 
+    <p class="muted tiny"><router-link class="usage-link" to="/billing-guide">查看本租户的计费口径</router-link></p>
+    <Can cap="bill.write">
     <form class="inset-form" @submit.prevent="generate">
       <div class="grid2">
         <div v-if="canPickTenant">
@@ -45,6 +47,7 @@
         <button class="btn" type="submit" :disabled="saving">按账期出账</button>
       </div>
     </form>
+    </Can>
 
     <div class="bill-list">
       <article v-if="!loading && items.length === 0" class="empty-board" style="padding: 28px 8px;">
@@ -57,7 +60,7 @@
             <div class="muted tiny mono">{{ row.bill_no }}{{ row.due_at ? ' · 到期 ' + formatTime(row.due_at) : '' }}</div>
           </div>
           <div class="bill-head-meta">
-            <span class="badge" :class="statusClass(row.status)">{{ statusLabel(row.status) }}</span>
+            <span class="badge" :class="statusClass(row.status)">{{ statusLabel(row.status, row) }}</span>
             <span class="badge" :class="row.reconciliation_status === 'matched' ? 'on' : (row.reconciliation_status === 'mismatched' ? 'danger-badge' : 'warn')">
               {{ reconLabel(row.reconciliation_status) }}
             </span>
@@ -83,7 +86,7 @@
               <strong class="money">{{ formatMoney(row.network_cost) }}</strong>
             </div>
           </div>
-          <p class="muted tiny">后三类本阶段为 0。发票状态固定 none，本阶段不开票。</p>
+          <p class="muted tiny">金额来自已经入账的扣费。包月开通按 GPU、存储、网络分开。预付核对不会再扣一次；后付要先在支付单收齐，才会销账并恢复租户。发票状态固定 none。</p>
 
           <h2 class="section-label">按模型明细</h2>
           <div class="table-wrap">
@@ -120,14 +123,23 @@
           </div>
 
           <div class="actions" style="justify-content:flex-start; margin-top: 12px;">
-            <button class="btn secondary btn-sm" type="button" :disabled="busy === row.bill_no" @click="recon(row)">重新对账</button>
-            <button
-              v-if="row.status === 'billed' || row.status === 'overdue' || row.status === 'issued'"
-              class="btn btn-sm"
-              type="button"
-              :disabled="busy === row.bill_no"
-              @click="markPaid(row)"
-            >标记已支付</button>
+            <Can cap="bill.write">
+              <button class="btn secondary btn-sm" type="button" :disabled="busy === row.bill_no" @click="recon(row)">重新对账</button>
+              <button
+                v-if="needsCollection(row)"
+                class="btn btn-sm"
+                type="button"
+                :disabled="busy === row.bill_no"
+                @click="collect(row)"
+              >创建收款单</button>
+              <button
+                v-if="row.status === 'billed' || row.status === 'overdue' || row.status === 'issued'"
+                class="btn btn-sm"
+                type="button"
+                :disabled="busy === row.bill_no"
+                @click="markPaid(row)"
+              >{{ needsCollection(row) ? '确认已收款' : '核对已出账' }}</button>
+            </Can>
           </div>
         </div>
       </article>
@@ -139,6 +151,7 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { api } from '../api'
 import { hasCap, session } from '../auth'
+import Can from '../components/Can.vue'
 import TenantSelect from '../components/TenantSelect.vue'
 import { cycleHint, cycleLabel, defaultPeriod, quarterOptions } from '../billing-cycle'
 
@@ -183,8 +196,11 @@ function formatTime(v) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 }
 
-function statusLabel(s) {
-  if (s === 'paid') return '已支付'
+function needsCollection(row) {
+  return row?.billing_mode === 'postpay' && Number(row.total_amount) > 0 && row.status !== 'paid'
+}
+function statusLabel(s, row) {
+  if (s === 'paid') return row?.billing_mode === 'postpay' ? '已收款' : '已核对'
   if (s === 'overdue') return '逾期'
   if (s === 'billed' || s === 'issued') return '已出账'
   return '未出账'
@@ -260,13 +276,32 @@ async function recon(row) {
   }
 }
 
+async function collect(row) {
+  busy.value = row.bill_no
+  error.value = ''
+  notice.value = ''
+  try {
+    const pay = await api.collectBill(row.bill_no)
+    notice.value = `已有收款单 ${pay.payment_no}。到支付单页结清后，账单才会销账。`
+    await reload()
+  } catch (e) {
+    error.value = e.message
+  } finally {
+    busy.value = ''
+  }
+}
+
 async function markPaid(row) {
-  if (!window.confirm(`将账单 ${row.bill_no} 标记为已支付？这只改账单状态，不会再扣一次余额。`)) return
+  const postpay = needsCollection(row)
+  const ask = postpay
+    ? `确认账单 ${row.bill_no} 的收款单已经结清？未结清不会销账。`
+    : `核对账单 ${row.bill_no}？预付费用在扣费时已经划走，这里不再扣一次。`
+  if (!window.confirm(ask)) return
   busy.value = row.bill_no
   error.value = ''
   try {
     detail.value = await api.markBillPaid(row.bill_no)
-    notice.value = '账单已标记支付'
+    notice.value = postpay ? '已收款，账单销账' : '已核对。预付费用此前已经从余额划走'
     await reload()
   } catch (e) {
     error.value = e.message

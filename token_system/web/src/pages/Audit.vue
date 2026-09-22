@@ -94,7 +94,7 @@ const actions = [
   'route.create', 'route.update', 'route.delete',
   'token.create', 'token.update', 'token.revoke',
   'price.publish', 'price.update',
-  'recharge.confirm',
+  'recharge.write', 'payment.settle', 'bill.write',
   'payment.refund',
   'iam.capability.map', 'iam.update', 'iam.create',
   'ratelimit.create', 'ratelimit.update', 'quota.create', 'quota.update',

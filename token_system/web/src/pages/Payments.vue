@@ -73,6 +73,7 @@
             <td class="tiny">
               <div v-if="row.recharge_no" class="mono">充值 {{ row.recharge_no }}</div>
               <div v-if="row.order_no" class="mono">订单 {{ row.order_no }}</div>
+              <div v-if="row.bill_no" class="mono">账单 {{ row.bill_no }}</div>
             </td>
             <td>{{ pspLabel(row.psp) }}</td>
             <td class="num money">{{ formatMoney(row.amount) }} {{ row.currency }}</td>
@@ -80,7 +81,7 @@
             <td class="muted tiny">{{ formatTime(row.callback_at) }}</td>
             <td class="tiny">{{ row.refund_status || '—' }}</td>
             <td v-if="canConfirm || canRefund">
-              <Can cap="recharge.confirm">
+              <Can cap="payment.settle">
                 <button
                   v-if="row.status === 'CREATED' || row.status === 'PAYING'"
                   class="btn btn-sm"
@@ -130,7 +131,7 @@ const busy = ref('')
 const filters = reactive({ tenant_id: '', psp: '', status: '' })
 
 const canPickTenant = computed(() => hasCap('tenant.read') && session.data_scope?.type !== 'tenant')
-const canConfirm = computed(() => hasCap('recharge.confirm'))
+const canConfirm = computed(() => hasCap('payment.settle'))
 const canRefund = computed(() => hasCap('payment.refund'))
 const openCount = computed(() => items.value.filter((x) => x.status === 'CREATED' || x.status === 'PAYING').length)
 const paidCount = computed(() => items.value.filter((x) => x.status === 'PAID' || x.settled).length)
@@ -191,7 +192,7 @@ async function sandboxRow(row) {
   try {
     const out = await api.sandboxPay(row.payment_no)
     notice.value = out.settled || out.status === 'PAID'
-      ? `沙箱已付 ${row.payment_no}，订单会变成已付并开通。`
+      ? `沙箱已付 ${row.payment_no}。充值入账，资源单开始开通，后付账单销账。`
       : `${row.payment_no} 仍待支付`
     await reload()
   } catch (e) {

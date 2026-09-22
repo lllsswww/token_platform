@@ -181,6 +181,10 @@ func (s *Server) getBill(c *gin.Context) {
 	s.proxyBillingItem(c, "/internal/v1/bills/"+c.Param("no"), true)
 }
 
+func (s *Server) collectBill(c *gin.Context) {
+	s.proxyBillingPost(c, "/internal/v1/bills/"+c.Param("no")+"/collect", map[string]any{})
+}
+
 func (s *Server) markBillPaid(c *gin.Context) {
 	s.proxyBillingPost(c, "/internal/v1/bills/"+c.Param("no")+"/pay", map[string]any{})
 }

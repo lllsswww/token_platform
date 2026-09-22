@@ -20,6 +20,7 @@ var (
 	ErrNotFound                = errors.New("not found")
 	ErrBillAlreadyBilled       = errors.New("billed amount is immutable")
 	ErrBillNotBilled           = errors.New("bill is not in billed status")
+	ErrBillPaymentRequired     = errors.New("postpay bill requires a settled payment")
 	ErrCallbackUnsupported     = errors.New("manual psp does not accept callbacks")
 	ErrPaymentSignInvalid      = errors.New("payment signature invalid")
 	ErrPaymentIdempotentReplay = errors.New("payment already processed")
@@ -45,7 +46,7 @@ func MapError(err error) (int, string, string) {
 		return http.StatusBadRequest, httperr.CodeInsufficientInventory, err.Error()
 	case errors.Is(err, catalog.ErrOffShelf):
 		return http.StatusBadRequest, httperr.CodeSKUOffShelf, err.Error()
-	case errors.Is(err, ErrInvalidAmount), errors.Is(err, ErrTenantRequired), errors.Is(err, ErrInvalidPeriod), errors.Is(err, ErrBillNotBilled), errors.Is(err, ErrAmountExceedsUnverified), errors.Is(err, ErrPaymentNotPaid):
+	case errors.Is(err, ErrInvalidAmount), errors.Is(err, ErrTenantRequired), errors.Is(err, ErrInvalidPeriod), errors.Is(err, ErrBillNotBilled), errors.Is(err, ErrBillPaymentRequired), errors.Is(err, ErrAmountExceedsUnverified), errors.Is(err, ErrPaymentNotPaid):
 		return http.StatusBadRequest, "INVALID_REQUEST", err.Error()
 	case errors.Is(err, ErrIdempotencyConflict):
 		return http.StatusConflict, "IDEMPOTENCY_CONFLICT", err.Error()

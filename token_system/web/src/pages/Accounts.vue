@@ -61,7 +61,7 @@ const loading = ref(false)
 const saving = ref(false)
 const editing = ref(0)
 const creditForm = ref('')
-const canRecharge = computed(() => hasCap('recharge.read'))
+const canRecharge = computed(() => hasCap('recharge.write'))
 const canBilling = computed(() => hasCap('tenant.billing.write'))
 
 function formatMoney(v) {

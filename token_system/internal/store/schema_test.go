@@ -331,7 +331,7 @@ func TestPhase17PaymentRecordColumns(t *testing.T) {
 	if pay == "" {
 		t.Fatal("payment_record missing")
 	}
-	for _, col := range []string{"psp_txn_id", "callback_payload_hash", "callback_at", "refund_no", "refund_status"} {
+	for _, col := range []string{"psp_txn_id", "callback_payload_hash", "callback_at", "refund_no", "refund_status", "bill_no"} {
 		if !strings.Contains(pay, col) {
 			t.Fatalf("payment_record missing %s", col)
 		}

@@ -285,11 +285,11 @@ func auditMeta(c *gin.Context) (action, targetType, targetID string) {
 	case strings.Contains(path, "/payments") && strings.Contains(path, "/refund"):
 		return "payment.refund", "payment", id
 	case strings.Contains(path, "/payments") && strings.Contains(path, "/sync"):
-		return "recharge.confirm", "payment", id
+		return "payment.settle", "payment", id
 	case strings.Contains(path, "/payments") && strings.Contains(path, "/sandbox-pay"):
-		return "recharge.confirm", "payment", id
+		return "payment.settle", "payment", id
 	case strings.Contains(path, "/recharges") && strings.Contains(path, "/confirm"):
-		return "recharge.confirm", "recharge", id
+		return "payment.settle", "recharge", id
 	case strings.Contains(path, "/iam/roles") && strings.Contains(path, "/capabilities"):
 		return "iam.capability.map", "role", id
 	case strings.Contains(path, "/iam/"):

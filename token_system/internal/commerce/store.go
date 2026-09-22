@@ -217,9 +217,9 @@ func (s *Store) ListOrders(ctx context.Context, f ListFilter) ([]Order, int, err
 
 func (s *Store) InsertPayment(ctx context.Context, tx *sql.Tx, p Payment) error {
 	_, err := tx.ExecContext(ctx, `
-		INSERT INTO payment_record (payment_no, recharge_no, order_no, tenant_id, psp, amount, currency, status, callback_received, settled, psp_txn_id)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		p.PaymentNo, nullIfEmpty(p.RechargeNo), nullIfEmpty(p.OrderNo), p.TenantID, p.PSP,
+		INSERT INTO payment_record (payment_no, recharge_no, order_no, bill_no, tenant_id, psp, amount, currency, status, callback_received, settled, psp_txn_id)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		p.PaymentNo, nullIfEmpty(p.RechargeNo), nullIfEmpty(p.OrderNo), nullIfEmpty(p.BillNo), p.TenantID, p.PSP,
 		p.Amount.StringFixed(8), p.Currency, p.Status, boolToInt(p.CallbackReceived), boolToInt(p.Settled), nullIfEmpty(p.PSPTxnID))
 	return err
 }
@@ -636,7 +636,7 @@ const orderSelect = `
 	LEFT JOIN tenant t ON t.id = o.tenant_id`
 
 const paymentSelect = `
-	SELECT payment_no, IFNULL(recharge_no, ''), IFNULL(order_no, ''), tenant_id, psp, amount, currency,
+	SELECT payment_no, IFNULL(recharge_no, ''), IFNULL(order_no, ''), IFNULL(bill_no, ''), tenant_id, psp, amount, currency,
 	       status, callback_received, settled, paid_at, IFNULL(psp_txn_id, ''), IFNULL(callback_payload_hash, ''),
 	       callback_at, IFNULL(refund_no, ''), IFNULL(refund_status, ''), created_at, updated_at
 	FROM payment_record`
@@ -645,7 +645,7 @@ const billSelect = `
 	SELECT b.bill_no, b.tenant_id, IFNULL(t.name, ''), b.billing_cycle, b.period_start, b.period_end, b.currency,
 	       b.token_cost, b.compute_cost, b.storage_cost, b.network_cost, b.total_amount, b.status,
 	       b.paid_at, b.reconciliation_status, b.invoice_status, b.created_at, b.updated_at,
-	       b.due_at, b.overdue_at
+	       b.due_at, b.overdue_at, IFNULL(t.billing_mode, 'prepaid')
 	FROM billing_record b
 	LEFT JOIN tenant t ON t.id = b.tenant_id`
 
@@ -695,12 +695,29 @@ func scanOrder(sc scanner) (Order, error) {
 	return o, nil
 }
 
+func (s *Store) LatestBillPayment(ctx context.Context, billNo string) (Payment, error) {
+	return scanPayment(s.DB.QueryRowContext(ctx, paymentSelect+` WHERE bill_no = ? ORDER BY created_at DESC LIMIT 1`, billNo))
+}
+
+func (s *Store) SettledBillPayment(ctx context.Context, billNo string) (Payment, error) {
+	return scanPayment(s.DB.QueryRowContext(ctx, paymentSelect+`
+		WHERE bill_no = ? AND settled = 1 AND status = ?
+		ORDER BY paid_at DESC LIMIT 1`, billNo, PayPaid))
+}
+
+func (s *Store) ReopenPaidBill(ctx context.Context, tx *sql.Tx, billNo string) error {
+	_, err := tx.ExecContext(ctx, `
+		UPDATE billing_record SET status = ?, paid_at = NULL
+		WHERE bill_no = ? AND status = ?`, BillBilled, billNo, BillPaid)
+	return err
+}
+
 func scanPayment(sc scanner) (Payment, error) {
 	var p Payment
 	var amt string
 	var cb, settled int
 	var paid, callbackAt sql.NullTime
-	err := sc.Scan(&p.PaymentNo, &p.RechargeNo, &p.OrderNo, &p.TenantID, &p.PSP, &amt, &p.Currency,
+	err := sc.Scan(&p.PaymentNo, &p.RechargeNo, &p.OrderNo, &p.BillNo, &p.TenantID, &p.PSP, &amt, &p.Currency,
 		&p.Status, &cb, &settled, &paid, &p.PSPTxnID, &p.CallbackPayloadHash, &callbackAt,
 		&p.RefundNo, &p.RefundStatus, &p.CreatedAt, &p.UpdatedAt)
 	if err != nil {
@@ -726,7 +743,7 @@ func scanBill(sc scanner) (Bill, error) {
 	var paid, due, overdue sql.NullTime
 	err := sc.Scan(&b.BillNo, &b.TenantID, &b.TenantName, &b.BillingCycle, &b.PeriodStart, &b.PeriodEnd, &b.Currency,
 		&token, &compute, &storage, &network, &total, &b.Status, &paid, &b.ReconciliationStatus, &b.InvoiceStatus,
-		&b.CreatedAt, &b.UpdatedAt, &due, &overdue)
+		&b.CreatedAt, &b.UpdatedAt, &due, &overdue, &b.BillingMode)
 	if err != nil {
 		return Bill{}, err
 	}

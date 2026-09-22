@@ -47,11 +47,13 @@ var capabilityCatalog = []capSeed{
 	{"price.read", "查看价格版本", "billing"},
 	{"price.publish", "发布价格版本", "billing"},
 	{"recharge.read", "查看充值", "commerce"},
-	{"recharge.confirm", "确认充值到账", "commerce"},
+	{"recharge.write", "创建充值单", "commerce"},
+	{"payment.settle", "结清支付单", "commerce"},
 	{"payment.refund", "退款原路返回", "commerce"},
 	{"order.read", "查看订单", "commerce"},
 	{"order.write", "创建与关闭订单", "commerce"},
 	{"bill.read", "查看账单", "commerce"},
+	{"bill.write", "出账与核对账单", "commerce"},
 	{"compute.pool.read", "查看计算池", "compute"},
 	{"compute.pool.write", "编辑计算池", "compute"},
 	{"compute.instance.read", "查看算力实例", "compute"},
@@ -97,7 +99,7 @@ func tenantUserCodes() []string {
 		"token.read", "playground.execute", "ratelimit.read", "quota.read", "validate.read", "safety.read", "usage.read",
 		"account.read", "ledger.read",
 		"credit.read",
-		"recharge.read", "order.read", "order.write", "bill.read",
+		"recharge.read", "recharge.write", "order.read", "order.write", "bill.read",
 		"kb.read", "kb.write", "tool.read", "agent.read", "agent.write",
 		"sku.read", "provisioning.read", "provisioning.release",
 	}
@@ -114,7 +116,7 @@ func tenantAdminCodes() []string {
 		"safety.read", "safety.write",
 		"usage.read",
 		"account.read", "ledger.read", "hold.read", "price.read", "credit.read",
-		"recharge.read", "order.read", "order.write", "bill.read", "payment.refund",
+		"recharge.read", "recharge.write", "order.read", "order.write", "bill.read", "payment.refund",
 		"kb.read", "kb.write", "tool.read", "tool.write", "agent.read", "agent.write",
 		"sku.read", "provisioning.read", "provisioning.retry", "provisioning.release",
 	}
@@ -162,6 +164,18 @@ func (s *Store) SeedIAM(bootstrapPasswordHash string) error {
 				}
 			}
 		}
+	}
+
+	if _, err := s.DB.Exec(`
+		INSERT IGNORE INTO role_capability (role_id, capability_code)
+		SELECT role_id, 'payment.settle' FROM role_capability WHERE capability_code = 'recharge.confirm'`); err != nil {
+		return err
+	}
+	if _, err := s.DB.Exec(`DELETE FROM role_capability WHERE capability_code = 'recharge.confirm'`); err != nil {
+		return err
+	}
+	if _, err := s.DB.Exec(`DELETE FROM capability WHERE code = 'recharge.confirm'`); err != nil {
+		return err
 	}
 
 	count, err := s.CountAdminUsers()

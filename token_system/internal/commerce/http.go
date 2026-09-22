@@ -355,6 +355,15 @@ func (h *HTTPAPI) billItem(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(parts) == 2 && r.Method == http.MethodPost {
 		switch parts[1] {
+		case "collect":
+			out, err := h.Svc.CollectBill(r.Context(), no, r.URL.Query().Get("psp"))
+			if err != nil {
+				code, name, msg := MapError(err)
+				writeErr(w, code, name, msg)
+				return
+			}
+			writeJSON(w, http.StatusOK, out.ToDTO())
+			return
 		case "pay":
 			out, err := h.Svc.MarkBillPaid(r.Context(), no)
 			if err != nil {

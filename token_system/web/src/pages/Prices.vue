@@ -165,8 +165,26 @@
     </div>
   </section>
 
-  <section class="card">
-    <h2 class="section-label" style="margin-top:0;">全部版本</h2>
+  <section ref="versionsCard" class="card versions-fold" :class="{ open: versionsOpen }">
+    <h2 class="section-label versions-heading">
+      <button
+        type="button"
+        class="versions-toggle"
+        :aria-expanded="versionsOpen"
+        aria-controls="price-versions"
+        :aria-label="(versionsOpen ? '收起全部版本' : '展开全部版本') + '，' + versionSummary + (draftCount ? '，' + draftCount + ' 个草稿' : '')"
+        @click="versionsOpen = !versionsOpen"
+      >
+        <span class="versions-title">全部版本</span>
+        <span class="versions-rule" aria-hidden="true"></span>
+        <span class="versions-summary">{{ versionSummary }}</span>
+        <span v-if="draftCount" class="badge warn">{{ draftCount }} 草稿</span>
+        <span class="versions-action">{{ versionsOpen ? '收起' : '展开' }}</span>
+        <span class="fold-chevron" aria-hidden="true"></span>
+      </button>
+    </h2>
+    <div id="price-versions" class="versions-panel" :inert="!versionsOpen">
+      <div class="versions-panel-inner">
     <div class="table-wrap">
       <table>
         <thead>
@@ -224,11 +242,13 @@
         </tbody>
       </table>
     </div>
+      </div>
+    </div>
   </section>
 </template>
 
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { api } from '../api'
 import { hasCap } from '../auth'
 import Can from '../components/Can.vue'
@@ -377,6 +397,43 @@ function matchPrice(it) {
 
 const filteredCurrent = computed(() => current.value.filter((it) => matchPrice(it)))
 const filteredItems = computed(() => items.value.filter((it) => matchPrice(it)))
+const draftCount = computed(() => filteredItems.value.filter((it) => it.status === 'draft').length)
+const versionSummary = computed(() => {
+  const n = filteredItems.value.length
+  return n ? `${n} 条` : '没有匹配的版本'
+})
+
+const VERSIONS_OPEN_KEY = 'token-ops.prices.versions-open'
+const versionsCard = ref(null)
+
+function readVersionsOpen() {
+  try {
+    return localStorage.getItem(VERSIONS_OPEN_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+const versionsOpen = ref(readVersionsOpen())
+
+watch(versionsOpen, (open) => {
+  try {
+    localStorage.setItem(VERSIONS_OPEN_KEY, open ? '1' : '0')
+  } catch {
+    /* 隐私模式写不进本地偏好时，仍按当前页的展开状态工作 */
+  }
+})
+
+watch([modelPick, modelKeyword], ([pick, key]) => {
+  if (String(pick || '').trim() || String(key || '').trim()) versionsOpen.value = true
+})
+
+function revealVersions() {
+  versionsOpen.value = true
+  nextTick(() => {
+    versionsCard.value?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+  })
+}
 
 function isMapped(name) {
   return mappedModels.value.includes(String(name || '').trim())
@@ -524,6 +581,7 @@ async function save() {
     editing.value = false
     notice.value = '草稿已保存。发布后 Freeze / Charge 才会用到它。'
     await load()
+    revealVersions()
   } catch (e) {
     error.value = e.message
   } finally {
@@ -538,6 +596,7 @@ async function publish(item) {
     await api.publishPrice(item.id, { effective_from: new Date().toISOString() })
     notice.value = `${item.public_model} v${item.version} 已发布并立即生效。`
     await load()
+    revealVersions()
   } catch (e) {
     error.value = e.message
   }
@@ -564,6 +623,7 @@ async function retire(item) {
     await api.retirePrice(item.id)
     notice.value = `${item.public_model} 已停售。全部版本里可以重新开售，或再发一个新版本。`
     await load()
+    revealVersions()
   } catch (e) {
     error.value = e.message
   }
@@ -576,6 +636,7 @@ async function restore(item) {
     await api.restorePrice(item.id)
     notice.value = `${item.public_model} v${item.version} 已重新开售。`
     await load()
+    revealVersions()
   } catch (e) {
     error.value = e.message
   }
@@ -590,3 +651,97 @@ onMounted(async () => {
   }
 })
 </script>
+
+<style scoped>
+.versions-fold:not(.open) {
+  padding-bottom: 1.15rem;
+}
+.versions-heading {
+  margin: 0;
+  width: 100%;
+}
+.versions-heading::after {
+  content: none;
+}
+.versions-toggle {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+  margin: 0;
+  padding: 0.2rem 0.35rem;
+  border: 0;
+  border-radius: 0.7rem;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+.versions-toggle:hover {
+  background: rgba(23, 25, 30, 0.045);
+}
+.versions-title {
+  flex-shrink: 0;
+}
+.versions-rule {
+  flex: 1;
+  min-width: 1.25rem;
+  height: 1px;
+  background: linear-gradient(90deg, var(--line), transparent);
+}
+.versions-summary,
+.versions-action {
+  flex-shrink: 0;
+  font-style: normal;
+  font-weight: 550;
+  letter-spacing: 0;
+  color: var(--muted);
+  font-size: 0.75rem;
+}
+.versions-action {
+  color: var(--accent);
+}
+.versions-toggle .badge {
+  flex-shrink: 0;
+  font-style: normal;
+  letter-spacing: 0;
+}
+.fold-chevron {
+  width: 0.45rem;
+  height: 0.45rem;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  transform: rotate(-45deg);
+  transition: transform 0.35s var(--ease);
+  margin-right: 0.15rem;
+  flex-shrink: 0;
+  opacity: 0.7;
+}
+.versions-fold.open .fold-chevron {
+  transform: rotate(45deg);
+}
+.versions-panel {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 0.35s var(--ease);
+}
+.versions-fold.open .versions-panel {
+  grid-template-rows: 1fr;
+}
+.versions-panel-inner {
+  overflow: hidden;
+  min-height: 0;
+}
+.versions-fold.open .versions-panel-inner {
+  padding-top: 0.85rem;
+}
+@media (prefers-reduced-motion: reduce) {
+  .versions-panel,
+  .fold-chevron {
+    transition: none;
+  }
+}
+</style>

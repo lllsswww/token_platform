@@ -144,6 +144,7 @@ export const api = {
   grantCredit: (body) => request('/api/v1/credits', { method: 'POST', body: JSON.stringify(body) }),
   generateBill: (body) => request('/api/v1/bills', { method: 'POST', body: JSON.stringify(body) }),
   getBill: (no) => request(`/api/v1/bills/${encodeURIComponent(no)}`),
+  collectBill: (no) => request(`/api/v1/bills/${encodeURIComponent(no)}/collect`, { method: 'POST', body: '{}' }),
   markBillPaid: (no) => request(`/api/v1/bills/${encodeURIComponent(no)}/pay`, { method: 'POST', body: '{}' }),
   reconcileBill: (no) => request(`/api/v1/bills/${encodeURIComponent(no)}/reconcile`, { method: 'POST', body: '{}' }),
   listComputePools: () => request('/api/v1/compute/pools'),

@@ -1,6 +1,7 @@
 package commerce
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -108,6 +109,22 @@ func TestRefundNotAllowedForResourceOrder(t *testing.T) {
 	bal := Order{Items: []OrderItem{{SKUCode: SKUBalance}}}
 	if isResourceOrder(bal) {
 		t.Fatal("balance should be refundable")
+	}
+}
+
+func TestBalanceOrderIsNotCreatedFromAmount(t *testing.T) {
+	_, _, err := (&Service{}).buildOrderItems(context.Background(), CreateOrderIn{TenantID: 1, Amount: "10"})
+	if !errors.Is(err, ErrInvalidAmount) {
+		t.Fatalf("amount-only order: %v", err)
+	}
+}
+
+func TestPostpayBillNeedsCollection(t *testing.T) {
+	if !billNeedsCollection("postpay", decimal.RequireFromString("1")) {
+		t.Fatal("postpay")
+	}
+	if billNeedsCollection("prepaid", decimal.RequireFromString("1")) || billNeedsCollection("postpay", decimal.Zero) {
+		t.Fatal("prepaid or zero bill must be a statement")
 	}
 }
 

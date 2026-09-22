@@ -33,6 +33,7 @@ func (s *Store) migrateColumns() error {
 		{"payment_record", "callback_at", "ALTER TABLE payment_record ADD COLUMN callback_at DATETIME(3) NULL"},
 		{"payment_record", "refund_no", "ALTER TABLE payment_record ADD COLUMN refund_no VARCHAR(64) NULL"},
 		{"payment_record", "refund_status", "ALTER TABLE payment_record ADD COLUMN refund_status VARCHAR(16) NULL"},
+		{"payment_record", "bill_no", "ALTER TABLE payment_record ADD COLUMN bill_no VARCHAR(64) NULL"},
 		{"tenant", "billing_mode", "ALTER TABLE tenant ADD COLUMN billing_mode VARCHAR(16) NOT NULL DEFAULT 'prepaid'"},
 		{"tenant", "grace_days", "ALTER TABLE tenant ADD COLUMN grace_days INT NULL"},
 		{"tenant", "grace_until", "ALTER TABLE tenant ADD COLUMN grace_until DATETIME(3) NULL"},

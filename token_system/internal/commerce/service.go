@@ -412,19 +412,7 @@ func (s *Service) buildOrderItems(ctx context.Context, in CreateOrderIn) ([]Orde
 		}
 		return items, total, nil
 	}
-	amount, err := parseMoney(in.Amount)
-	if err != nil {
-		return nil, decimal.Zero, err
-	}
-	if amount.LessThanOrEqual(decimal.Zero) {
-		return nil, decimal.Zero, ErrInvalidAmount
-	}
-	return []OrderItem{{
-		SKUCode:   SKUBalance,
-		Quantity:  decimal.NewFromInt(1),
-		UnitPrice: amount,
-		Amount:    amount,
-	}}, amount, nil
+	return nil, decimal.Zero, fmt.Errorf("%w: 预付入账请使用充值单，订单只出售商品", ErrInvalidAmount)
 }
 
 func itemHash(items []OrderItem) string {
@@ -564,6 +552,9 @@ func (s *Service) CompleteOrder(ctx context.Context, orderNo string) (Order, err
 	}
 	if o.Status == OrderCreated {
 		return Order{}, ErrOrderPaymentRequired
+	}
+	if isResourceOrder(o) {
+		return Order{}, fmt.Errorf("%w: 资源单在开通成功后自动完成", ErrOrderStatusInvalid)
 	}
 	if o.Status != OrderPaid {
 		return Order{}, ErrOrderStatusInvalid
@@ -897,6 +888,71 @@ func (s *Service) AttachRecon(ctx context.Context, b *Bill) {
 	}
 }
 
+func billNeedsCollection(mode string, total decimal.Decimal) bool {
+	return strings.EqualFold(strings.TrimSpace(mode), "postpay") && total.GreaterThan(decimal.Zero)
+}
+
+func (s *Service) CollectBill(ctx context.Context, billNo, psp string) (Payment, error) {
+	billNo = strings.TrimSpace(billNo)
+	b, err := s.Store.GetBill(ctx, billNo)
+	if err != nil {
+		return Payment{}, wrapNotFound(err)
+	}
+	if b.Status != BillBilled && b.Status != BillIssued && b.Status != BillOverdue {
+		return Payment{}, ErrBillNotBilled
+	}
+	if !billNeedsCollection(b.BillingMode, b.TotalAmount) {
+		return Payment{}, fmt.Errorf("%w: 预付账单核对已扣费用，不必再收款", ErrBillPaymentRequired)
+	}
+	if existing, err := s.Store.LatestBillPayment(ctx, b.BillNo); err == nil {
+		return s.decoratePayment(existing), nil
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return Payment{}, err
+	}
+	if err := s.checkUnverifiedLimit(b.TotalAmount); err != nil {
+		return Payment{}, err
+	}
+	chosen := s.choosePSP(psp)
+	tx, err := s.Store.DB.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return Payment{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	p := Payment{
+		PaymentNo: "PAY" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16],
+		BillNo:    b.BillNo,
+		TenantID:  b.TenantID,
+		PSP:       chosen,
+		Amount:    b.TotalAmount,
+		Currency:  b.Currency,
+		Status:    PayCreated,
+	}
+	intent, err := s.providerFor(chosen).Charge(ctx, p)
+	if err != nil {
+		return Payment{}, err
+	}
+	if intent.PSP != "" {
+		p.PSP = intent.PSP
+	}
+	if intent.Status != "" {
+		p.Status = intent.Status
+	}
+	p.PSPTxnID = intent.PSPTxnID
+	p.PayURL = intent.PayURL
+	p.QRCode = intent.QRCode
+	if err := s.Store.InsertPayment(ctx, tx, p); err != nil {
+		return Payment{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Payment{}, err
+	}
+	out, err := s.Store.GetPayment(ctx, p.PaymentNo)
+	if err != nil {
+		return Payment{}, err
+	}
+	return s.decoratePayment(out), nil
+}
+
 func (s *Service) MarkBillPaid(ctx context.Context, billNo string) (Bill, error) {
 	b, err := s.Store.GetBill(ctx, billNo)
 	if err != nil {
@@ -908,6 +964,12 @@ func (s *Service) MarkBillPaid(ctx context.Context, billNo string) (Bill, error)
 	}
 	if b.Status != BillBilled && b.Status != BillIssued && b.Status != BillOverdue {
 		return Bill{}, ErrBillNotBilled
+	}
+	if billNeedsCollection(b.BillingMode, b.TotalAmount) {
+		pay, err := s.Store.SettledBillPayment(ctx, b.BillNo)
+		if err != nil || pay.Amount.LessThan(b.TotalAmount) {
+			return Bill{}, fmt.Errorf("%w: 后付账单要先在支付单里收齐金额，才能标成已支付", ErrBillPaymentRequired)
+		}
 	}
 	if err := s.Store.MarkBillPaid(ctx, billNo, s.now()); err != nil {
 		return Bill{}, err
