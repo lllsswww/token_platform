@@ -78,6 +78,7 @@ func (s *Service) CurrentUser(ctx context.Context, userID int64) (Identity, erro
 		return Identity{}, err
 	}
 	ident.User.Email = u.Email
+	ident.User.EmailStatus = u.EmailStatus
 	if u.IdPID != nil {
 		idp, err := s.Dir.GetIdPConfig(*u.IdPID)
 		if err == nil {
@@ -101,12 +102,16 @@ func (s *Service) Methods(ctx context.Context) (Methods, error) {
 		if it.Type != "oidc" && it.Type != "ldap" {
 			continue
 		}
-		out.Items = append(out.Items, IdPPublic{ID: it.ID, Name: it.Name, Type: it.Type})
+		extra := ParseExtra(it.Extra)
+		out.Items = append(out.Items, IdPPublic{
+			ID: it.ID, Name: it.Name, Type: it.Type,
+			DefaultRole: extra.DefaultRoleCode, TenantID: extra.TenantID,
+		})
 	}
 	return out, nil
 }
 
-func (s *Service) StartSSO(ctx context.Context, idpID int64, returnTo string) (string, error) {
+func (s *Service) StartSSO(ctx context.Context, idpID int64, returnTo, failTo string) (string, error) {
 	idp, err := s.enabledIdP(idpID)
 	if err != nil {
 		return "", err
@@ -121,7 +126,7 @@ func (s *Service) StartSSO(ctx context.Context, idpID int64, returnTo string) (s
 		return "", ErrInvalidCredentials
 	}
 	nonce := uuid.NewString()
-	stateKey, err := s.States.Put(ctx, SSOState{IdPID: idp.ID, Nonce: nonce, ReturnTo: sanitizeReturnTo(returnTo)})
+	stateKey, err := s.States.Put(ctx, SSOState{IdPID: idp.ID, Nonce: nonce, ReturnTo: sanitizeReturnTo(returnTo), FailTo: SanitizeLoginFail(failTo)})
 	if err != nil {
 		return "", err
 	}
@@ -140,48 +145,49 @@ func (s *Service) StartSSO(ctx context.Context, idpID int64, returnTo string) (s
 	return disc.AuthorizationEndpoint + sep + q.Encode(), nil
 }
 
-func (s *Service) HandleCallback(ctx context.Context, in CallbackInput) (Principal, string, error) {
+func (s *Service) HandleCallback(ctx context.Context, in CallbackInput) (Principal, string, string, error) {
 	if strings.TrimSpace(in.State) == "" || strings.TrimSpace(in.Code) == "" {
-		return Principal{}, "", ErrInvalidCredentials
+		return Principal{}, "", "", ErrInvalidCredentials
 	}
 	st, err := s.States.Take(ctx, in.State)
 	if err != nil {
-		return Principal{}, "", ErrInvalidCredentials
+		return Principal{}, "", "", ErrInvalidCredentials
 	}
+	failTo := st.FailTo
 	idp, err := s.enabledIdP(st.IdPID)
 	if err != nil {
-		return Principal{}, "", ErrInvalidCredentials
+		return Principal{}, "", failTo, ErrInvalidCredentials
 	}
 	if idp.Type != "oidc" {
-		return Principal{}, "", ErrInvalidCredentials
+		return Principal{}, "", failTo, ErrInvalidCredentials
 	}
 	extra := ParseExtra(idp.Extra)
 	disc, err := s.fetchDiscovery(ctx, idp.Issuer)
 	if err != nil {
 		log.Printf("sso discovery: %v", err)
-		return Principal{}, "", ErrInvalidCredentials
+		return Principal{}, "", failTo, ErrInvalidCredentials
 	}
 	secretVal, err := s.resolveSecret(idp.ClientSecretRef)
 	if err != nil {
 		log.Printf("sso secret: %v", err)
-		return Principal{}, "", ErrInvalidCredentials
+		return Principal{}, "", failTo, ErrInvalidCredentials
 	}
 	idToken, _, err := s.exchangeCode(ctx, disc.TokenEndpoint, idp.ClientID, secretVal, in.Code, s.redirectURI(extra))
 	if err != nil {
 		log.Printf("sso token: %v", err)
-		return Principal{}, "", ErrInvalidCredentials
+		return Principal{}, "", failTo, ErrInvalidCredentials
 	}
 	claims, err := s.verifyIDToken(ctx, idToken, disc.Issuer, idp.ClientID, st.Nonce, disc.JWKSURI, secretVal)
 	if err != nil {
 		log.Printf("sso id_token: %v", err)
-		return Principal{}, "", ErrInvalidCredentials
+		return Principal{}, "", failTo, ErrInvalidCredentials
 	}
 	groups := claimsGroups(claims, extra, jwtPayload(idToken))
 	p, err := s.provision(ctx, idp, extra, claims.Sub, displayName(claims), claims.Email, groups)
 	if err != nil {
-		return Principal{}, "", err
+		return Principal{}, "", failTo, err
 	}
-	return p, st.ReturnTo, nil
+	return p, st.ReturnTo, failTo, nil
 }
 
 func (s *Service) LogoutURL(ctx context.Context, userID int64, postLogoutRedirect string) (string, error) {
@@ -261,6 +267,10 @@ func (s *Service) provision(ctx context.Context, idp IdPConfig, extra IdPExtra, 
 		if existing.Status != "active" {
 			return Principal{}, ErrInvalidCredentials
 		}
+		if err := s.bindEnterpriseMember(idp, extra, groups, existing.ID); err != nil {
+			log.Printf("sso provision: %v idp=%d sub=%s", err, idp.ID, sub)
+			return Principal{}, ErrInvalidCredentials
+		}
 		return Principal{UserID: existing.ID, Name: existing.Name}, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
@@ -271,6 +281,10 @@ func (s *Service) provision(ctx context.Context, idp IdPConfig, extra IdPExtra, 
 		return Principal{}, err
 	}
 	roleCodes := MapGroupsToRoles(groups, maps, extra.DefaultRoleCode)
+	if err := guardSSORoles(roleCodes, extra.TenantID); err != nil {
+		log.Printf("sso provision: %v idp=%d sub=%s", err, idp.ID, sub)
+		return Principal{}, ErrInvalidCredentials
+	}
 	roleIDs := make([]int64, 0, len(roleCodes))
 	for _, code := range roleCodes {
 		r, err := s.Dir.GetAuthRoleByCode(code)
@@ -290,6 +304,10 @@ func (s *Service) provision(ctx context.Context, idp IdPConfig, extra IdPExtra, 
 			if existing.Status != "active" {
 				return Principal{}, ErrInvalidCredentials
 			}
+			if err := s.bindEnterpriseMember(idp, extra, groups, existing.ID); err != nil {
+				log.Printf("sso provision: %v idp=%d sub=%s", err, idp.ID, sub)
+				return Principal{}, ErrInvalidCredentials
+			}
 			return Principal{UserID: existing.ID, Name: existing.Name}, nil
 		}
 		if !isDupErr(err) {
@@ -305,6 +323,10 @@ func (s *Service) provision(ctx context.Context, idp IdPConfig, extra IdPExtra, 
 				if existing.Status != "active" {
 					return Principal{}, ErrInvalidCredentials
 				}
+				if err := s.bindEnterpriseMember(idp, extra, groups, existing.ID); err != nil {
+					log.Printf("sso provision: %v idp=%d sub=%s", err, idp.ID, sub)
+					return Principal{}, ErrInvalidCredentials
+				}
 				return Principal{UserID: existing.ID, Name: existing.Name}, nil
 			}
 			if !isDupErr(err) {
@@ -318,7 +340,53 @@ func (s *Service) provision(ctx context.Context, idp IdPConfig, extra IdPExtra, 
 	if err := s.Dir.ReplaceUserRoles(id, roleIDs); err != nil {
 		return Principal{}, err
 	}
+	if extra.TenantID > 0 {
+		if err := s.Dir.BindPortalMember(id, extra.TenantID, "tenant_user", "active"); err != nil {
+			return Principal{}, err
+		}
+	}
 	return Principal{UserID: id, Name: uname}, nil
+}
+
+func (s *Service) bindEnterpriseMember(idp IdPConfig, extra IdPExtra, groups []string, userID int64) error {
+	if extra.TenantID <= 0 {
+		return nil
+	}
+	maps, err := s.Dir.ListIdPRoleMaps(idp.ID)
+	if err != nil {
+		return err
+	}
+	roleCodes := MapGroupsToRoles(groups, maps, extra.DefaultRoleCode)
+	if err := guardSSORoles(roleCodes, extra.TenantID); err != nil {
+		return err
+	}
+	return s.Dir.BindPortalMember(userID, extra.TenantID, "tenant_user", "active")
+}
+
+func guardSSORoles(roleCodes []string, tenantID int64) error {
+	portal := make([]string, 0, 1)
+	staff := false
+	for _, code := range roleCodes {
+		code = strings.TrimSpace(code)
+		if code == "" {
+			continue
+		}
+		if IsPortalRole(code) {
+			portal = append(portal, code)
+			continue
+		}
+		staff = true
+	}
+	if tenantID > 0 {
+		if staff || len(portal) != 1 || portal[0] != "tenant_user" {
+			return errors.New("enterprise idp must map to tenant_user")
+		}
+		return nil
+	}
+	if len(portal) > 0 {
+		return errors.New("portal role requires a tenant binding")
+	}
+	return nil
 }
 
 func isDupErr(err error) bool {
@@ -410,4 +478,47 @@ func sanitizeReturnTo(v string) string {
 		return "/home"
 	}
 	return v
+}
+
+// SanitizeLoginFail keeps SSO failures on the console or portal login screen.
+func SanitizeLoginFail(v string) string {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return "/login"
+	}
+	u, err := url.Parse(v)
+	if err != nil || u.IsAbs() || u.Host != "" || u.Scheme != "" || u.User != nil {
+		return "/login"
+	}
+	if !strings.HasPrefix(u.Path, "/") || strings.HasPrefix(u.Path, "//") {
+		return "/login"
+	}
+	switch u.Path {
+	case "/login":
+		return "/login"
+	case "/portal/login":
+		switch u.Query().Get("view") {
+		case "employee":
+			return "/portal/login?view=employee"
+		case "join":
+			return "/portal/login?view=join"
+		default:
+			return "/portal/login"
+		}
+	default:
+		return "/login"
+	}
+}
+
+// WithLoginError appends an error code to a sanitized login path.
+func WithLoginError(dest, code string) string {
+	dest = SanitizeLoginFail(dest)
+	code = strings.TrimSpace(code)
+	if code == "" {
+		return dest
+	}
+	if strings.Contains(dest, "?") {
+		return dest + "&error=" + url.QueryEscape(code)
+	}
+	return dest + "?error=" + url.QueryEscape(code)
 }

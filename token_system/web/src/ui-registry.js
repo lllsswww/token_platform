@@ -63,6 +63,14 @@ export const registry = [
     menu: true,
   },
   {
+    path: '/api-guide',
+    name: '调用说明',
+    group: '接入',
+    blurb: '用网关 Base URL 和 sk- Key 调用对话、补全、向量。示例含 curl、Python、HTTP、Node.js 和 Go。',
+    caps: ['token.read', 'playground.execute'],
+    menu: true,
+  },
+  {
     path: '/usage',
     name: '用量',
     group: '计量',
@@ -90,7 +98,7 @@ export const registry = [
     path: '/accounts',
     name: '账户',
     group: '资金',
-    blurb: '可用与冻结。余额只认这一张账户表。credit_limit / billing_mode 只读，改模式走独立写码。入账请走充值单。',
+    blurb: '可用与冻结。余额只认这一张账户表。credit_limit / billing_mode 只读，改模式走独立写码。',
     caps: ['account.read'],
     menu: true,
   },
@@ -194,7 +202,7 @@ export const registry = [
     name: '我的资源',
     group: '商品',
     blurb: '已开通实例和绑定关系。可释放，GPU 卡退回计算池。',
-    caps: ['sku.read'],
+    caps: ['provisioning.read'],
     menu: true,
   },
   {
@@ -217,7 +225,7 @@ export const registry = [
     path: '/alerts',
     name: '告警',
     group: '观测',
-    blurb: '当前 firing：配额阈值、对账、积压、熔断。只读列表。',
+    blurb: '运维当前 firing：配额、对账、积压、熔断。只读。客户站内信在通知，不嵌在本页。',
     caps: ['alert.read'],
     menu: true,
   },
@@ -227,6 +235,30 @@ export const registry = [
     group: '观测',
     blurb: '配置变更、吊销 Key、调价、确认充值、能力映射。只追加，不可改。',
     caps: ['audit.read'],
+    menu: true,
+  },
+  {
+    path: '/inbox',
+    name: '站内信',
+    group: '通知',
+    blurb: '配额、资金、开通和认证的客户通知。可按类型和已读查找，并跳到对应页面。运维告警仍在告警页。',
+    caps: ['notify.read', 'notify.admin.read'],
+    menu: true,
+  },
+  {
+    path: '/notify-subscriptions',
+    name: '通知订阅',
+    group: '通知',
+    blurb: '站内信始终写入。这里开关本租户的邮件和飞书。飞书地址只保存在服务端，页面不回显。',
+    caps: ['notify.read', 'notify.write'],
+    menu: true,
+  },
+  {
+    path: '/notify-deliveries',
+    name: '投递日志',
+    group: '通知',
+    blurb: '邮件和飞书的发送、重试和死信。门户只看本租户，控制台可按租户、渠道和事件排障。关掉渠道不影响网关转发。',
+    caps: ['notify.write', 'notify.admin.read'],
     menu: true,
   },
   {
@@ -329,7 +361,7 @@ export const registry = [
     path: '/roles',
     name: '角色',
     group: '权限',
-    blurb: '预置四角色：平台能改 / 平台只看 / 租户管理员 / 租户开发者。仍有用户绑定时不能删除。',
+    blurb: '预置六类：平台管理员、运营、运维、租户管理员、企业员工、散户。运维只读 ops_readonly 仍在，确认值班后再改绑。仍有用户绑定时不能删除。',
     caps: ['iam.read'],
     menu: true,
   },
@@ -341,7 +373,122 @@ export const registry = [
     caps: ['iam.write'],
     menu: true,
   },
+  {
+    path: '/members',
+    name: '成员',
+    blurb: '邀请员工、启用或停用、登记并验证企业邮箱域。停用只改绑定，不删用户。',
+    caps: ['member.read'],
+    menu: true,
+  },
+  {
+    path: '/kyc',
+    name: '认证',
+    blurb: '企业证件或个人实名。未通过时后付、提额、对公和邮箱域会被拦住。',
+    caps: ['kyc.read'],
+    menu: false,
+  },
+  {
+    path: '/kyc-review',
+    name: '证件审核',
+    group: '经营',
+    blurb: '查看认证状态。通过或驳回需要审核码。运营只能看状态。',
+    caps: ['kyc.read'],
+    menu: true,
+  },
 ]
+
+const surfaces = {
+  '/home': 'both',
+  '/channels': 'console',
+  '/routes': 'console',
+  '/routing': 'console',
+  '/tenants': 'console',
+  '/tokens': 'both',
+  '/token-blacklist': 'console',
+  '/playground': 'both',
+  '/api-guide': 'both',
+  '/usage': 'both',
+  '/metering': 'console',
+  '/pipeline': 'console',
+  '/accounts': 'both',
+  '/ledger': 'both',
+  '/holds': 'console',
+  '/prices': 'console',
+  '/credits': 'both',
+  '/recharges': 'portal',
+  '/payments': 'both',
+  '/orders': 'both',
+  '/bills': 'both',
+  '/billing-guide': 'both',
+  '/catalog': 'both',
+  '/bundles': 'both',
+  '/provisioning': 'both',
+  '/resources': 'portal',
+  '/health': 'console',
+  '/traces': 'console',
+  '/alerts': 'console',
+  '/audit': 'console',
+  '/inbox': 'both',
+  '/notify-subscriptions': 'portal',
+  '/notify-deliveries': 'both',
+  '/compute/pools': 'console',
+  '/compute/instances': 'console',
+  '/knowledge-bases': 'both',
+  '/tools': 'console',
+  '/agents': 'both',
+  '/rate-limits': 'console',
+  '/quotas': 'both',
+  '/validate': 'console',
+  '/safety': 'console',
+  '/counters': 'console',
+  '/users': 'console',
+  '/idps': 'console',
+  '/roles': 'console',
+  '/capabilities': 'console',
+  '/members': 'portal',
+  '/kyc': 'portal',
+  '/kyc-review': 'console',
+  '/forbidden': 'both',
+}
+
+const portalGroups = {
+  '/catalog': '选购',
+  '/bundles': '选购',
+  '/orders': '选购',
+  '/accounts': '费用',
+  '/recharges': '费用',
+  '/ledger': '费用',
+  '/credits': '费用',
+  '/bills': '费用',
+  '/payments': '费用',
+  '/tokens': '资源',
+  '/usage': '资源',
+  '/quotas': '资源',
+  '/resources': '资源',
+  '/provisioning': '资源',
+  '/knowledge-bases': '资源',
+  '/agents': '资源',
+  '/playground': '资源',
+  '/api-guide': '资源',
+  '/members': '资源',
+  '/inbox': '通知',
+  '/notify-subscriptions': '通知',
+  '/notify-deliveries': '通知',
+}
+
+for (const item of registry) {
+  item.surface = surfaces[item.path] || 'console'
+  if (portalGroups[item.path]) item.portalGroup = portalGroups[item.path]
+}
+
+export function menuVisible(item, scopeType) {
+  const surface = item?.surface || 'both'
+  const tenant = scopeType === 'tenant'
+  if (surface === 'console' && tenant) return false
+  if (surface === 'portal' && !tenant) return false
+  if (item?.scope === 'platform' && tenant) return false
+  return true
+}
 
 export function pageByPath(path) {
   return registry.find((p) => p.path === path) || null

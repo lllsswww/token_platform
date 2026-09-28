@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"token_system/internal/notify"
+
 	"github.com/shopspring/decimal"
 )
 
@@ -20,6 +22,7 @@ type Service struct {
 	Orders  OrderSource
 	Billing MeterCharger
 	Credits CreditGranter
+	Notices *notify.Service
 	Now     func() time.Time
 }
 
@@ -48,6 +51,7 @@ type SKUWrite struct {
 	BillingMode   string          `json:"billing_mode"`
 	BillUnit      string          `json:"bill_unit"`
 	Status        string          `json:"status"`
+	Audience      string          `json:"audience"`
 	EffectiveFrom string          `json:"effective_from"`
 	EffectiveTo   string          `json:"effective_to"`
 }
@@ -285,6 +289,7 @@ func parseSKUWrite(in SKUWrite) (SKU, error) {
 		BillingMode:  mode,
 		BillUnit:     NormalizeBillUnit(in.BillUnit, typ, mode),
 		Status:       status,
+		Audience:     NormalizeAudience(in.Audience),
 	}
 	if t, err := parseTime(in.EffectiveFrom); err == nil && !t.IsZero() {
 		sku.EffectiveFrom = t

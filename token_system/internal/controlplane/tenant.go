@@ -194,6 +194,21 @@ func (s *Server) updateTenantBilling(c *gin.Context) {
 		fail(c, http.StatusBadRequest, "grace_days must be >= 0")
 		return
 	}
+	if mode == store.TenantPostpay && prev.BillingMode != store.TenantPostpay {
+		if prev.Kind != store.TenantEnterprise {
+			failCode(c, http.StatusForbidden, "personal tenant cannot use postpay", "POSTPAID_DENIED")
+			return
+		}
+		ok, err := s.Store.TenantKYCVerified(prev.ID)
+		if err != nil {
+			fail(c, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if !ok {
+			failCode(c, http.StatusForbidden, "kyc required", "KYC_REQUIRED")
+			return
+		}
+	}
 	if err := s.Store.UpdateTenantBilling(id, mode, in.GraceDays); err != nil {
 		fail(c, http.StatusInternalServerError, err.Error())
 		return

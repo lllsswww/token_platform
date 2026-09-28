@@ -8,24 +8,29 @@ import (
 
 var ErrInvalidCredentials = errors.New("invalid credentials")
 var ErrSSONotConfigured = errors.New("sso not configured")
+var ErrMemberPending = errors.New("member pending")
+var ErrIdentityConflict = errors.New("identity conflict")
 
 type UserInfo struct {
-	ID    int64  `json:"id"`
-	Name  string `json:"name"`
-	Email string `json:"email,omitempty"`
+	ID          int64  `json:"id"`
+	Name        string `json:"name"`
+	Email       string `json:"email,omitempty"`
+	EmailStatus string `json:"email_status,omitempty"`
 }
 
 type DataScope struct {
-	Type     string `json:"type"`
-	TenantID *int64 `json:"tenant_id,omitempty"`
+	Type       string `json:"type"`
+	TenantID   *int64 `json:"tenant_id,omitempty"`
+	TenantKind string `json:"tenant_kind,omitempty"`
 }
 
 type Identity struct {
-	User         UserInfo  `json:"user"`
-	Roles        []string  `json:"roles"`
-	Capabilities []string  `json:"capabilities"`
-	DataScope    DataScope `json:"data_scope"`
-	IdP          string    `json:"idp,omitempty"`
+	User                 UserInfo  `json:"user"`
+	Roles                []string  `json:"roles"`
+	Capabilities         []string  `json:"capabilities"`
+	DataScope            DataScope `json:"data_scope"`
+	IdP                  string    `json:"idp,omitempty"`
+	RequireVerifiedEmail bool      `json:"require_verified_email,omitempty"`
 }
 
 func (id Identity) Has(code string) bool {
@@ -56,14 +61,16 @@ type Provider interface {
 }
 
 type Methods struct {
-	LocalEnabled bool          `json:"local_enabled"`
-	Items        []IdPPublic   `json:"items"`
+	LocalEnabled bool        `json:"local_enabled"`
+	Items        []IdPPublic `json:"items"`
 }
 
 type IdPPublic struct {
-	ID   int64  `json:"id"`
-	Name string `json:"name"`
-	Type string `json:"type"`
+	ID          int64  `json:"id"`
+	Name        string `json:"name"`
+	Type        string `json:"type"`
+	DefaultRole string `json:"default_role,omitempty"`
+	TenantID    int64  `json:"tenant_id,omitempty"`
 }
 
 type CallbackInput struct {
@@ -76,19 +83,21 @@ type CallbackInput struct {
 type SSO interface {
 	Provider
 	Methods(ctx context.Context) (Methods, error)
-	StartSSO(ctx context.Context, idpID int64, returnTo string) (redirectURL string, err error)
-	HandleCallback(ctx context.Context, in CallbackInput) (Principal, string, error)
+	StartSSO(ctx context.Context, idpID int64, returnTo, failTo string) (redirectURL string, err error)
+	HandleCallback(ctx context.Context, in CallbackInput) (principal Principal, returnTo, failTo string, err error)
 	LogoutURL(ctx context.Context, userID int64, postLogoutRedirect string) (string, error)
 }
 
 type UserRow struct {
-	ID           int64
-	Name         string
-	PasswordHash string
-	Status       string
-	Email        string
-	IdPID        *int64
-	IdPSub       string
+	ID            int64
+	Name          string
+	PasswordHash  string
+	Status        string
+	Email         string
+	EmailStatus   string
+	SigningEntity string
+	IdPID         *int64
+	IdPSub        string
 }
 
 type RoleRow struct {
@@ -99,10 +108,11 @@ type RoleRow struct {
 }
 
 type BindRow struct {
-	TenantID  int64
-	RoleCode  string
-	IsDefault bool
-	Status    string
+	TenantID   int64
+	RoleCode   string
+	IsDefault  bool
+	Status     string
+	TenantKind string
 }
 
 type IdPConfig struct {
@@ -139,4 +149,5 @@ type IdPDirectory interface {
 	CreateSSOUser(name, email, status string, idpID int64, idpSub string) (int64, error)
 	GetAuthRoleByCode(code string) (RoleRow, error)
 	ReplaceUserRoles(userID int64, roleIDs []int64) error
+	BindPortalMember(userID, tenantID int64, roleCode, status string) error
 }

@@ -24,6 +24,13 @@ func (p *Local) Authenticate(ctx context.Context, name, password string) (Princi
 		return Principal{}, ErrInvalidCredentials
 	}
 	u, err := p.Dir.GetAdminUserByName(name)
+	if err != nil && errors.Is(err, sql.ErrNoRows) && strings.Contains(name, "@") {
+		if lookup, ok := p.Dir.(interface {
+			GetAdminUserByEmail(email string) (UserRow, error)
+		}); ok {
+			u, err = lookup.GetAdminUserByEmail(strings.ToLower(name))
+		}
+	}
 	if err != nil {
 		dummyVerify(password)
 		return Principal{}, ErrInvalidCredentials
@@ -71,7 +78,19 @@ func (p *Local) CurrentUser(ctx context.Context, userID int64) (Identity, error)
 
 	activeBinds := make([]BindRow, 0, len(bindings))
 	bindRoleCodes := make([]string, 0)
+	portalIdentity := false
+	platformIdentity := false
+	for _, code := range roleCodes {
+		if IsPortalRole(code) {
+			portalIdentity = true
+		} else if strings.TrimSpace(code) != "" {
+			platformIdentity = true
+		}
+	}
 	for _, b := range bindings {
+		if IsPortalRole(b.RoleCode) {
+			portalIdentity = true
+		}
 		if b.Status != "active" {
 			continue
 		}
@@ -81,6 +100,12 @@ func (p *Local) CurrentUser(ctx context.Context, userID int64) (Identity, error)
 			seenRole[b.RoleCode] = struct{}{}
 			roleCodes = append(roleCodes, b.RoleCode)
 		}
+	}
+	if len(activeBinds) > 1 {
+		return Identity{}, ErrIdentityConflict
+	}
+	if len(activeBinds) == 0 && portalIdentity && !platformIdentity {
+		return Identity{}, ErrMemberPending
 	}
 
 	caps, err := p.Dir.CapabilityCodes(roleIDs, bindRoleCodes)
@@ -100,11 +125,15 @@ func (p *Local) CurrentUser(ctx context.Context, userID int64) (Identity, error)
 			}
 		}
 		tid := chosen.TenantID
-		scope = DataScope{Type: "tenant", TenantID: &tid}
+		kind := strings.TrimSpace(chosen.TenantKind)
+		if kind == "" {
+			kind = "enterprise"
+		}
+		scope = DataScope{Type: "tenant", TenantID: &tid, TenantKind: kind}
 	}
 
 	return Identity{
-		User:         UserInfo{ID: u.ID, Name: u.Name, Email: u.Email},
+		User:         UserInfo{ID: u.ID, Name: u.Name, Email: u.Email, EmailStatus: u.EmailStatus},
 		Roles:        roleCodes,
 		Capabilities: caps,
 		DataScope:    scope,

@@ -11,17 +11,22 @@ import (
 
 var ErrRoleInUse = errors.New("role still has users")
 var ErrDuplicate = errors.New("duplicate")
+var ErrMixedIdentity = errors.New("mixed identity")
 
 type AdminUser struct {
-	ID           int64     `json:"id"`
-	Name         string    `json:"name"`
-	PasswordHash string    `json:"-"`
-	Status       string    `json:"status"`
-	IdPID        *int64    `json:"idp_id,omitempty"`
-	IdPSub       string    `json:"idp_sub,omitempty"`
-	Email        string    `json:"email,omitempty"`
-	CreatedAt    time.Time `json:"created_at"`
+	ID            int64     `json:"id"`
+	Name          string    `json:"name"`
+	PasswordHash  string    `json:"-"`
+	Status        string    `json:"status"`
+	IdPID         *int64    `json:"idp_id,omitempty"`
+	IdPSub        string    `json:"idp_sub,omitempty"`
+	Email         string    `json:"email,omitempty"`
+	EmailStatus   string    `json:"email_status,omitempty"`
+	SigningEntity string    `json:"-"`
+	CreatedAt     time.Time `json:"created_at"`
 }
+
+const adminUserCols = `id, name, password_hash, status, idp_id, idp_sub, email, IFNULL(email_status, 'verified'), IFNULL(signing_entity, '')`
 
 type AdminRole struct {
 	ID        int64  `json:"id"`
@@ -54,7 +59,7 @@ func scanAdminUserRow(scanner interface {
 	var u auth.UserRow
 	var hash, email, sub sql.NullString
 	var idpID sql.NullInt64
-	err := scanner.Scan(&u.ID, &u.Name, &hash, &u.Status, &idpID, &sub, &email)
+	err := scanner.Scan(&u.ID, &u.Name, &hash, &u.Status, &idpID, &sub, &email, &u.EmailStatus, &u.SigningEntity)
 	if err != nil {
 		return auth.UserRow{}, err
 	}
@@ -74,7 +79,7 @@ func scanAdminUserRecord(scanner interface {
 	var u AdminUser
 	var hash, email, sub sql.NullString
 	var idpID sql.NullInt64
-	err := scanner.Scan(&u.ID, &u.Name, &hash, &u.Status, &idpID, &sub, &email, &u.CreatedAt)
+	err := scanner.Scan(&u.ID, &u.Name, &hash, &u.Status, &idpID, &sub, &email, &u.EmailStatus, &u.SigningEntity, &u.CreatedAt)
 	if err != nil {
 		return AdminUser{}, err
 	}
@@ -90,26 +95,32 @@ func scanAdminUserRecord(scanner interface {
 
 func (s *Store) GetAdminUserByName(name string) (auth.UserRow, error) {
 	row := s.DB.QueryRow(`
-		SELECT id, name, password_hash, status, idp_id, idp_sub, email FROM admin_user WHERE name = ?`, name)
+		SELECT `+adminUserCols+` FROM admin_user WHERE name = ?`, name)
+	return scanAdminUserRow(row)
+}
+
+func (s *Store) GetAdminUserByEmail(email string) (auth.UserRow, error) {
+	row := s.DB.QueryRow(`
+		SELECT `+adminUserCols+` FROM admin_user WHERE email = ?`, email)
 	return scanAdminUserRow(row)
 }
 
 func (s *Store) GetAdminUser(id int64) (auth.UserRow, error) {
 	row := s.DB.QueryRow(`
-		SELECT id, name, password_hash, status, idp_id, idp_sub, email FROM admin_user WHERE id = ?`, id)
+		SELECT `+adminUserCols+` FROM admin_user WHERE id = ?`, id)
 	return scanAdminUserRow(row)
 }
 
 func (s *Store) GetAdminUserByIdP(idpID int64, sub string) (auth.UserRow, error) {
 	row := s.DB.QueryRow(`
-		SELECT id, name, password_hash, status, idp_id, idp_sub, email
+		SELECT `+adminUserCols+`
 		FROM admin_user WHERE idp_id = ? AND idp_sub = ?`, idpID, sub)
 	return scanAdminUserRow(row)
 }
 
 func (s *Store) GetAdminUserRecord(id int64) (AdminUser, error) {
 	row := s.DB.QueryRow(`
-		SELECT id, name, password_hash, status, idp_id, idp_sub, email, created_at FROM admin_user WHERE id = ?`, id)
+		SELECT `+adminUserCols+`, created_at FROM admin_user WHERE id = ?`, id)
 	return scanAdminUserRecord(row)
 }
 
@@ -137,9 +148,11 @@ func (s *Store) ListUserRoles(userID int64) ([]auth.RoleRow, error) {
 
 func (s *Store) ListUserBindings(userID int64) ([]auth.BindRow, error) {
 	rows, err := s.DB.Query(`
-		SELECT tenant_id, role_code, is_default, status
-		FROM user_tenant_binding WHERE user_id = ?
-		ORDER BY is_default DESC, tenant_id ASC`, userID)
+		SELECT b.tenant_id, b.role_code, b.is_default, b.status, IFNULL(t.kind, 'enterprise')
+		FROM user_tenant_binding b
+		JOIN tenant t ON t.id = b.tenant_id
+		WHERE b.user_id = ?
+		ORDER BY b.is_default DESC, b.tenant_id ASC`, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -148,7 +161,7 @@ func (s *Store) ListUserBindings(userID int64) ([]auth.BindRow, error) {
 	for rows.Next() {
 		var b auth.BindRow
 		var def int
-		if err := rows.Scan(&b.TenantID, &b.RoleCode, &def, &b.Status); err != nil {
+		if err := rows.Scan(&b.TenantID, &b.RoleCode, &def, &b.Status, &b.TenantKind); err != nil {
 			return nil, err
 		}
 		b.IsDefault = def != 0
@@ -239,7 +252,7 @@ func (s *Store) CountAdminUsers() (int, error) {
 
 func (s *Store) ListAdminUsers() ([]AdminUser, error) {
 	rows, err := s.DB.Query(`
-		SELECT id, name, password_hash, status, idp_id, idp_sub, email, created_at
+		SELECT ` + adminUserCols + `, created_at
 		FROM admin_user ORDER BY id ASC`)
 	if err != nil {
 		return nil, err
@@ -319,8 +332,8 @@ func (s *Store) CreateAdminUser(name, passwordHash, status string) (int64, error
 
 func (s *Store) CreateSSOUser(name, email, status string, idpID int64, idpSub string) (int64, error) {
 	res, err := s.DB.Exec(`
-		INSERT INTO admin_user (name, password_hash, status, idp_id, idp_sub, email)
-		VALUES (?, NULL, ?, ?, ?, ?)`, name, status, idpID, idpSub, nullIfEmpty(email))
+		INSERT INTO admin_user (name, password_hash, status, idp_id, idp_sub, email, email_status)
+		VALUES (?, NULL, ?, ?, ?, ?, 'verified')`, name, status, idpID, idpSub, nullIfEmpty(email))
 	if err != nil {
 		if isDupErr(err) {
 			return 0, ErrDuplicate
@@ -347,7 +360,134 @@ func (s *Store) UpdateAdminUser(id int64, name, status, passwordHash string) err
 	return err
 }
 
+func isPlatformRoleCode(code string) bool {
+	code = strings.TrimSpace(code)
+	if code == "" {
+		return false
+	}
+	return !auth.IsPortalRole(code)
+}
+
+func bindingCounts(b TenantBinding) bool {
+	if b.TenantID <= 0 || strings.TrimSpace(b.RoleCode) == "" {
+		return false
+	}
+	st := b.Status
+	if st == "" {
+		st = "active"
+	}
+	return st == "active"
+}
+
+func userSurfaceMixed(roleCodes []string, binds []TenantBinding) bool {
+	active := 0
+	portal := ""
+	for _, b := range binds {
+		if !bindingCounts(b) {
+			continue
+		}
+		active++
+		if isPlatformRoleCode(b.RoleCode) {
+			return true
+		}
+		if auth.IsPortalRole(b.RoleCode) {
+			code := strings.TrimSpace(b.RoleCode)
+			if portal != "" && portal != code {
+				return true
+			}
+			portal = code
+		}
+	}
+	if active > 1 {
+		return true
+	}
+	if active == 0 {
+		return false
+	}
+	for _, code := range roleCodes {
+		if isPlatformRoleCode(code) {
+			return true
+		}
+		if auth.IsPortalRole(code) && portal != "" && strings.TrimSpace(code) != portal {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Store) roleCodesByIDs(roleIDs []int64) ([]string, error) {
+	out := make([]string, 0, len(roleIDs))
+	for _, id := range roleIDs {
+		if id <= 0 {
+			continue
+		}
+		role, err := s.GetRole(id)
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
+			return nil, err
+		}
+		out = append(out, role.Code)
+	}
+	return out, nil
+}
+
+func (s *Store) GuardUserSurface(roleIDs []int64, binds []TenantBinding) error {
+	codes, err := s.roleCodesByIDs(roleIDs)
+	if err != nil {
+		return err
+	}
+	if userSurfaceMixed(codes, binds) {
+		return ErrMixedIdentity
+	}
+	return nil
+}
+
+func (s *Store) ListMixedUsers() ([]AdminUser, error) {
+	rows, err := s.DB.Query(`
+		SELECT DISTINCT u.id, u.name
+		FROM admin_user u
+		JOIN user_tenant_binding b ON b.user_id = u.id AND b.status = 'active'
+		WHERE (b.role_code <> '' AND b.role_code NOT IN ('tenant_admin', 'tenant_user', 'individual'))
+		   OR EXISTS (
+				SELECT 1 FROM admin_user_role ur
+				JOIN admin_role r ON r.id = ur.role_id
+				WHERE ur.user_id = u.id
+				  AND r.code NOT IN ('tenant_admin', 'tenant_user', 'individual')
+		   )
+		ORDER BY u.id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]AdminUser, 0)
+	for rows.Next() {
+		var u AdminUser
+		if err := rows.Scan(&u.ID, &u.Name); err != nil {
+			return nil, err
+		}
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) ReplaceUserRoles(userID int64, roleIDs []int64) error {
+	codes, err := s.roleCodesByIDs(roleIDs)
+	if err != nil {
+		return err
+	}
+	current, err := s.ListUserBindings(userID)
+	if err != nil {
+		return err
+	}
+	binds := make([]TenantBinding, 0, len(current))
+	for _, b := range current {
+		binds = append(binds, TenantBinding{TenantID: b.TenantID, RoleCode: b.RoleCode, IsDefault: b.IsDefault, Status: b.Status})
+	}
+	if userSurfaceMixed(codes, binds) {
+		return ErrMixedIdentity
+	}
 	tx, err := s.DB.Begin()
 	if err != nil {
 		return err
@@ -368,6 +508,20 @@ func (s *Store) ReplaceUserRoles(userID int64, roleIDs []int64) error {
 }
 
 func (s *Store) ReplaceUserBindings(userID int64, binds []TenantBinding) error {
+	roles, err := s.ListUserRolesDetailed(userID)
+	if err != nil {
+		return err
+	}
+	codes := make([]string, 0, len(roles))
+	for _, r := range roles {
+		codes = append(codes, r.Code)
+	}
+	if userSurfaceMixed(codes, binds) {
+		return ErrMixedIdentity
+	}
+	if err := s.guardBindingKinds(userID, binds); err != nil {
+		return err
+	}
 	tx, err := s.DB.Begin()
 	if err != nil {
 		return err
@@ -397,6 +551,90 @@ func (s *Store) ReplaceUserBindings(userID int64, binds []TenantBinding) error {
 		}
 	}
 	return tx.Commit()
+}
+
+func (s *Store) guardBindingKinds(userID int64, binds []TenantBinding) error {
+	for _, b := range binds {
+		if !bindingCounts(b) {
+			continue
+		}
+		t, err := s.GetTenant(b.TenantID)
+		if err != nil {
+			return err
+		}
+		kind := t.Kind
+		if kind == "" {
+			kind = TenantEnterprise
+		}
+		code := strings.TrimSpace(b.RoleCode)
+		switch code {
+		case "tenant_admin":
+			if kind != TenantEnterprise {
+				return ErrMixedIdentity
+			}
+		case "tenant_user":
+			if kind != TenantEnterprise {
+				return ErrMixedIdentity
+			}
+			var n int
+			if err := s.DB.QueryRow(`
+				SELECT COUNT(*) FROM user_tenant_binding
+				WHERE tenant_id = ? AND role_code = 'tenant_admin' AND status = 'active' AND user_id <> ?`,
+				b.TenantID, userID).Scan(&n); err != nil {
+				return err
+			}
+			if n == 0 {
+				return ErrMixedIdentity
+			}
+		case "individual":
+			if kind != TenantPersonal {
+				return ErrMixedIdentity
+			}
+			var n int
+			if err := s.DB.QueryRow(`
+				SELECT COUNT(*) FROM user_tenant_binding
+				WHERE tenant_id = ? AND status = 'active' AND user_id <> ?`,
+				b.TenantID, userID).Scan(&n); err != nil {
+				return err
+			}
+			if n > 0 {
+				return ErrMixedIdentity
+			}
+		}
+	}
+	return nil
+}
+
+func (s *Store) BindPortalMember(userID, tenantID int64, roleCode, status string) error {
+	roleCode = strings.TrimSpace(roleCode)
+	if status == "" {
+		status = "active"
+	}
+	if !auth.IsPortalRole(roleCode) {
+		return ErrMixedIdentity
+	}
+	if status == "active" {
+		var n int
+		if err := s.DB.QueryRow(`
+			SELECT COUNT(*) FROM user_tenant_binding
+			WHERE user_id = ? AND status = 'active' AND tenant_id <> ?`, userID, tenantID).Scan(&n); err != nil {
+			return err
+		}
+		if n > 0 {
+			return ErrMixedIdentity
+		}
+	}
+	if err := s.guardBindingKinds(userID, []TenantBinding{{
+		TenantID: tenantID, RoleCode: roleCode, Status: status, IsDefault: true,
+	}}); err != nil {
+		return err
+	}
+	_, err := s.DB.Exec(`
+		INSERT INTO user_tenant_binding (user_id, tenant_id, role_code, is_default, status)
+		VALUES (?, ?, ?, 1, ?)
+		ON DUPLICATE KEY UPDATE role_code = VALUES(role_code), status = VALUES(status), is_default = 1`,
+		userID, tenantID, roleCode, status)
+	return err
 }
 
 func (s *Store) ListRoles() ([]AdminRole, error) {

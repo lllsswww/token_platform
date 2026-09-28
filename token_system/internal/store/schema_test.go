@@ -372,6 +372,63 @@ func TestPhase19SSOTables(t *testing.T) {
 	}
 }
 
+func TestPhase20PortalSchema(t *testing.T) {
+	user := tableDDL(schemaSQL, "admin_user")
+	for _, col := range []string{"email", "email_status", "signing_entity"} {
+		if !strings.Contains(user, col) {
+			t.Fatalf("admin_user missing %s", col)
+		}
+	}
+	if !strings.Contains(user, "uk_admin_user_email") {
+		t.Fatal("admin_user email must be unique")
+	}
+	tok := tableDDL(schemaSQL, "email_verify_token")
+	if tok == "" {
+		t.Fatal("email_verify_token missing")
+	}
+	for _, col := range []string{"user_id", "token_hash", "expire_at", "consumed_at"} {
+		if !strings.Contains(tok, col) {
+			t.Fatalf("email_verify_token missing %s", col)
+		}
+	}
+	idem := tableDDL(schemaSQL, "idempotency_record")
+	if !strings.Contains(idem, "idem_type") {
+		t.Fatal("register idempotency needs idem_type")
+	}
+}
+
+func TestPhase21NotifyTables(t *testing.T) {
+	for _, name := range []string{"notify_event", "notify_inbox", "notify_subscription", "notify_delivery", "notify_destination"} {
+		if tableDDL(schemaSQL, name) == "" {
+			t.Fatalf("%s missing", name)
+		}
+	}
+	ev := tableDDL(schemaSQL, "notify_event")
+	if !strings.Contains(ev, "dedup_key") || !strings.Contains(ev, "uk_notify_dedup") {
+		t.Fatal("notify_event must dedup on dedup_key")
+	}
+	if !strings.Contains(ev, "title") || !strings.Contains(ev, "summary") {
+		t.Fatal("notify_event stores title and summary")
+	}
+	dest := tableDDL(schemaSQL, "notify_destination")
+	if !strings.Contains(dest, "target") || strings.Contains(dest, "webhook") {
+		t.Fatal("feishu destination stores target, not a webhook column")
+	}
+	inbox := tableDDL(schemaSQL, "notify_inbox")
+	for _, col := range []string{"user_id", "event_id", "read_at"} {
+		if !strings.Contains(inbox, col) {
+			t.Fatalf("notify_inbox missing %s", col)
+		}
+	}
+	sub := tableDDL(schemaSQL, "notify_subscription")
+	if !strings.Contains(sub, "channel") || strings.Contains(sub, "webhook") {
+		t.Fatal("subscription stores channel status, not a webhook")
+	}
+	if strings.Contains(tableDDL(schemaSQL, "admin_audit"), "notify_inbox") {
+		t.Fatal("inbox must not be embedded in the audit table")
+	}
+}
+
 func TestPhase13AdminAuditTable(t *testing.T) {
 	body := tableDDL(schemaSQL, "admin_audit")
 	if body == "" {

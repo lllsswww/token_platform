@@ -20,15 +20,16 @@ type userWrite struct {
 }
 
 type userDTO struct {
-	ID        int64                 `json:"id"`
-	Name      string                `json:"name"`
-	Email     string                `json:"email,omitempty"`
-	Status    string                `json:"status"`
-	Source    string                `json:"source"`
-	IdPID     *int64                `json:"idp_id,omitempty"`
-	CreatedAt string                `json:"created_at"`
-	Roles     []store.AdminRole     `json:"roles"`
-	Bindings  []store.TenantBinding `json:"bindings"`
+	ID          int64                 `json:"id"`
+	Name        string                `json:"name"`
+	Email       string                `json:"email,omitempty"`
+	EmailStatus string                `json:"email_status,omitempty"`
+	Status      string                `json:"status"`
+	Source      string                `json:"source"`
+	IdPID       *int64                `json:"idp_id,omitempty"`
+	CreatedAt   string                `json:"created_at"`
+	Roles       []store.AdminRole     `json:"roles"`
+	Bindings    []store.TenantBinding `json:"bindings"`
 }
 
 func toUserDTO(u store.AdminUser, roles []store.AdminRole, binds []store.TenantBinding, source string) userDTO {
@@ -46,15 +47,16 @@ func toUserDTO(u store.AdminUser, roles []store.AdminRole, binds []store.TenantB
 		}
 	}
 	return userDTO{
-		ID:        u.ID,
-		Name:      u.Name,
-		Email:     u.Email,
-		Status:    u.Status,
-		Source:    source,
-		IdPID:     u.IdPID,
-		CreatedAt: u.CreatedAt.Format("2006-01-02 15:04:05"),
-		Roles:     roles,
-		Bindings:  binds,
+		ID:          u.ID,
+		Name:        u.Name,
+		Email:       u.Email,
+		EmailStatus: u.EmailStatus,
+		Status:      u.Status,
+		Source:      source,
+		IdPID:       u.IdPID,
+		CreatedAt:   u.CreatedAt.Format("2006-01-02 15:04:05"),
+		Roles:       roles,
+		Bindings:    binds,
 	}
 }
 
@@ -120,6 +122,10 @@ func (s *Server) createUser(c *gin.Context) {
 		fail(c, http.StatusInternalServerError, err.Error())
 		return
 	}
+	if err := s.Store.GuardUserSurface(in.RoleIDs, in.Bindings); err != nil {
+		failUserWrite(c, err)
+		return
+	}
 	id, err := s.Store.CreateAdminUser(name, hash, normalizeUserStatus(in.Status))
 	if err != nil {
 		if errors.Is(err, store.ErrDuplicate) {
@@ -130,11 +136,11 @@ func (s *Server) createUser(c *gin.Context) {
 		return
 	}
 	if err := s.Store.ReplaceUserRoles(id, in.RoleIDs); err != nil {
-		fail(c, http.StatusBadRequest, err.Error())
+		failUserWrite(c, err)
 		return
 	}
 	if err := s.Store.ReplaceUserBindings(id, in.Bindings); err != nil {
-		fail(c, http.StatusBadRequest, err.Error())
+		failUserWrite(c, err)
 		return
 	}
 	dto, err := s.loadUserDTO(id)
@@ -188,6 +194,30 @@ func (s *Server) updateUser(c *gin.Context) {
 		}
 		hash = h
 	}
+	roleIDs := in.RoleIDs
+	if roleIDs == nil {
+		roles, err := s.Store.ListUserRolesDetailed(id)
+		if err != nil {
+			fail(c, http.StatusInternalServerError, err.Error())
+			return
+		}
+		roleIDs = make([]int64, 0, len(roles))
+		for _, r := range roles {
+			roleIDs = append(roleIDs, r.ID)
+		}
+	}
+	binds := in.Bindings
+	if binds == nil {
+		binds, err = s.Store.ListBindingsDetailed(id)
+		if err != nil {
+			fail(c, http.StatusInternalServerError, err.Error())
+			return
+		}
+	}
+	if err := s.Store.GuardUserSurface(roleIDs, binds); err != nil {
+		failUserWrite(c, err)
+		return
+	}
 	if err := s.Store.UpdateAdminUser(id, name, status, hash); err != nil {
 		if errors.Is(err, store.ErrDuplicate) {
 			fail(c, http.StatusConflict, "name already exists")
@@ -198,13 +228,13 @@ func (s *Server) updateUser(c *gin.Context) {
 	}
 	if in.RoleIDs != nil {
 		if err := s.Store.ReplaceUserRoles(id, in.RoleIDs); err != nil {
-			fail(c, http.StatusBadRequest, err.Error())
+			failUserWrite(c, err)
 			return
 		}
 	}
 	if in.Bindings != nil {
 		if err := s.Store.ReplaceUserBindings(id, in.Bindings); err != nil {
-			fail(c, http.StatusBadRequest, err.Error())
+			failUserWrite(c, err)
 			return
 		}
 	}
@@ -214,6 +244,18 @@ func (s *Server) updateUser(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, dto)
+}
+
+func failUserWrite(c *gin.Context, err error) {
+	if errors.Is(err, store.ErrMixedIdentity) {
+		fail(c, http.StatusConflict, "mixed identity")
+		return
+	}
+	if errors.Is(err, store.ErrDuplicate) {
+		fail(c, http.StatusConflict, "name already exists")
+		return
+	}
+	fail(c, http.StatusBadRequest, err.Error())
 }
 
 func (s *Server) listRoles(c *gin.Context) {

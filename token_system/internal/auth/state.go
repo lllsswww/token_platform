@@ -16,6 +16,7 @@ type SSOState struct {
 	IdPID    int64  `json:"idp_id"`
 	Nonce    string `json:"nonce"`
 	ReturnTo string `json:"return_to"`
+	FailTo   string `json:"fail_to,omitempty"`
 }
 
 type StateStore interface {

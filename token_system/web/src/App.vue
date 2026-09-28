@@ -11,6 +11,77 @@
   <div v-if="isPublic" class="auth-shell">
     <router-view />
   </div>
+  <div v-else-if="portal" class="shell portal-shell">
+    <a class="skip-link" href="#main">跳到内容</a>
+    <header class="portal-bar">
+      <router-link to="/home" class="brand-block" title="回到总览">
+        <div class="brand-mark" aria-hidden="true">T</div>
+        <div>
+          <div class="brand">Token 运营</div>
+          <div class="brand-sub">客户门户</div>
+        </div>
+      </router-link>
+      <nav class="portal-nav" aria-label="主导航">
+        <div
+          v-for="g in portalGroups"
+          :key="g.name"
+          class="portal-group"
+          @mouseenter="openNav = g.name"
+          @mouseleave="openNav = ''"
+          @focusout="onNavFocusOut"
+        >
+          <button
+            type="button"
+            class="portal-group-btn"
+            :class="{ on: openNav === g.name || g.items.some((item) => item.path === route.path) }"
+            :aria-expanded="openNav === g.name"
+            @click="openNav = openNav === g.name ? '' : g.name"
+            @keydown.esc="openNav = ''"
+          >{{ g.name }}<span v-if="g.name === '通知' && unread > 0" class="nav-count">{{ unreadLabel }}</span></button>
+          <div v-if="openNav === g.name" class="portal-pop" role="menu">
+            <router-link v-for="item in g.items" :key="item.path" :to="item.path" role="menuitem" @click="openNav = ''">{{ item.name }}</router-link>
+          </div>
+        </div>
+      </nav>
+      <div class="who" @mouseenter="menuOpen = true" @mouseleave="menuOpen = false" @focusout="onMenuFocusOut">
+        <button
+          type="button"
+          class="who-btn"
+          :aria-expanded="menuOpen"
+          aria-haspopup="menu"
+          @click="menuOpen = !menuOpen"
+          @keydown.esc="menuOpen = false"
+        >
+          <span class="avatar">{{ initial }}</span>
+          <span class="who-name">{{ session.user?.name }}</span>
+        </button>
+        <div v-if="menuOpen" class="who-menu" role="menu">
+          <div class="who-id">
+            <strong>{{ session.user?.name }}</strong>
+            <span class="muted tiny">{{ session.user?.email || '未填写邮箱' }}</span>
+          </div>
+          <router-link v-if="hasCap('account.read')" to="/accounts" role="menuitem" @click="menuOpen = false">账户余额</router-link>
+          <router-link v-if="hasCap('recharge.read')" to="/recharges" role="menuitem" @click="menuOpen = false">充值</router-link>
+          <router-link v-if="hasCap('order.read')" to="/orders" role="menuitem" @click="menuOpen = false">订单</router-link>
+          <router-link v-if="hasCap('token.read')" to="/tokens" role="menuitem" @click="menuOpen = false">API Key</router-link>
+          <router-link v-if="hasCap('notify.read')" to="/inbox" role="menuitem" @click="menuOpen = false">通知<span v-if="unread > 0" class="nav-count">{{ unreadLabel }}</span></router-link>
+          <button type="button" role="menuitem" @click="onLogout">退出</button>
+        </div>
+      </div>
+    </header>
+    <main id="main" class="workspace">
+      <div v-if="currentPage && currentPage.path !== '/home' && currentPage.path !== '/forbidden'" class="page-head">
+        <nav class="crumb" aria-label="面包屑">
+          <router-link to="/home">总览</router-link>
+          <span class="crumb-sep" aria-hidden="true">/</span>
+          <span>{{ currentPage.name }}</span>
+        </nav>
+        <h1>{{ currentPage.name }}</h1>
+        <p v-if="currentPage.blurb" class="lead">{{ currentPage.blurb }}</p>
+      </div>
+      <router-view />
+    </main>
+  </div>
   <div v-else class="shell">
     <a class="skip-link" href="#main">跳到内容</a>
     <aside class="sidebar">
@@ -18,7 +89,7 @@
         <div class="brand-mark" aria-hidden="true">T</div>
         <div>
           <div class="brand">Token 运营</div>
-          <div class="brand-sub">控制面 · 观测</div>
+          <div class="brand-sub">管理控制台</div>
         </div>
       </router-link>
       <nav class="nav" aria-label="主导航">
@@ -77,14 +148,56 @@
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api } from './api'
-import { session, hasAny, clearSession, scopeLabel } from './auth'
-import { registry, pageByPath } from './ui-registry'
+import { session, hasAny, hasCap, clearSession, scopeLabel, loginPath } from './auth'
+import { registry, pageByPath, menuVisible } from './ui-registry'
 
 const NAV_OPEN_KEY = 'nav-open-groups'
 const route = useRoute()
 const router = useRouter()
 const openGroups = reactive({})
 const ambientEl = ref(null)
+const menuOpen = ref(false)
+const openNav = ref('')
+const unread = ref(0)
+const unreadLabel = computed(() => (unread.value > 99 ? '99+' : String(unread.value)))
+let unreadTimer = 0
+
+function onUnreadEvent(ev) {
+  const n = Number(ev.detail)
+  if (Number.isFinite(n) && n >= 0) unread.value = n
+}
+
+async function pullUnread() {
+  if (!portal.value || !hasCap('notify.read') || document.hidden) return
+  try {
+    const data = await api.listNotifications('unread=1')
+    unread.value = data.unread || 0
+  } catch {
+    /* badge stays at the last known count */
+  }
+}
+
+function startUnread() {
+  stopUnread()
+  if (!portal.value || !hasCap('notify.read')) {
+    unread.value = 0
+    return
+  }
+  pullUnread()
+  unreadTimer = window.setInterval(pullUnread, 60000)
+}
+
+function stopUnread() {
+  if (unreadTimer) {
+    window.clearInterval(unreadTimer)
+    unreadTimer = 0
+  }
+}
+
+function onVisibility() {
+  if (document.hidden) return
+  pullUnread()
+}
 
 const pointer = {
   tx: 0.5,
@@ -138,6 +251,9 @@ function onPointerLeave() {
 }
 
 onMounted(() => {
+  window.addEventListener('cp:unread', onUnreadEvent)
+  document.addEventListener('visibilitychange', onVisibility)
+  startUnread()
   if (prefersReducedMotion()) return
   window.addEventListener('pointermove', onPointerMove, { passive: true })
   document.documentElement.addEventListener('mouseleave', onPointerLeave)
@@ -145,13 +261,23 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  stopUnread()
+  window.removeEventListener('cp:unread', onUnreadEvent)
+  document.removeEventListener('visibilitychange', onVisibility)
   window.removeEventListener('pointermove', onPointerMove)
   document.documentElement.removeEventListener('mouseleave', onPointerLeave)
   if (pointer.raf) cancelAnimationFrame(pointer.raf)
 })
 
 const isPublic = computed(() => !!route.meta.public)
-const menuItems = computed(() => registry.filter((p) => p.menu && hasAny(p.caps)))
+const portal = computed(() => session.data_scope?.type === 'tenant')
+const menuItems = computed(() => registry.filter((p) => p.menu && hasAny(p.caps) && menuVisible(p, session.data_scope?.type)))
+const portalGroups = computed(() => {
+  const order = ['选购', '费用', '资源', '通知']
+  return order
+    .map((name) => ({ name, items: menuItems.value.filter((item) => item.portalGroup === name) }))
+    .filter((g) => g.items.length)
+})
 const menuGroups = computed(() => {
   const groups = []
   for (const item of menuItems.value) {
@@ -204,6 +330,10 @@ watch(isPublic, (pub) => {
   if (pub) resetOpenGroups()
 })
 
+watch(portal, () => {
+  startUnread()
+})
+
 watch(
   () => session.user?.name || '',
   (cur, prev) => {
@@ -212,8 +342,16 @@ watch(
   },
 )
 
+function onMenuFocusOut(ev) {
+  if (!ev.currentTarget.contains(ev.relatedTarget)) menuOpen.value = false
+}
+
+function onNavFocusOut(ev) {
+  if (!ev.currentTarget.contains(ev.relatedTarget)) openNav.value = ''
+}
+
 async function onLogout() {
-  let dest = '/login'
+  let dest = loginPath()
   try {
     const data = await api.logout()
     if (data?.idp_logout_url) dest = data.idp_logout_url

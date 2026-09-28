@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"strconv"
 	"syscall"
 	"time"
 
@@ -84,18 +83,9 @@ func main() {
 			Source:   "gateway",
 		})
 	}
+	warns := make(chan admission.QuotaWarn, 256)
 	stack.OnQuotaWarn = func(w admission.QuotaWarn) {
-		sev := "yellow"
-		if w.Pct >= 90 {
-			sev = "red"
-		}
-		alerts.Put(context.Background(), observe.Alert{
-			ID:       "quota:" + w.Scope + ":" + strconv.FormatInt(w.ScopeID, 10) + ":" + strconv.Itoa(w.Pct),
-			Severity: sev,
-			Title:    "配额达到 " + strconv.Itoa(w.Pct) + "%",
-			Detail:   w.Scope + " 已用 " + strconv.FormatInt(w.Used, 10) + "/" + strconv.FormatInt(w.Limit, 10),
-			Source:   "gateway",
-		})
+		admission.TrySendQuota(warns, w)
 	}
 
 	emitter, stopUsage := buildUsageEmitter(cfg)
@@ -166,6 +156,7 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	go publishQuotaNotices(ctx, warns, rdb, alerts)
 	go gateway.WatchSnapshot(ctx, loader, h, bus, cfg.SnapshotPoll)
 	go flushMetrics(ctx, bus, metrics)
 	go routing.RunProber(ctx, h, book, routing.ProbeConfig{

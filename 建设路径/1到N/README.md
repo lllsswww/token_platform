@@ -37,6 +37,8 @@
 
 阶段号从 **14** 起，避免与 0→1 的 01–13 打架。必须按号施工；标了「可后移」的验收项不要提前做。
 
+对照当前 `token_system`：14–20 已落地。23 已提前落地（`GiftBundleCash` + `credit_wallet`），做到 22 时只扩展 `ComputeCharge`，不要把扣减改回 `CashOnly`。26 的人工审核、证件 `object_key`、提额/对公/后付/企业邮箱域的 `KYC_REQUIRED` 已在；26 只补第三方核验与回调幂等。下一阶段是 21。
+
 ---
 
 ## 阶段索引
@@ -75,20 +77,17 @@
 
 | 空槽 | 当前实现 | 谁来填 |
 |------|----------|--------|
-| `middleware.Validate` | 无 enabled 映射 → 404；`TenantScopes` 非空时已能 `MODEL_NOT_AUTHORIZED` | 14（schema/授权）；15 输入安全挂在其后 |
-| Forward 响应路径 | 透传上游 | 15 输出安全包装流，不前移到 Route 前 |
-| UsageEmitter | 阶段06 以成功请求为主 | 进 14 前按口径补充改为终态采集 |
-| `token.status` | 只执行 `active` / `revoked` | 16 |
-| `PaymentProvider` | `ManualProvider`，Callback 返回 unsupported | 17 |
-| `tenant.status` | `active` / `disabled` | 18 迁到需求词 |
-| `auth.Provider` | 本地账号密码 | 19 |
-| `billing.ComputeCharge` | 仅 prompt/completion × 千 tokens 价 | 22 |
-| `billing.Deductor` | `CashOnly` | 23 |
+| `billing.ComputeCharge` | 仅 prompt/completion × 千 tokens 价（`TokenUnit=1000`，库内是元/1K） | 22。不要改扣减顺序 |
+| `billing.Deductor` | 已是 `GiftBundleCash`（赠送 → 套餐 → 现金） | 已填。22 及以后禁止改回 `CashOnly` |
+| 通知 | `OnQuotaWarn` 写入运维告警，没有站内信 | 21 |
 | `admission.Limiter` | global / tenant / token × RPM/TPM/并发 | 24 |
-| `routing.Selector` | 仅 `weighted_rr` | 25 |
-| `secret.Resolver` | `LocalAES` | 28 |
-| `compute.Allocator` | 常驻副本 `Local` | 30、31 |
-| Fake Storage/Network | 只写记录 | 32 |
+| `routing.Selector` | 仅 `weighted_rr`；`model_route` 无 `tenant_id` | 25。不要和已有 `TenantScopes`（模型授权）混成一件事 |
+| KYC | 人工审核 + `kyc_record`；无第三方 Provider / 回调幂等 | 26 只补核验，不重建表和审核页 |
+| 发票 | `billing_record.invoice_status` 默认 `none`，无 `invoice` 表 | 27 |
+| `secret.Resolver` | `LocalAES`（`enc:v1`）；快照 HTTP 拉取 | 28 |
+| GPU 口径 | 采集已有 `gpu_seconds`；`tenant.billing_mode` 是预付/后付，`resource_sku.billing_mode` 是 metered/subscription | 29 用新列 `meter_basis`，禁止占用这两个字段 |
+| `compute.Allocator` | 常驻副本 `Local`；`cluster_ref` 已有但未按集群分支 | 30、31 |
+| `catalog` Storage/Network | `FakeStorage` / `FakeNetwork`。`objectstore` 的 S3 只存证件和知识库文件 | 32。不要把对象存储适配器当成售卖的存储 SKU |
 
 中间件**槽名与相对顺序不得改、不得合并**：`RequestID → Auth → RateLimit → Quota → Validate → Route → Freeze → Forward`。
 

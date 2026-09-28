@@ -32,7 +32,13 @@
           <label>名称</label>
           <input v-model="form.name" required placeholder="生产调用" :disabled="!!form.id" />
         </div>
-        <div>
+        <div v-if="canAssign">
+          <label>分配给</label>
+          <select v-model="form.user_id" :disabled="!!form.id">
+            <option v-for="m in members" :key="m.user_id" :value="m.user_id">{{ m.email || m.display_name || m.user_id }}</option>
+          </select>
+        </div>
+        <div v-if="canPickTenant">
           <label>归属租户</label>
           <TenantSelect v-model="form.tenant_id" :tenants="tenants" required number show-status placeholder="请选择" :disabled="!!form.id" />
         </div>
@@ -71,6 +77,7 @@
           <th>前缀</th>
           <th>状态</th>
           <th>归属租户</th>
+          <th>持有人</th>
           <th>CIDR</th>
           <th>允许模型</th>
           <th>过期时间</th>
@@ -79,13 +86,14 @@
       </thead>
       <tbody>
         <tr v-if="items.length === 0">
-          <td :colspan="canOperate ? 8 : 7" class="muted">{{ emptyHint }}</td>
+          <td :colspan="canOperate ? 9 : 8" class="muted">{{ emptyHint }}</td>
         </tr>
         <tr v-for="item in items" :key="item.id">
           <td>{{ item.name }}</td>
           <td class="mono">sk-{{ item.token_prefix }}…</td>
           <td><span class="badge" :class="statusClass(item.status)">{{ statusLabel(item.status) }}</span></td>
           <td>{{ item.tenant_name }}</td>
+          <td class="mono muted">{{ item.user_id || '—' }}</td>
           <td class="muted">{{ cidrText(item) }}</td>
           <td class="muted">{{ modelText(item) }}</td>
           <td class="muted">{{ formatTime(item.expire_at) }}</td>
@@ -107,7 +115,7 @@
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue'
 import { api } from '../api'
-import { hasCap } from '../auth'
+import { hasCap, session } from '../auth'
 import Can from '../components/Can.vue'
 import TenantSelect from '../components/TenantSelect.vue'
 
@@ -122,11 +130,15 @@ const statusFilter = ref('all')
 const canRevoke = computed(() => hasCap('token.revoke'))
 const canIssue = computed(() => hasCap('token.issue'))
 const canWrite = computed(() => hasCap('token.write'))
+const canPickTenant = computed(() => hasCap('tenant.read') && session.data_scope?.type !== 'tenant')
+const canAssign = computed(() => hasCap('member.read') && hasCap('token.issue'))
+const members = ref([])
 const canOperate = computed(() => canRevoke.value || canIssue.value || canWrite.value)
 const form = reactive({
   id: null,
   name: '',
   tenant_id: 0,
+  user_id: 0,
   expire_at: '',
   status: 'active',
   allowed_models_text: '',
@@ -208,6 +220,14 @@ function canBlacklist(item) {
 async function load() {
   const tok = await api.listTokens(statusFilter.value)
   items.value = tok.items || []
+  if (canAssign.value) {
+    try {
+      const data = await api.listMembers()
+      members.value = (data.items || []).filter((m) => m.status === 'active')
+    } catch {
+      members.value = []
+    }
+  }
   if (hasCap('tenant.read')) {
     try {
       const ten = await api.listTenants()
@@ -233,7 +253,7 @@ function startCreate() {
   Object.assign(form, {
     id: null,
     name: '',
-    tenant_id: tenants.value[0]?.id || 0,
+    tenant_id: canPickTenant.value ? (tenants.value[0]?.id || 0) : Number(session.data_scope?.tenant_id || 0),
     expire_at: '',
     status: 'active',
     allowed_models_text: '',
@@ -276,6 +296,7 @@ async function save() {
     const body = {
       name: form.name,
       tenant_id: form.tenant_id,
+      user_id: form.user_id || undefined,
       status: form.status,
       expire_at: form.expire_at
         ? (form.expire_at.length === 16 ? form.expire_at + ':00' : form.expire_at)

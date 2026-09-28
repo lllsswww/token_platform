@@ -16,6 +16,7 @@ import (
 	"token_system/internal/billing"
 	"token_system/internal/catalog"
 	"token_system/internal/compute"
+	"token_system/internal/notify"
 	"token_system/internal/objectstore"
 	"token_system/internal/observe"
 	"token_system/internal/routing"
@@ -30,36 +31,42 @@ import (
 )
 
 type Server struct {
-	Store          *store.Store
-	Sealer         secret.Sealer
-	Resolver       secret.Resolver
-	WebDist        string
-	Tokens         *tokenstore.Invalidator
-	Auth           auth.Provider
-	Sessions       auth.SessionStore
-	PublicBase     string
-	TestIdP        *auth.TestIdP
-	Redis          *redis.Client
-	LimitCombine   string
-	Routing        routing.Book
-	RouteSelector  string
-	KafkaBrokers   []string
-	KafkaTopic     string
-	KafkaGroup     string
-	Producer       usage.Emitter
-	Billing        *billing.Client
-	Compute        *compute.Client
-	AI             *ai.Client
-	Objects        objectstore.Store
-	Signer         objectstore.Signer
-	Catalog        *catalog.Service
-	Observe        observe.Bus
-	Alerts         *observe.Alerts
-	Tracer         *observe.Tracer
-	KafkaLagAlert  int64
-	FailPolicy     string
-	RotateGrace    time.Duration
-	PendingAllowed bool
+	Store                *store.Store
+	Sealer               secret.Sealer
+	Resolver             secret.Resolver
+	WebDist              string
+	Tokens               *tokenstore.Invalidator
+	Auth                 auth.Provider
+	Sessions             auth.SessionStore
+	PublicBase           string
+	TestIdP              *auth.TestIdP
+	Redis                *redis.Client
+	LimitCombine         string
+	Routing              routing.Book
+	RouteSelector        string
+	KafkaBrokers         []string
+	KafkaTopic           string
+	KafkaGroup           string
+	Producer             usage.Emitter
+	Billing              *billing.Client
+	Compute              *compute.Client
+	AI                   *ai.Client
+	Objects              objectstore.Store
+	Signer               objectstore.Signer
+	Catalog              *catalog.Service
+	Observe              observe.Bus
+	Alerts               *observe.Alerts
+	Tracer               *observe.Tracer
+	KafkaLagAlert        int64
+	FailPolicy           string
+	RotateGrace          time.Duration
+	PendingAllowed       bool
+	PublicAPI            []string
+	RequireVerifiedEmail bool
+	ExposeVerifyToken    bool
+	DisableLocalRegister bool
+	Mailer               Mailer
+	Notes                *notify.Service
 }
 
 func (s *Server) Engine() *gin.Engine {
@@ -88,45 +95,38 @@ func (s *Server) Engine() *gin.Engine {
 	}
 
 	api := r.Group("/api/v1")
-	api.POST("/auth/login", s.login)
-	api.POST("/auth/logout", s.logout)
-	api.GET("/auth/methods", s.authMethods)
-	api.GET("/auth/sso/start", s.ssoStart)
-	api.GET("/auth/sso/callback", s.ssoCallback)
-	api.POST("/auth/sso/callback", s.ssoCallback)
-	api.GET("/kb/objects", s.downloadKBObject)
-	api.POST("/payments/callback", s.pspCallback)
-	api.POST("/payments/callback/:psp", s.pspCallback)
+	s.mountPublicAPI(api)
 
 	priv := r.Group("/api/v1")
 	priv.Use(s.requireLogin(), s.auditWrites())
 	{
 		priv.GET("/auth/me", s.me)
+		priv.POST("/auth/verify-email/resend", s.resendVerify)
 
 		priv.GET("/channels", s.requireCap("channel.read"), s.listChannels)
-		priv.POST("/channels", s.requireCap("channel.write"), s.createChannel)
+		priv.POST("/channels", s.requireCap("channel.write"), s.requirePlatformAudience(), s.createChannel)
 		priv.GET("/channels/:id", s.requireCap("channel.read"), s.getChannel)
-		priv.PUT("/channels/:id", s.requireCap("channel.write"), s.updateChannel)
-		priv.DELETE("/channels/:id", s.requireCap("channel.write"), s.deleteChannel)
+		priv.PUT("/channels/:id", s.requireCap("channel.write"), s.requirePlatformAudience(), s.updateChannel)
+		priv.DELETE("/channels/:id", s.requireCap("channel.write"), s.requirePlatformAudience(), s.deleteChannel)
 
 		priv.GET("/routes", s.requireCap("route.read"), s.listRoutes)
-		priv.POST("/routes", s.requireCap("route.write"), s.createRoute)
+		priv.POST("/routes", s.requireCap("route.write"), s.requirePlatformAudience(), s.createRoute)
 		priv.GET("/routes/:id", s.requireCap("route.read"), s.getRoute)
-		priv.PUT("/routes/:id", s.requireAny("route.write", "route.weight.write"), s.updateRoute)
-		priv.DELETE("/routes/:id", s.requireCap("route.write"), s.deleteRoute)
+		priv.PUT("/routes/:id", s.requireAny("route.write", "route.weight.write"), s.requirePlatformAudience(), s.updateRoute)
+		priv.DELETE("/routes/:id", s.requireCap("route.write"), s.requirePlatformAudience(), s.deleteRoute)
 
 		priv.GET("/routing/observe", s.requireCap("channel.health.read"), s.observeRouting)
 
 		priv.GET("/tenants", s.requireCap("tenant.read"), s.listTenants)
-		priv.POST("/tenants", s.requireCap("tenant.write"), s.createTenant)
+		priv.POST("/tenants", s.requireCap("tenant.write"), s.requirePlatformAudience(), s.createTenant)
 		priv.GET("/tenants/:id", s.requireCap("tenant.read"), s.getTenant)
-		priv.PUT("/tenants/:id", s.requireCap("tenant.write"), s.updateTenant)
-		priv.POST("/tenants/:id/suspend", s.requireCap("tenant.write"), s.suspendTenant)
-		priv.POST("/tenants/:id/unsuspend", s.requireCap("tenant.write"), s.unsuspendTenant)
-		priv.PUT("/tenants/:id/billing", s.requireCap("tenant.billing.write"), s.updateTenantBilling)
+		priv.PUT("/tenants/:id", s.requireCap("tenant.write"), s.requirePlatformAudience(), s.updateTenant)
+		priv.POST("/tenants/:id/suspend", s.requireCap("tenant.write"), s.requirePlatformAudience(), s.suspendTenant)
+		priv.POST("/tenants/:id/unsuspend", s.requireCap("tenant.write"), s.requirePlatformAudience(), s.unsuspendTenant)
+		priv.PUT("/tenants/:id/billing", s.requireCap("tenant.billing.write"), s.requirePlatformAudience(), s.updateTenantBilling)
 
 		priv.GET("/tokens", s.requireCap("token.read"), s.listTokens)
-		priv.POST("/tokens", s.requireCap("token.issue"), s.createToken)
+		priv.POST("/tokens", s.requireCap("token.issue"), s.requireTenantAudience(), s.createToken)
 		priv.PUT("/tokens/:id", s.requireAny("token.issue", "token.write"), s.updateToken)
 		priv.POST("/tokens/:id/revoke", s.requireCap("token.revoke"), s.revokeToken)
 		priv.POST("/tokens/:id/freeze", s.requireCap("token.write"), s.freezeToken)
@@ -138,20 +138,20 @@ func (s *Server) Engine() *gin.Engine {
 		priv.DELETE("/token-blacklist/:id", s.requireCap("token.write"), s.deleteTokenBlacklist)
 
 		priv.GET("/iam/users", s.requireCap("iam.read"), s.listUsers)
-		priv.POST("/iam/users", s.requireCap("iam.write"), s.createUser)
-		priv.PUT("/iam/users/:id", s.requireCap("iam.write"), s.updateUser)
+		priv.POST("/iam/users", s.requireCap("iam.write"), s.requirePlatformAudience(), s.createUser)
+		priv.PUT("/iam/users/:id", s.requireCap("iam.write"), s.requirePlatformAudience(), s.updateUser)
 		priv.GET("/iam/roles", s.requireAny("iam.read", "iam.write"), s.listRoles)
-		priv.POST("/iam/roles", s.requireCap("iam.write"), s.createRole)
-		priv.DELETE("/iam/roles/:id", s.requireCap("iam.write"), s.deleteRole)
+		priv.POST("/iam/roles", s.requireCap("iam.write"), s.requirePlatformAudience(), s.createRole)
+		priv.DELETE("/iam/roles/:id", s.requireCap("iam.write"), s.requirePlatformAudience(), s.deleteRole)
 		priv.GET("/iam/capabilities", s.requireAny("iam.read", "iam.write"), s.listCapabilities)
 		priv.GET("/iam/roles/:id/capabilities", s.requireAny("iam.read", "iam.write"), s.getRoleCapabilities)
-		priv.PUT("/iam/roles/:id/capabilities", s.requireCap("iam.write"), s.putRoleCapabilities)
+		priv.PUT("/iam/roles/:id/capabilities", s.requireCap("iam.write"), s.requirePlatformAudience(), s.putRoleCapabilities)
 
 		priv.GET("/iam/idps", s.requireCap("iam.idp.read"), s.listIdPs)
-		priv.POST("/iam/idps", s.requireCap("iam.idp.write"), s.createIdP)
+		priv.POST("/iam/idps", s.requireCap("iam.idp.write"), s.requirePlatformAudience(), s.createIdP)
 		priv.GET("/iam/idps/:id", s.requireCap("iam.idp.read"), s.getIdP)
-		priv.PUT("/iam/idps/:id", s.requireCap("iam.idp.write"), s.updateIdP)
-		priv.DELETE("/iam/idps/:id", s.requireCap("iam.idp.write"), s.deleteIdP)
+		priv.PUT("/iam/idps/:id", s.requireCap("iam.idp.write"), s.requirePlatformAudience(), s.updateIdP)
+		priv.DELETE("/iam/idps/:id", s.requireCap("iam.idp.write"), s.requirePlatformAudience(), s.deleteIdP)
 
 		priv.GET("/admission/meta", s.requireAny("ratelimit.read", "quota.read"), s.admissionMeta)
 		priv.GET("/counters", s.requireAny("ratelimit.read", "quota.read"), s.getCounters)
@@ -162,9 +162,9 @@ func (s *Server) Engine() *gin.Engine {
 		priv.DELETE("/rate-limits/:id", s.requireCap("ratelimit.write"), s.deleteRateLimit)
 
 		priv.GET("/quotas", s.requireCap("quota.read"), s.listQuotas)
-		priv.POST("/quotas", s.requireCap("quota.write"), s.createQuota)
-		priv.PUT("/quotas/:id", s.requireCap("quota.write"), s.updateQuota)
-		priv.DELETE("/quotas/:id", s.requireCap("quota.write"), s.deleteQuota)
+		priv.POST("/quotas", s.requireCap("quota.write"), s.requirePlatformAudience(), s.createQuota)
+		priv.PUT("/quotas/:id", s.requireCap("quota.write"), s.requirePlatformAudience(), s.updateQuota)
+		priv.DELETE("/quotas/:id", s.requireCap("quota.write"), s.requirePlatformAudience(), s.deleteQuota)
 
 		priv.GET("/validate-policies", s.requireCap("validate.read"), s.listValidatePolicies)
 		priv.POST("/validate-policies", s.requireCap("validate.write"), s.createValidatePolicy)
@@ -192,60 +192,61 @@ func (s *Server) Engine() *gin.Engine {
 		priv.GET("/metering/records", s.requireCap("metering.read"), s.listMeteringRecords)
 		priv.GET("/metering/records/:id/events", s.requireCap("metering.read"), s.listMeteringRecordEvents)
 		priv.GET("/metering/dead-letters", s.requireCap("metering.read"), s.listDeadLetters)
-		priv.POST("/metering/replay", s.requireCap("metering.replay"), s.replayDeadLetter)
+		priv.POST("/metering/replay", s.requireCap("metering.replay"), s.requirePlatformAudience(), s.replayDeadLetter)
 
 		priv.GET("/accounts", s.requireCap("account.read"), s.listAccounts)
 		priv.GET("/accounts/:id", s.requireCap("account.read"), s.getAccount)
-		priv.PUT("/accounts/:id", s.requireCap("tenant.billing.write"), s.updateAccountCredit)
+		priv.PUT("/accounts/:id", s.requireCap("tenant.billing.write"), s.requirePlatformAudience(), s.updateAccountCredit)
 		priv.POST("/accounts/:id/test-topup", s.requireCap("billing.test_topup"), s.testTopup)
 		priv.GET("/ledger", s.requireCap("ledger.read"), s.listLedger)
 		priv.GET("/holds", s.requireCap("hold.read"), s.listHolds)
 		priv.GET("/billing/anomalies", s.requireCap("ledger.read"), s.listAnomalies)
 		priv.GET("/billing/topups", s.requireCap("account.read"), s.listTopups)
 		priv.GET("/credits", s.requireCap("credit.read"), s.listCredits)
-		priv.POST("/credits", s.requireCap("credit.grant"), s.grantCredit)
+		priv.POST("/credits", s.requireCap("credit.grant"), s.requirePlatformAudience(), s.grantCredit)
 		priv.GET("/billing-guide", s.requireCap("bill.read"), s.billingGuide)
 		priv.GET("/price-plans", s.requireCap("price.read"), s.listPrices)
-		priv.POST("/price-plans", s.requireCap("price.publish"), s.createPrice)
-		priv.PUT("/price-plans/:id", s.requireCap("price.publish"), s.updatePrice)
-		priv.POST("/price-plans/:id/publish", s.requireCap("price.publish"), s.publishPrice)
-		priv.POST("/price-plans/:id/retire", s.requireCap("price.publish"), s.retirePrice)
-		priv.POST("/price-plans/:id/restore", s.requireCap("price.publish"), s.restorePrice)
-		priv.DELETE("/price-plans/:id", s.requireCap("price.publish"), s.deletePrice)
+		priv.POST("/price-plans", s.requireCap("price.publish"), s.requirePlatformAudience(), s.createPrice)
+		priv.PUT("/price-plans/:id", s.requireCap("price.publish"), s.requirePlatformAudience(), s.updatePrice)
+		priv.POST("/price-plans/:id/publish", s.requireCap("price.publish"), s.requirePlatformAudience(), s.publishPrice)
+		priv.POST("/price-plans/:id/retire", s.requireCap("price.publish"), s.requirePlatformAudience(), s.retirePrice)
+		priv.POST("/price-plans/:id/restore", s.requireCap("price.publish"), s.requirePlatformAudience(), s.restorePrice)
+		priv.DELETE("/price-plans/:id", s.requireCap("price.publish"), s.requirePlatformAudience(), s.deletePrice)
 
 		priv.GET("/recharges", s.requireCap("recharge.read"), s.listRecharges)
-		priv.POST("/recharges", s.requireCap("recharge.write"), s.createRecharge)
+		priv.POST("/recharges", s.requireCap("recharge.write"), s.requireTenantAudience(), s.createRecharge)
 		priv.GET("/recharges/:no", s.requireCap("recharge.read"), s.getRecharge)
-		priv.POST("/recharges/:no/confirm", s.requireCap("payment.settle"), s.confirmRecharge)
+		priv.POST("/recharges/:no/confirm", s.requireCap("payment.settle"), s.requirePlatformAudience(), s.confirmRecharge)
 
 		priv.GET("/payments", s.requireCap("recharge.read"), s.listPayments)
 		priv.GET("/payments/:no", s.requireCap("recharge.read"), s.getPayment)
-		priv.POST("/payments/:no/sync", s.requireCap("payment.settle"), s.syncPayment)
-		priv.POST("/payments/:no/refund", s.requireCap("payment.refund"), s.refundPayment)
-		priv.POST("/payments/:no/sandbox-pay", s.requireCap("payment.settle"), s.sandboxPay)
+		priv.POST("/payments/:no/sync", s.requireCap("payment.settle"), s.requirePlatformAudience(), s.syncPayment)
+		priv.POST("/payments/:no/refund", s.requireCap("payment.refund"), s.requirePlatformAudience(), s.refundPayment)
+		priv.POST("/payments/corporate", s.requireCap("recharge.write"), s.requireTenantAudience(), s.corporatePay)
+		priv.POST("/payments/:no/sandbox-pay", s.requireCap("payment.settle"), s.requirePlatformAudience(), s.sandboxPay)
 
 		priv.GET("/orders", s.requireCap("order.read"), s.listOrders)
-		priv.POST("/orders", s.requireCap("order.write"), s.createOrder)
+		priv.POST("/orders", s.requireCap("order.write"), s.requireTenantAudience(), s.createOrder)
 		priv.GET("/orders/:no", s.requireCap("order.read"), s.getOrder)
-		priv.POST("/orders/:no/pay", s.requireCap("order.write"), s.payOrder)
-		priv.POST("/orders/:no/confirm", s.requireCap("payment.settle"), s.confirmOrder)
+		priv.POST("/orders/:no/pay", s.requireCap("order.write"), s.requireTenantAudience(), s.payOrder)
+		priv.POST("/orders/:no/confirm", s.requireCap("payment.settle"), s.requirePlatformAudience(), s.confirmOrder)
 		priv.POST("/orders/:no/complete", s.requireCap("order.write"), s.completeOrder)
-		priv.POST("/orders/:no/close", s.requireCap("order.write"), s.closeOrder)
+		priv.POST("/orders/:no/close", s.requireCap("order.write"), s.requireTenantAudience(), s.closeOrder)
 
 		priv.GET("/bills", s.requireCap("bill.read"), s.listBills)
-		priv.POST("/bills", s.requireCap("bill.write"), s.generateBill)
+		priv.POST("/bills", s.requireCap("bill.write"), s.requirePlatformAudience(), s.generateBill)
 		priv.GET("/bills/:no", s.requireCap("bill.read"), s.getBill)
-		priv.POST("/bills/:no/collect", s.requireCap("bill.write"), s.collectBill)
-		priv.POST("/bills/:no/pay", s.requireCap("bill.write"), s.markBillPaid)
-		priv.POST("/bills/:no/reconcile", s.requireCap("bill.write"), s.reconcileBill)
+		priv.POST("/bills/:no/collect", s.requireCap("bill.write"), s.requirePlatformAudience(), s.collectBill)
+		priv.POST("/bills/:no/pay", s.requireCap("bill.write"), s.requirePlatformAudience(), s.markBillPaid)
+		priv.POST("/bills/:no/reconcile", s.requireCap("bill.write"), s.requirePlatformAudience(), s.reconcileBill)
 
 		priv.GET("/compute/pools", s.requireCap("compute.pool.read"), s.listComputePools)
-		priv.POST("/compute/pools", s.requireCap("compute.pool.write"), s.createComputePool)
-		priv.PUT("/compute/pools/:id", s.requireCap("compute.pool.write"), s.updateComputePool)
+		priv.POST("/compute/pools", s.requireCap("compute.pool.write"), s.requirePlatformAudience(), s.createComputePool)
+		priv.PUT("/compute/pools/:id", s.requireCap("compute.pool.write"), s.requirePlatformAudience(), s.updateComputePool)
 		priv.GET("/compute/instances", s.requireCap("compute.instance.read"), s.listComputeInstances)
-		priv.POST("/compute/instances", s.requireCap("compute.instance.write"), s.allocateCompute)
-		priv.POST("/compute/instances/:id/release", s.requireCap("compute.instance.write"), s.releaseCompute)
-		priv.POST("/compute/sample", s.requireCap("compute.instance.write"), s.sampleCompute)
+		priv.POST("/compute/instances", s.requireCap("compute.instance.write"), s.requirePlatformAudience(), s.allocateCompute)
+		priv.POST("/compute/instances/:id/release", s.requireCap("compute.instance.write"), s.requirePlatformAudience(), s.releaseCompute)
+		priv.POST("/compute/sample", s.requireCap("compute.instance.write"), s.requirePlatformAudience(), s.sampleCompute)
 
 		priv.GET("/knowledge-bases", s.requireCap("kb.read"), s.listKnowledgeBases)
 		priv.POST("/knowledge-bases", s.requireCap("kb.write"), s.createKnowledgeBase)
@@ -259,8 +260,8 @@ func (s *Server) Engine() *gin.Engine {
 		priv.GET("/ai-entry", s.requireAny("playground.execute", "kb.read"), s.getAIEntry)
 
 		priv.GET("/tools", s.requireCap("tool.read"), s.listTools)
-		priv.POST("/tools", s.requireCap("tool.write"), s.createTool)
-		priv.PUT("/tools/:id", s.requireCap("tool.write"), s.updateTool)
+		priv.POST("/tools", s.requireCap("tool.write"), s.requirePlatformAudience(), s.createTool)
+		priv.PUT("/tools/:id", s.requireCap("tool.write"), s.requirePlatformAudience(), s.updateTool)
 
 		priv.GET("/agents", s.requireCap("agent.read"), s.listAgents)
 		priv.POST("/agents", s.requireCap("agent.write"), s.createAgent)
@@ -269,35 +270,51 @@ func (s *Server) Engine() *gin.Engine {
 		priv.DELETE("/agents/:id", s.requireCap("agent.write"), s.deleteAgent)
 
 		priv.GET("/skus", s.requireCap("sku.read"), s.listSKUs)
-		priv.POST("/skus", s.requireCap("sku.write"), s.createSKU)
+		priv.POST("/skus", s.requireCap("sku.write"), s.requirePlatformAudience(), s.createSKU)
 		priv.GET("/skus/:id", s.requireCap("sku.read"), s.getSKU)
-		priv.PUT("/skus/:id", s.requireCap("sku.write"), s.updateSKU)
-		priv.DELETE("/skus/:id", s.requireCap("sku.write"), s.deleteSKU)
+		priv.PUT("/skus/:id", s.requireCap("sku.write"), s.requirePlatformAudience(), s.updateSKU)
+		priv.DELETE("/skus/:id", s.requireCap("sku.write"), s.requirePlatformAudience(), s.deleteSKU)
 		priv.GET("/catalog/preview", s.requireCap("sku.read"), s.previewPlan)
 		priv.GET("/catalog/targets", s.requireCap("sku.read"), s.catalogTargets)
 
 		priv.GET("/bundles", s.requireCap("sku.read"), s.listBundles)
-		priv.POST("/bundles", s.requireCap("bundle.write"), s.createBundle)
+		priv.POST("/bundles", s.requireCap("bundle.write"), s.requirePlatformAudience(), s.createBundle)
 		priv.GET("/bundles/:id", s.requireCap("sku.read"), s.getBundle)
-		priv.PUT("/bundles/:id", s.requireCap("bundle.write"), s.updateBundle)
+		priv.PUT("/bundles/:id", s.requireCap("bundle.write"), s.requirePlatformAudience(), s.updateBundle)
 
 		priv.GET("/sku-mappings", s.requireCap("sku.read"), s.listSKUMappings)
-		priv.POST("/sku-mappings", s.requireCap("bundle.write"), s.createSKUMapping)
-		priv.PUT("/sku-mappings/:id", s.requireCap("bundle.write"), s.updateSKUMapping)
+		priv.POST("/sku-mappings", s.requireCap("bundle.write"), s.requirePlatformAudience(), s.createSKUMapping)
+		priv.PUT("/sku-mappings/:id", s.requireCap("bundle.write"), s.requirePlatformAudience(), s.updateSKUMapping)
 
 		priv.GET("/provisioning", s.requireCap("provisioning.read"), s.listProvisioning)
 		priv.GET("/provisioning/:id", s.requireCap("provisioning.read"), s.getProvisioning)
-		priv.POST("/provisioning/:id/retry", s.requireCap("provisioning.retry"), s.retryProvisioning)
+		priv.POST("/provisioning/:id/retry", s.requireCap("provisioning.retry"), s.requirePlatformAudience(), s.retryProvisioning)
 		priv.POST("/provisioning/:id/release", s.requireCap("provisioning.release"), s.releaseProvisioning)
 
-		priv.GET("/resources", s.requireCap("sku.read"), s.listResources)
-		priv.GET("/resources/:id", s.requireCap("sku.read"), s.getResource)
+		priv.GET("/resources", s.requireCap("provisioning.read"), s.listResources)
+		priv.GET("/resources/:id", s.requireCap("provisioning.read"), s.getResource)
+		priv.GET("/members", s.requireCap("member.read"), s.listMembers)
+		priv.POST("/members/invites", s.requireCap("member.write"), s.requireTenantAudience(), s.inviteMember)
+		priv.POST("/members/:id/status", s.requireCap("member.write"), s.requireTenantAudience(), s.setMemberStatus)
+		priv.GET("/email-domains", s.requireCap("member.read"), s.listEmailDomains)
+		priv.POST("/email-domains", s.requireCap("member.write"), s.requireTenantAudience(), s.createEmailDomain)
+		priv.POST("/email-domains/verify", s.requireCap("member.write"), s.requireTenantAudience(), s.verifyEmailDomain)
+		priv.GET("/kyc", s.requireCap("kyc.read"), s.getKYC)
+		priv.POST("/kyc", s.requireCap("kyc.write"), s.requireTenantAudience(), s.submitKYC)
+		priv.POST("/kyc/:id/review", s.requireCap("kyc.review"), s.requirePlatformAudience(), s.reviewKYC)
 		priv.POST("/resources/:id/release", s.requireCap("provisioning.release"), s.releaseResource)
 
 		priv.GET("/health", s.requireCap("health.read"), s.getHealth)
 		priv.GET("/traces/:request_id", s.requireCap("trace.read"), s.getTrace)
 		priv.GET("/alerts", s.requireCap("alert.read"), s.listAlerts)
 		priv.GET("/audit", s.requireCap("audit.read"), s.listAudit)
+		priv.GET("/notifications", s.requireAny("notify.read", "notify.admin.read"), s.listNotifications)
+		priv.POST("/notifications/read-all", s.requireCap("notify.read"), s.requireTenantAudience(), s.readAllNotifications)
+		priv.POST("/notifications/:id/read", s.requireCap("notify.read"), s.requireTenantAudience(), s.readNotification)
+		priv.GET("/notification-subscriptions", s.requireAny("notify.read", "notify.write"), s.listNotificationSubs)
+		priv.PUT("/notification-subscriptions", s.requireCap("notify.write"), s.putNotificationSub)
+		priv.GET("/notification-deliveries", s.requireAny("notify.write", "notify.admin.read"), s.listNotificationDeliveries)
+		priv.PUT("/notification-destinations/feishu", s.requireCap("notify.write"), s.requireTenantAudience(), s.putFeishuDestination)
 	}
 
 	if s.WebDist != "" {
@@ -591,6 +608,19 @@ func (s *Server) updateRoute(c *gin.Context) {
 	var in routeWrite
 	if err := c.ShouldBindJSON(&in); err != nil {
 		fail(c, http.StatusBadRequest, "invalid json")
+		return
+	}
+	if ident, ok := identityFrom(c); ok && ident.Has("route.weight.write") && !ident.Has("route.write") {
+		if err := s.Store.UpdateRouteWeight(id, in.Weight); err != nil {
+			notFoundOr500(c, err)
+			return
+		}
+		m, err := s.Store.GetRoute(id)
+		if err != nil {
+			fail(c, http.StatusInternalServerError, err.Error())
+			return
+		}
+		c.JSON(http.StatusOK, m)
 		return
 	}
 	if err := validateRoute(in); err != nil {

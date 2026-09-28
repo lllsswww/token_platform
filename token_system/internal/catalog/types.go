@@ -17,6 +17,10 @@ const (
 	StatusOnSale  = "on_sale"
 	StatusOffSale = "off_sale"
 
+	AudienceAll        = "all"
+	AudienceEnterprise = "enterprise"
+	AudiencePersonal   = "personal"
+
 	BillMetered      = "metered"
 	BillSubscription = "subscription"
 
@@ -48,6 +52,7 @@ type SKU struct {
 	BillingMode   string
 	BillUnit      string
 	Status        string
+	Audience      string
 	EffectiveFrom time.Time
 	HasFrom       bool
 	EffectiveTo   time.Time
@@ -108,6 +113,7 @@ type SKUDTO struct {
 	BillUnit      string          `json:"bill_unit"`
 	BillUnitLabel string          `json:"bill_unit_label,omitempty"`
 	Status        string          `json:"status"`
+	Audience      string          `json:"audience"`
 	EffectiveFrom string          `json:"effective_from,omitempty"`
 	EffectiveTo   string          `json:"effective_to,omitempty"`
 	CreatedAt     string          `json:"created_at"`
@@ -117,6 +123,31 @@ type SKUDTO struct {
 	Inventory     *InventoryView  `json:"inventory,omitempty"`
 	Refs          *SKURefs        `json:"refs,omitempty"`
 	Deletable     bool            `json:"deletable"`
+}
+
+func NormalizeAudience(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case AudienceEnterprise:
+		return AudienceEnterprise
+	case AudiencePersonal:
+		return AudiencePersonal
+	default:
+		return AudienceAll
+	}
+}
+
+func VisibleToTenant(status, audience, kind string) bool {
+	if status != StatusOnSale {
+		return false
+	}
+	audience = NormalizeAudience(audience)
+	if audience == AudienceAll {
+		return true
+	}
+	if kind == "" {
+		kind = AudienceEnterprise
+	}
+	return audience == kind
 }
 
 func (s SKU) ToDTO() SKUDTO {
@@ -131,6 +162,7 @@ func (s SKU) ToDTO() SKUDTO {
 		BillUnit:      s.BillUnit,
 		BillUnitLabel: BillUnitLabel(s.BillUnit),
 		Status:        s.Status,
+		Audience:      NormalizeAudience(s.Audience),
 		CreatedAt:     s.CreatedAt.Format(time.RFC3339Nano),
 		UpdatedAt:     s.UpdatedAt.Format(time.RFC3339Nano),
 		Price:         s.Price,

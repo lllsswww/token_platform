@@ -47,7 +47,7 @@
 
 ## 4. 相对现有代码
 
-渠道 + mapping 创建复用阶段01/05 API。AI 层继续无账户。ObjectStore 已有。
+渠道 + mapping 创建复用阶段01/05 API。登记出的 mapping 若只给本租户，`tenant_id` 留到阶段25 的渠道包列；25 未做时先登记为公共 mapping，不要在微调 Worker 里按租户写 if。AI 层继续无账户。ObjectStore 已有，训练集和权重用独立前缀，不要写进 `kyc/`。试调用展开后仍走网关，门户会话不能当 `sk-`。
 
 ## 5. 数据设计
 

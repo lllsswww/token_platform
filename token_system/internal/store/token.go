@@ -60,11 +60,15 @@ var tokenStatusFilter = map[string]struct{}{
 }
 
 func (s *Store) ListTokens(status string, tenantID int64) ([]Token, error) {
+	return s.ListTokensOwned(status, tenantID, 0)
+}
+
+func (s *Store) ListTokensOwned(status string, tenantID, ownerUserID int64) ([]Token, error) {
 	q := `SELECT ` + tokenSelectCols + `
 		FROM token t
 		JOIN tenant n ON n.id = t.tenant_id`
-	args := make([]any, 0, 2)
-	where := make([]string, 0, 2)
+	args := make([]any, 0, 3)
+	where := make([]string, 0, 3)
 	if _, ok := tokenStatusFilter[status]; ok {
 		where = append(where, `t.status = ?`)
 		args = append(args, status)
@@ -74,6 +78,10 @@ func (s *Store) ListTokens(status string, tenantID int64) ([]Token, error) {
 	if tenantID > 0 {
 		where = append(where, `t.tenant_id = ?`)
 		args = append(args, tenantID)
+	}
+	if ownerUserID > 0 {
+		where = append(where, `t.user_id = ?`)
+		args = append(args, ownerUserID)
 	}
 	if len(where) > 0 {
 		q += ` WHERE ` + strings.Join(where, " AND ")

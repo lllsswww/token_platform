@@ -8,6 +8,7 @@ import Tenants from './pages/Tenants.vue'
 import Tokens from './pages/Tokens.vue'
 import Blacklist from './pages/Blacklist.vue'
 import Playground from './pages/Playground.vue'
+import CallGuide from './pages/CallGuide.vue'
 import Usage from './pages/Usage.vue'
 import Metering from './pages/Metering.vue'
 import Pipeline from './pages/Pipeline.vue'
@@ -42,19 +43,26 @@ import Catalog from './pages/Catalog.vue'
 import Bundles from './pages/Bundles.vue'
 import Provisioning from './pages/Provisioning.vue'
 import Resources from './pages/Resources.vue'
+import Members from './pages/Members.vue'
+import Kyc from './pages/Kyc.vue'
+import KycReview from './pages/KycReview.vue'
 import Health from './pages/Health.vue'
 import Trace from './pages/Trace.vue'
 import Alerts from './pages/Alerts.vue'
 import Audit from './pages/Audit.vue'
+import Inbox from './pages/Inbox.vue'
+import NotifySubscriptions from './pages/NotifySubscriptions.vue'
+import NotifyDeliveries from './pages/NotifyDeliveries.vue'
 import { api } from './api'
-import { session, applyIdentity, clearSession, hasAny } from './auth'
-import { firstAllowedPath } from './ui-registry'
+import { session, applyIdentity, clearSession, hasAny, loginPath, setLoginSurface } from './auth'
+import { firstAllowedPath, menuVisible, pageByPath } from './ui-registry'
 import './styles.css'
 
 const router = createRouter({
   history: createWebHistory(),
   routes: [
-    { path: '/login', component: Login, meta: { public: true } },
+    { path: '/login', component: Login, meta: { public: true, login: 'console' } },
+    { path: '/portal/login', component: Login, meta: { public: true, login: 'portal' } },
     { path: '/', redirect: '/home' },
     { path: '/home', component: Home, meta: { caps: [] } },
     { path: '/forbidden', component: Forbidden, meta: { caps: [] } },
@@ -65,6 +73,7 @@ const router = createRouter({
     { path: '/tokens', component: Tokens, meta: { caps: ['token.read'] } },
     { path: '/token-blacklist', component: Blacklist, meta: { caps: ['token.read'] } },
     { path: '/playground', component: Playground, meta: { caps: ['playground.execute'] } },
+    { path: '/api-guide', component: CallGuide, meta: { caps: ['token.read', 'playground.execute'] } },
     { path: '/usage', component: Usage, meta: { caps: ['usage.read'] } },
     { path: '/metering', component: Metering, meta: { caps: ['metering.read'] } },
     { path: '/pipeline', component: Pipeline, meta: { caps: ['metering.read'] } },
@@ -95,11 +104,17 @@ const router = createRouter({
     { path: '/catalog', component: Catalog, meta: { caps: ['sku.read'] } },
     { path: '/bundles', component: Bundles, meta: { caps: ['sku.read'] } },
     { path: '/provisioning', component: Provisioning, meta: { caps: ['provisioning.read'] } },
-    { path: '/resources', component: Resources, meta: { caps: ['sku.read'] } },
+    { path: '/resources', component: Resources, meta: { caps: ['provisioning.read'] } },
+    { path: '/members', component: Members, meta: { caps: ['member.read'] } },
+    { path: '/kyc', component: Kyc, meta: { caps: ['kyc.read'] } },
+    { path: '/kyc-review', component: KycReview, meta: { caps: ['kyc.read'] } },
     { path: '/health', component: Health, meta: { caps: ['health.read'] } },
     { path: '/traces', component: Trace, meta: { caps: ['trace.read'] } },
     { path: '/alerts', component: Alerts, meta: { caps: ['alert.read'] } },
     { path: '/audit', component: Audit, meta: { caps: ['audit.read'] } },
+    { path: '/inbox', component: Inbox, meta: { caps: ['notify.read', 'notify.admin.read'] } },
+    { path: '/notify-subscriptions', component: NotifySubscriptions, meta: { caps: ['notify.read', 'notify.write'] } },
+    { path: '/notify-deliveries', component: NotifyDeliveries, meta: { caps: ['notify.write', 'notify.admin.read'] } },
   ],
 })
 
@@ -117,14 +132,19 @@ async function ensureSession() {
 
 router.beforeEach(async (to) => {
   await ensureSession()
+  if (to.meta.login) setLoginSurface(to.meta.login)
   if (to.meta.public) {
-    if (to.path === '/login' && session.user) {
+    if (to.meta.login && session.user) {
       return { path: firstAllowedPath() }
     }
     return true
   }
   if (!session.user) {
-    return { path: '/login', query: { redirect: to.fullPath } }
+    return { path: loginPath(), query: { redirect: to.fullPath } }
+  }
+  const page = pageByPath(to.path)
+  if (page && !menuVisible(page, session.data_scope?.type)) {
+    return { path: '/forbidden', query: { from: to.path } }
   }
   const need = to.meta.caps || []
   if (need.length && !hasAny(need)) {
@@ -136,8 +156,9 @@ router.beforeEach(async (to) => {
 window.addEventListener('cp:unauthorized', () => {
   clearSession()
   session.loaded = true
-  if (router.currentRoute.value.path !== '/login') {
-    router.replace({ path: '/login' })
+  const dest = loginPath()
+  if (router.currentRoute.value.path !== dest) {
+    router.replace({ path: dest })
   }
 })
 

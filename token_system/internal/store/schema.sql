@@ -38,6 +38,8 @@ CREATE TABLE IF NOT EXISTS tenant (
   grace_days INT NULL,
   grace_until DATETIME(3) NULL,
   status_reason VARCHAR(16) NULL,
+  kind VARCHAR(16) NOT NULL DEFAULT 'enterprise',
+  kyc_status VARCHAR(16) NOT NULL DEFAULT 'none',
   created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
@@ -86,9 +88,26 @@ CREATE TABLE IF NOT EXISTS admin_user (
   idp_id BIGINT NULL,
   idp_sub VARCHAR(255) NULL,
   email VARCHAR(255) NULL,
+  email_status VARCHAR(16) NOT NULL DEFAULT 'verified',
+  signing_entity VARCHAR(255) NULL,
+  display_name VARCHAR(128) NULL,
   created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   UNIQUE KEY uk_admin_user_name (name),
-  UNIQUE KEY uk_admin_user_idp (idp_id, idp_sub)
+  UNIQUE KEY uk_admin_user_idp (idp_id, idp_sub),
+  UNIQUE KEY uk_admin_user_email (email)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- Phase 20: email verification token. Plaintext is only handed to the mailer.
+CREATE TABLE IF NOT EXISTS email_verify_token (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  user_id BIGINT NOT NULL,
+  token_hash CHAR(64) NOT NULL,
+  expire_at DATETIME(3) NOT NULL,
+  consumed_at DATETIME(3) NULL,
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  UNIQUE KEY uk_email_verify_hash (token_hash),
+  INDEX idx_email_verify_user (user_id),
+  CONSTRAINT fk_email_verify_user FOREIGN KEY (user_id) REFERENCES admin_user (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE IF NOT EXISTS admin_role (
@@ -615,6 +634,7 @@ CREATE TABLE IF NOT EXISTS resource_sku (
   billing_mode VARCHAR(16) NOT NULL DEFAULT 'metered',
   bill_unit VARCHAR(32) NOT NULL DEFAULT 'million_tokens',
   status VARCHAR(16) NOT NULL DEFAULT 'on_sale',
+  audience VARCHAR(16) NOT NULL DEFAULT 'all',
   effective_from DATETIME(3) NULL,
   effective_to DATETIME(3) NULL,
   created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
@@ -761,4 +781,125 @@ CREATE TABLE IF NOT EXISTS usage_event_dlt (
   INDEX idx_dlt_request (request_id),
   INDEX idx_dlt_created (created_at),
   INDEX idx_dlt_open (replayed_at, created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- Six roles: KYC truth, enterprise email domains, member invites, corporate transfer requests.
+CREATE TABLE IF NOT EXISTS kyc_record (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  tenant_id BIGINT NOT NULL,
+  user_id BIGINT NOT NULL,
+  id_type VARCHAR(32) NOT NULL,
+  id_number_hash CHAR(64) NOT NULL,
+  id_number_mask VARCHAR(32) NOT NULL,
+  doc_object_key VARCHAR(512) NULL,
+  status VARCHAR(16) NOT NULL,
+  reject_reason VARCHAR(255) NULL,
+  verified_at DATETIME(3) NULL,
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  INDEX idx_kyc_tenant (tenant_id, created_at),
+  CONSTRAINT fk_kyc_tenant FOREIGN KEY (tenant_id) REFERENCES tenant (id),
+  CONSTRAINT fk_kyc_user FOREIGN KEY (user_id) REFERENCES admin_user (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS tenant_email_domain (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  tenant_id BIGINT NOT NULL,
+  domain VARCHAR(255) NOT NULL,
+  status VARCHAR(16) NOT NULL DEFAULT 'pending',
+  token_hash CHAR(64) NULL,
+  verified_at DATETIME(3) NULL,
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  UNIQUE KEY uk_email_domain (domain),
+  INDEX idx_email_domain_tenant (tenant_id),
+  CONSTRAINT fk_email_domain_tenant FOREIGN KEY (tenant_id) REFERENCES tenant (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS member_invite (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  tenant_id BIGINT NOT NULL,
+  email VARCHAR(255) NOT NULL,
+  code_hash CHAR(64) NOT NULL,
+  expire_at DATETIME(3) NOT NULL,
+  consumed_at DATETIME(3) NULL,
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  UNIQUE KEY uk_member_invite_hash (code_hash),
+  INDEX idx_member_invite_email (email),
+  CONSTRAINT fk_member_invite_tenant FOREIGN KEY (tenant_id) REFERENCES tenant (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS corporate_transfer (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  tenant_id BIGINT NOT NULL,
+  user_id BIGINT NOT NULL,
+  amount DECIMAL(20,4) NOT NULL,
+  status VARCHAR(16) NOT NULL DEFAULT 'submitted',
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  INDEX idx_corp_tenant (tenant_id, created_at),
+  CONSTRAINT fk_corp_tenant FOREIGN KEY (tenant_id) REFERENCES tenant (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- Phase 21: customer notices. Ops alerts stay in Redis (alerts:firing), not these tables.
+CREATE TABLE IF NOT EXISTS notify_event (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  tenant_id BIGINT NOT NULL,
+  type VARCHAR(64) NOT NULL,
+  dedup_key VARCHAR(191) NOT NULL,
+  payload JSON NOT NULL,
+  title VARCHAR(191) NULL,
+  summary VARCHAR(240) NULL,
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  UNIQUE KEY uk_notify_dedup (dedup_key),
+  INDEX idx_notify_event_tenant (tenant_id, id),
+  CONSTRAINT fk_notify_event_tenant FOREIGN KEY (tenant_id) REFERENCES tenant (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS notify_inbox (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  user_id BIGINT NOT NULL,
+  event_id BIGINT NOT NULL,
+  read_at DATETIME(3) NULL,
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  UNIQUE KEY uk_notify_inbox (user_id, event_id),
+  INDEX idx_notify_inbox_user (user_id, read_at),
+  CONSTRAINT fk_notify_inbox_user FOREIGN KEY (user_id) REFERENCES admin_user (id),
+  CONSTRAINT fk_notify_inbox_event FOREIGN KEY (event_id) REFERENCES notify_event (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS notify_subscription (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  tenant_id BIGINT NOT NULL,
+  type VARCHAR(64) NOT NULL,
+  channel VARCHAR(16) NOT NULL,
+  status VARCHAR(8) NOT NULL,
+  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  UNIQUE KEY uk_notify_sub (tenant_id, type, channel),
+  CONSTRAINT fk_notify_sub_tenant FOREIGN KEY (tenant_id) REFERENCES tenant (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS notify_delivery (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  event_id BIGINT NOT NULL,
+  tenant_id BIGINT NOT NULL,
+  user_id BIGINT NULL,
+  channel VARCHAR(16) NOT NULL,
+  status VARCHAR(16) NOT NULL,
+  attempt INT NOT NULL DEFAULT 0,
+  last_error VARCHAR(512) NOT NULL DEFAULT '',
+  next_retry_at DATETIME(3) NULL,
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  INDEX idx_notify_delivery_due (status, next_retry_at),
+  INDEX idx_notify_delivery_tenant (tenant_id, id),
+  CONSTRAINT fk_notify_delivery_event FOREIGN KEY (event_id) REFERENCES notify_event (id),
+  CONSTRAINT fk_notify_delivery_user FOREIGN KEY (user_id) REFERENCES admin_user (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS notify_destination (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  tenant_id BIGINT NOT NULL,
+  channel VARCHAR(16) NOT NULL,
+  target VARCHAR(512) NOT NULL,
+  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  UNIQUE KEY uk_notify_dest (tenant_id, channel),
+  CONSTRAINT fk_notify_dest_tenant FOREIGN KEY (tenant_id) REFERENCES tenant (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

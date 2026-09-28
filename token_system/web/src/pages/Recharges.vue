@@ -18,6 +18,7 @@
   </section>
 
   <section class="card">
+    <div v-if="emailUnverified" class="alert err">邮箱尚未验证，验证后才能充值。</div>
     <div v-if="error" class="alert err">{{ error }}</div>
     <div v-if="notice" class="alert ok">{{ notice }}</div>
 
@@ -147,6 +148,7 @@ const form = reactive({ tenant_id: '', amount: '', psp: 'wechat' })
 const pspOptions = PSP_OPTIONS
 
 const canPickTenant = computed(() => hasCap('tenant.read') && session.data_scope?.type !== 'tenant')
+const emailUnverified = computed(() => session.requireVerifiedEmail && session.user?.email_status === 'unverified')
 
 const spendableSum = computed(() => accounts.value.reduce((n, a) => n + Number(a.spendable || 0), 0))
 const pendingCount = computed(() => items.value.filter((x) => x.status === 'created').length)
@@ -217,7 +219,7 @@ async function create() {
       : `已创建 ${row.recharge_no}。`
     await reload()
   } catch (e) {
-    error.value = e.message
+    error.value = e.code === 'EMAIL_UNVERIFIED' ? '邮箱尚未验证，验证后才能充值' : e.message
   } finally {
     saving.value = false
   }

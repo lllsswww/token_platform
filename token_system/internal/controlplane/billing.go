@@ -3,6 +3,7 @@ package controlplane
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -11,6 +12,7 @@ import (
 	"token_system/internal/billing"
 
 	"github.com/gin-gonic/gin"
+	"github.com/shopspring/decimal"
 )
 
 func (s *Server) billingClient() *billing.Client {
@@ -77,13 +79,25 @@ func (s *Server) updateAccountCredit(c *gin.Context) {
 	if !ok {
 		return
 	}
-	if _, err := s.accountForWrite(c, id); err != nil {
+	prev, err := s.accountForWrite(c, id)
+	if err != nil {
 		return
 	}
 	var in map[string]any
 	if err := c.ShouldBindJSON(&in); err != nil {
 		fail(c, http.StatusBadRequest, "invalid json")
 		return
+	}
+	if creditRaised(prev.CreditLimit, in["credit_limit"]) {
+		verified, err := s.Store.TenantKYCVerified(prev.TenantID)
+		if err != nil {
+			fail(c, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if !verified {
+			failCode(c, http.StatusForbidden, "kyc required", "KYC_REQUIRED")
+			return
+		}
 	}
 	var out billing.AccountDTO
 	if err := cli.Put(c.Request.Context(), "/internal/v1/accounts/"+strconv.FormatInt(id, 10), in, &out); err != nil {
@@ -156,6 +170,32 @@ func (s *Server) grantCredit(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusCreated, out)
+}
+
+func creditRaised(old string, raw any) bool {
+	nextRaw := ""
+	switch v := raw.(type) {
+	case nil:
+		return false
+	case string:
+		nextRaw = strings.TrimSpace(v)
+	case float64:
+		nextRaw = strconv.FormatFloat(v, 'f', -1, 64)
+	default:
+		nextRaw = strings.TrimSpace(fmt.Sprint(v))
+	}
+	if nextRaw == "" {
+		return false
+	}
+	next, err := decimal.NewFromString(nextRaw)
+	if err != nil {
+		return false
+	}
+	prev, err := decimal.NewFromString(strings.TrimSpace(old))
+	if err != nil {
+		prev = decimal.Zero
+	}
+	return next.GreaterThan(prev)
 }
 
 func jsonNumber(v any) (int64, bool) {

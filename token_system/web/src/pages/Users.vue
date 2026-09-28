@@ -51,7 +51,7 @@
       </div>
       <div style="margin-top: 14px;">
         <label>租户绑定</label>
-        <p class="muted tiny">只给客户账号用。平台管理员请留空。租户内角色选「租户管理员」或「租户用户」。</p>
+        <p class="muted tiny">只给客户账号用。已有平台角色时不要再填。租户内角色选「租户管理员」或「租户用户」。</p>
         <div v-for="(b, i) in form.bindings" :key="i" class="bind-row">
           <TenantSelect v-model="b.tenant_id" :tenants="tenants" number placeholder="选择租户" />
           <select v-model="b.role_code">
@@ -85,6 +85,7 @@
       <thead>
         <tr>
           <th>账号</th>
+          <th>邮箱</th>
           <th>来源</th>
           <th>状态</th>
           <th>角色</th>
@@ -94,10 +95,11 @@
       </thead>
       <tbody>
         <tr v-if="items.length === 0">
-          <td :colspan="canWrite ? 6 : 5" class="muted">还没有用户</td>
+          <td :colspan="canWrite ? 7 : 6" class="muted">还没有用户</td>
         </tr>
         <tr v-for="item in items" :key="item.id">
           <td>{{ item.name }}</td>
+          <td class="muted">{{ item.email || '—' }} <span v-if="item.email_status" class="tiny">{{ item.email_status === 'verified' ? '已验证' : '未验证' }}</span></td>
           <td class="muted">{{ sourceLabel(item.source) }}</td>
           <td><span class="badge" :class="item.status === 'active' ? 'on' : 'off'">{{ item.status === 'active' ? '启用' : '停用' }}</span></td>
           <td class="muted">{{ (item.roles || []).map((r) => r.name || r.code).join('、') || '—' }}</td>
@@ -108,6 +110,23 @@
         </tr>
       </tbody>
     </table>
+    <Can cap="member.read">
+      <h2 class="section-label">企业成员</h2>
+      <div class="toolbar">
+        <TenantSelect v-model="memberTenant" :tenants="tenants" number placeholder="选择企业" @change="loadMembers" />
+      </div>
+      <table class="data">
+        <thead><tr><th>邮箱</th><th>角色</th><th>绑定</th></tr></thead>
+        <tbody>
+          <tr v-for="m in members" :key="m.user_id">
+            <td>{{ m.email }}</td>
+            <td class="mono muted">{{ m.role_code }}</td>
+            <td>{{ m.status }}</td>
+          </tr>
+          <tr v-if="memberTenant && !members.length"><td colspan="3" class="muted">这个租户还没有成员</td></tr>
+        </tbody>
+      </table>
+    </Can>
   </section>
 </template>
 
@@ -120,6 +139,8 @@ import { hintFor, isTenantPreset } from '../role-hints'
 import TenantSelect from '../components/TenantSelect.vue'
 
 const items = ref([])
+const members = ref([])
+const memberTenant = ref(0)
 const roles = ref([])
 const tenants = ref([])
 const error = ref('')
@@ -148,6 +169,17 @@ function bindText(list) {
     const role = roles.value.find((r) => r.code === b.role_code)
     return `${b.tenant_name} / ${role?.name || b.role_code}`
   }).join('、')
+}
+
+async function loadMembers() {
+  members.value = []
+  if (!memberTenant.value || !hasCap('member.read')) return
+  try {
+    const data = await api.listMembers(memberTenant.value)
+    members.value = data.items || []
+  } catch (e) {
+    error.value = e.message
+  }
 }
 
 async function load() {
@@ -210,7 +242,9 @@ async function save() {
     notice.value = '已保存。对方重新登录后菜单按新能力变化。'
     await load()
   } catch (e) {
-    error.value = e.message
+    error.value = e.message === 'mixed identity'
+      ? '平台角色不能和租户绑定放在同一个账号上。请拆成两个账号后再保存。'
+      : e.message
   } finally {
     saving.value = false
   }

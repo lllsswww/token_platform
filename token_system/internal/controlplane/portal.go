@@ -1,0 +1,371 @@
+package controlplane
+
+import (
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"log"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"token_system/internal/auth"
+	"token_system/internal/store"
+
+	"github.com/gin-gonic/gin"
+)
+
+type Mailer interface {
+	SendVerify(to, token string) error
+	SendNotice(to, subject, body string) error
+}
+
+type FakeMailer struct {
+	Last map[string]string
+}
+
+func (m *FakeMailer) SendVerify(to, token string) error {
+	if m.Last == nil {
+		m.Last = map[string]string{}
+	}
+	m.Last[to] = token
+	log.Printf("portal mail fake: to=%s", to)
+	return nil
+}
+
+func (m *FakeMailer) SendNotice(to, subject, _ string) error {
+	if m.Last == nil {
+		m.Last = map[string]string{}
+	}
+	m.Last["notice:"+to] = subject
+	log.Printf("notify mail fake: to=%s subject=%s", to, subject)
+	return nil
+}
+
+type registerBody struct {
+	Path        string `json:"path"`
+	TenantName  string `json:"tenant_name"`
+	DisplayName string `json:"display_name"`
+	Email       string `json:"email"`
+	Password    string `json:"password"`
+	Invite      string `json:"invite"`
+}
+
+type verifyBody struct {
+	Token string `json:"token"`
+}
+
+func normalizeEmail(raw string) (string, error) {
+	email := strings.ToLower(strings.TrimSpace(raw))
+	if len(email) < 6 || len(email) > 128 || strings.ContainsAny(email, " \t") {
+		return "", errors.New("invalid email")
+	}
+	parts := strings.Split(email, "@")
+	if len(parts) != 2 || parts[0] == "" || !strings.Contains(parts[1], ".") {
+		return "", errors.New("invalid email")
+	}
+	return email, nil
+}
+
+func (s *Server) register(c *gin.Context) {
+	var in registerBody
+	if err := c.ShouldBindJSON(&in); err != nil {
+		fail(c, http.StatusBadRequest, "invalid json")
+		return
+	}
+	path := strings.ToLower(strings.TrimSpace(in.Path))
+	if path == "" {
+		if strings.TrimSpace(in.Invite) != "" {
+			path = "join"
+		} else if strings.TrimSpace(in.DisplayName) != "" && strings.TrimSpace(in.TenantName) == "" {
+			path = "personal"
+		} else {
+			path = "enterprise"
+		}
+	}
+	switch path {
+	case "enterprise":
+		s.registerEnterprise(c, in)
+	case "personal":
+		s.registerPersonal(c, in)
+	case "join":
+		s.registerJoin(c, in)
+	default:
+		fail(c, http.StatusBadRequest, "path must be enterprise, personal or join")
+	}
+}
+
+func (s *Server) registerEnterprise(c *gin.Context, in registerBody) {
+	tenantName := strings.TrimSpace(in.TenantName)
+	if tenantName == "" || len(tenantName) > 128 {
+		fail(c, http.StatusBadRequest, "tenant_name is required")
+		return
+	}
+	email, hash, ok := s.prepareRegister(c, in)
+	if !ok {
+		return
+	}
+	created, err := s.Store.RegisterCustomer(store.CustomerRegister{
+		TenantName:   tenantName,
+		Email:        email,
+		PasswordHash: hash,
+		BodyHash:     store.RegisterBodyHash(tenantName, email, in.Password),
+	})
+	if err != nil {
+		s.failRegister(c, err)
+		return
+	}
+	s.finishRegister(c, created.UserID, created.TenantID, email, created.Replay, "auth.register")
+}
+
+func (s *Server) registerPersonal(c *gin.Context, in registerBody) {
+	email, hash, ok := s.prepareRegister(c, in)
+	if !ok {
+		return
+	}
+	created, err := s.Store.RegisterIndividual(store.IndividualRegister{
+		DisplayName:  in.DisplayName,
+		Email:        email,
+		PasswordHash: hash,
+		BodyHash:     store.RegisterBodyHash(strings.TrimSpace(in.DisplayName), email, in.Password),
+	})
+	if err != nil {
+		s.failRegister(c, err)
+		return
+	}
+	s.finishRegister(c, created.UserID, created.TenantID, email, created.Replay, "auth.register")
+}
+
+func (s *Server) registerJoin(c *gin.Context, in registerBody) {
+	email, hash, ok := s.prepareRegister(c, in)
+	if !ok {
+		return
+	}
+	invite := strings.TrimSpace(in.Invite)
+	joined, err := s.Store.JoinMember(store.MemberJoin{
+		Email:        email,
+		PasswordHash: hash,
+		InviteCode:   invite,
+		InviteHash:   hashInvite(invite),
+		BodyHash:     store.RegisterBodyHash(invite, email, in.Password),
+	})
+	if err != nil {
+		s.failRegister(c, err)
+		return
+	}
+	if joined.Pending {
+		if !joined.Replay {
+			_ = s.Store.AppendAudit(store.AuditRow{
+				ActorUserID: joined.UserID,
+				Action:      "auth.join",
+				TargetType:  "tenant",
+				TargetID:    strconv.FormatInt(joined.TenantID, 10),
+				Result:      "pending",
+			})
+		}
+		failCode(c, http.StatusForbidden, "member pending", "MEMBER_PENDING")
+		return
+	}
+	s.finishRegister(c, joined.UserID, joined.TenantID, email, joined.Replay, "auth.join")
+}
+
+func hashInvite(code string) string {
+	code = strings.TrimSpace(code)
+	if code == "" {
+		return ""
+	}
+	return store.HashSecret(code)
+}
+
+func (s *Server) prepareRegister(c *gin.Context, in registerBody) (string, string, bool) {
+	email, err := normalizeEmail(in.Email)
+	if err != nil {
+		fail(c, http.StatusBadRequest, "invalid email")
+		return "", "", false
+	}
+	if len(in.Password) < 6 {
+		fail(c, http.StatusBadRequest, "password must be at least 6 characters")
+		return "", "", false
+	}
+	if s.DisableLocalRegister {
+		fail(c, http.StatusForbidden, "register disabled")
+		return "", "", false
+	}
+	if s.Store == nil || s.Auth == nil || s.Sessions == nil {
+		fail(c, http.StatusServiceUnavailable, "portal unavailable")
+		return "", "", false
+	}
+	hash, err := auth.HashPassword(in.Password)
+	if err != nil {
+		fail(c, http.StatusInternalServerError, "register failed")
+		return "", "", false
+	}
+	return email, hash, true
+}
+
+func (s *Server) failRegister(c *gin.Context, err error) {
+	switch {
+	case errors.Is(err, store.ErrEmailTaken):
+		failCode(c, http.StatusConflict, "email already registered", "EMAIL_TAKEN")
+	case errors.Is(err, store.ErrEnterpriseEmail):
+		failCode(c, http.StatusConflict, "email belongs to a verified enterprise domain", "ENTERPRISE_EMAIL")
+	case errors.Is(err, store.ErrInviteExpired):
+		failCode(c, http.StatusConflict, "invite expired", "INVITE_EXPIRED")
+	case errors.Is(err, store.ErrInviteUsed):
+		failCode(c, http.StatusConflict, "invite used", "INVITE_USED")
+	case errors.Is(err, store.ErrDomainUnverified):
+		failCode(c, http.StatusConflict, "email domain is not verified", "DOMAIN_UNVERIFIED")
+	case errors.Is(err, store.ErrDomainConflict):
+		failCode(c, http.StatusConflict, "email domain conflict", "DOMAIN_CONFLICT")
+	case errors.Is(err, store.ErrDisplayName):
+		fail(c, http.StatusBadRequest, "display_name is required")
+	default:
+		log.Printf("portal register: %v", err)
+		fail(c, http.StatusInternalServerError, "register failed")
+	}
+}
+
+func (s *Server) finishRegister(c *gin.Context, userID, tenantID int64, email string, replay bool, action string) {
+	s.ensureTenantAccount(tenantID)
+	if !replay {
+		_ = s.Store.AppendAudit(store.AuditRow{
+			ActorUserID: userID,
+			Action:      action,
+			TargetType:  "tenant",
+			TargetID:    strconv.FormatInt(tenantID, 10),
+			Result:      "ok",
+		})
+	}
+	ident, err := s.Auth.CurrentUser(c.Request.Context(), userID)
+	if err != nil {
+		if errors.Is(err, auth.ErrMemberPending) {
+			failCode(c, http.StatusForbidden, "member pending", "MEMBER_PENDING")
+			return
+		}
+		fail(c, http.StatusInternalServerError, "register failed")
+		return
+	}
+	sid, err := s.Sessions.Create(c.Request.Context(), userID)
+	if err != nil {
+		fail(c, http.StatusInternalServerError, "session failed")
+		return
+	}
+	setSessionCookie(c, sid, int(s.Sessions.TTL().Seconds()))
+	token := ""
+	if ident.User.EmailStatus != "verified" {
+		token = s.issueVerify(userID, email)
+	}
+	status := http.StatusCreated
+	if replay {
+		status = http.StatusOK
+	}
+	body := gin.H{
+		"user":                   ident.User,
+		"roles":                  ident.Roles,
+		"capabilities":           ident.Capabilities,
+		"data_scope":             ident.DataScope,
+		"require_verified_email": s.RequireVerifiedEmail,
+	}
+	if token != "" && s.ExposeVerifyToken {
+		body["verify_token"] = token
+	}
+	c.JSON(status, body)
+}
+
+func (s *Server) verifyEmail(c *gin.Context) {
+	var in verifyBody
+	if err := c.ShouldBindJSON(&in); err != nil {
+		fail(c, http.StatusBadRequest, "invalid json")
+		return
+	}
+	plain := strings.TrimSpace(in.Token)
+	if plain == "" || s.Store == nil {
+		fail(c, http.StatusBadRequest, "invalid token")
+		return
+	}
+	if err := s.Store.ConsumeEmailVerify(hashVerifyToken(plain)); err != nil {
+		if errors.Is(err, store.ErrVerifyToken) {
+			fail(c, http.StatusBadRequest, "invalid token")
+			return
+		}
+		fail(c, http.StatusInternalServerError, "verify failed")
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"email_status": "verified"})
+}
+
+func (s *Server) resendVerify(c *gin.Context) {
+	ident, ok := identityFrom(c)
+	if !ok {
+		fail(c, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	if ident.User.EmailStatus == "verified" {
+		c.JSON(http.StatusOK, gin.H{"email_status": "verified"})
+		return
+	}
+	email := strings.TrimSpace(ident.User.Email)
+	if email == "" || s.Store == nil {
+		fail(c, http.StatusBadRequest, "email is required")
+		return
+	}
+	token := s.issueVerify(ident.User.ID, email)
+	body := gin.H{"email_status": "unverified"}
+	if token != "" && s.ExposeVerifyToken {
+		body["verify_token"] = token
+	}
+	c.JSON(http.StatusOK, body)
+}
+
+func (s *Server) issueVerify(userID int64, email string) string {
+	plain, err := newVerifyToken()
+	if err != nil {
+		log.Printf("portal verify token: %v", err)
+		return ""
+	}
+	expire := time.Now().Add(24 * time.Hour)
+	if err := s.Store.SaveEmailVerify(userID, hashVerifyToken(plain), expire); err != nil {
+		log.Printf("portal verify save: %v", err)
+		return ""
+	}
+	if s.Mailer != nil {
+		if err := s.Mailer.SendVerify(email, plain); err != nil {
+			log.Printf("portal verify mail: %v", err)
+		}
+	}
+	return plain
+}
+
+func (s *Server) rejectUnverifiedEmail(c *gin.Context) bool {
+	if !s.RequireVerifiedEmail {
+		return false
+	}
+	ident, ok := identityFrom(c)
+	if !ok {
+		return false
+	}
+	if ident.User.EmailStatus != "unverified" {
+		return false
+	}
+	failCode(c, http.StatusForbidden, "email not verified", "EMAIL_UNVERIFIED")
+	return true
+}
+
+func failCode(c *gin.Context, status int, msg, code string) {
+	c.JSON(status, gin.H{"error": msg, "code": code})
+}
+
+func newVerifyToken() (string, error) {
+	buf := make([]byte, 32)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(buf), nil
+}
+
+func hashVerifyToken(plain string) string {
+	sum := sha256.Sum256([]byte(plain))
+	return hex.EncodeToString(sum[:])
+}

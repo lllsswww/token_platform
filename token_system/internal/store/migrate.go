@@ -44,6 +44,14 @@ func (s *Store) migrateColumns() error {
 		{"admin_user", "idp_id", "ALTER TABLE admin_user ADD COLUMN idp_id BIGINT NULL"},
 		{"admin_user", "idp_sub", "ALTER TABLE admin_user ADD COLUMN idp_sub VARCHAR(255) NULL"},
 		{"admin_user", "email", "ALTER TABLE admin_user ADD COLUMN email VARCHAR(255) NULL"},
+		{"admin_user", "email_status", "ALTER TABLE admin_user ADD COLUMN email_status VARCHAR(16) NOT NULL DEFAULT 'verified'"},
+		{"admin_user", "signing_entity", "ALTER TABLE admin_user ADD COLUMN signing_entity VARCHAR(255) NULL"},
+		{"admin_user", "display_name", "ALTER TABLE admin_user ADD COLUMN display_name VARCHAR(128) NULL"},
+		{"tenant", "kind", "ALTER TABLE tenant ADD COLUMN kind VARCHAR(16) NOT NULL DEFAULT 'enterprise'"},
+		{"tenant", "kyc_status", "ALTER TABLE tenant ADD COLUMN kyc_status VARCHAR(16) NOT NULL DEFAULT 'none'"},
+		{"resource_sku", "audience", "ALTER TABLE resource_sku ADD COLUMN audience VARCHAR(16) NOT NULL DEFAULT 'all'"},
+		{"notify_event", "title", "ALTER TABLE notify_event ADD COLUMN title VARCHAR(191) NULL"},
+		{"notify_event", "summary", "ALTER TABLE notify_event ADD COLUMN summary VARCHAR(240) NULL"},
 	}
 	for _, a := range adds {
 		ok, err := s.hasColumn(a.table, a.column)
@@ -81,7 +89,128 @@ func (s *Store) migrateColumns() error {
 	if err := s.ensureAuthIdPTables(); err != nil {
 		return err
 	}
+	if err := s.migratePortal(); err != nil {
+		return err
+	}
+	if err := s.ensureIdentityTables(); err != nil {
+		return err
+	}
+	if err := s.ensureNotifyDestination(); err != nil {
+		return err
+	}
 	return s.relaxKBPublicModel()
+}
+
+func (s *Store) ensureNotifyDestination() error {
+	_, err := s.DB.Exec(`CREATE TABLE IF NOT EXISTS notify_destination (
+		  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+		  tenant_id BIGINT NOT NULL,
+		  channel VARCHAR(16) NOT NULL,
+		  target VARCHAR(512) NOT NULL,
+		  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+		  UNIQUE KEY uk_notify_dest (tenant_id, channel),
+		  CONSTRAINT fk_notify_dest_tenant FOREIGN KEY (tenant_id) REFERENCES tenant (id)
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`)
+	if err != nil {
+		return fmt.Errorf("migrate notify_destination: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) ensureIdentityTables() error {
+	stmts := []string{
+		`CREATE TABLE IF NOT EXISTS kyc_record (
+		  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+		  tenant_id BIGINT NOT NULL,
+		  user_id BIGINT NOT NULL,
+		  id_type VARCHAR(32) NOT NULL,
+		  id_number_hash CHAR(64) NOT NULL,
+		  id_number_mask VARCHAR(32) NOT NULL,
+		  doc_object_key VARCHAR(512) NULL,
+		  status VARCHAR(16) NOT NULL,
+		  reject_reason VARCHAR(255) NULL,
+		  verified_at DATETIME(3) NULL,
+		  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+		  INDEX idx_kyc_tenant (tenant_id, created_at),
+		  CONSTRAINT fk_kyc_tenant FOREIGN KEY (tenant_id) REFERENCES tenant (id),
+		  CONSTRAINT fk_kyc_user FOREIGN KEY (user_id) REFERENCES admin_user (id)
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+		`CREATE TABLE IF NOT EXISTS tenant_email_domain (
+		  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+		  tenant_id BIGINT NOT NULL,
+		  domain VARCHAR(255) NOT NULL,
+		  status VARCHAR(16) NOT NULL DEFAULT 'pending',
+		  token_hash CHAR(64) NULL,
+		  verified_at DATETIME(3) NULL,
+		  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+		  UNIQUE KEY uk_email_domain (domain),
+		  INDEX idx_email_domain_tenant (tenant_id),
+		  CONSTRAINT fk_email_domain_tenant FOREIGN KEY (tenant_id) REFERENCES tenant (id)
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+		`CREATE TABLE IF NOT EXISTS member_invite (
+		  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+		  tenant_id BIGINT NOT NULL,
+		  email VARCHAR(255) NOT NULL,
+		  code_hash CHAR(64) NOT NULL,
+		  expire_at DATETIME(3) NOT NULL,
+		  consumed_at DATETIME(3) NULL,
+		  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+		  UNIQUE KEY uk_member_invite_hash (code_hash),
+		  INDEX idx_member_invite_email (email),
+		  CONSTRAINT fk_member_invite_tenant FOREIGN KEY (tenant_id) REFERENCES tenant (id)
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+		`CREATE TABLE IF NOT EXISTS corporate_transfer (
+		  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+		  tenant_id BIGINT NOT NULL,
+		  user_id BIGINT NOT NULL,
+		  amount DECIMAL(20,4) NOT NULL,
+		  status VARCHAR(16) NOT NULL DEFAULT 'submitted',
+		  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+		  INDEX idx_corp_tenant (tenant_id, created_at),
+		  CONSTRAINT fk_corp_tenant FOREIGN KEY (tenant_id) REFERENCES tenant (id)
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+	}
+	for _, stmt := range stmts {
+		if _, err := s.DB.Exec(stmt); err != nil {
+			return fmt.Errorf("migrate identity table: %w", err)
+		}
+	}
+	return nil
+}
+
+func (s *Store) migratePortal() error {
+	if _, err := s.DB.Exec(`UPDATE admin_user SET email = NULL WHERE email = ''`); err != nil {
+		return fmt.Errorf("migrate admin_user.email empty: %w", err)
+	}
+	hasIdx, err := s.hasIndex("admin_user", "uk_admin_user_email")
+	if err != nil {
+		return err
+	}
+	if !hasIdx {
+		if _, err := s.DB.Exec(`ALTER TABLE admin_user ADD UNIQUE KEY uk_admin_user_email (email)`); err != nil {
+			return fmt.Errorf("migrate admin_user.uk_admin_user_email: %w", err)
+		}
+	}
+	ok, err := s.hasTable("email_verify_token")
+	if err != nil || ok {
+		return err
+	}
+	_, err = s.DB.Exec(`
+		CREATE TABLE IF NOT EXISTS email_verify_token (
+		  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+		  user_id BIGINT NOT NULL,
+		  token_hash CHAR(64) NOT NULL,
+		  expire_at DATETIME(3) NOT NULL,
+		  consumed_at DATETIME(3) NULL,
+		  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+		  UNIQUE KEY uk_email_verify_hash (token_hash),
+		  INDEX idx_email_verify_user (user_id),
+		  CONSTRAINT fk_email_verify_user FOREIGN KEY (user_id) REFERENCES admin_user (id)
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`)
+	if err != nil {
+		return fmt.Errorf("migrate email_verify_token: %w", err)
+	}
+	return nil
 }
 
 func (s *Store) migrateAdminUserSSO() error {

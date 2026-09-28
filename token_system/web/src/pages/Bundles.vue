@@ -37,12 +37,12 @@
       </form>
     </Can>
 
-    <div v-if="!items.length && !editing" class="empty-board" style="padding:28px 8px;">
+    <div v-if="!shown.length && !editing" class="empty-board" style="padding:28px 8px;">
       <p class="lead">还没有套餐。预置的「GPU 工作站」会在首次启动时写入。</p>
     </div>
 
     <div class="sku-grid">
-      <article v-for="item in items" :key="item.id" class="sku-card">
+      <article v-for="item in shown" :key="item.id" class="sku-card">
         <header class="sku-card-head">
           <div>
             <div class="account-name">{{ item.name }}</div>
@@ -59,7 +59,7 @@
         <div v-for="h in item.bind_hints" :key="h.target_sku_code" class="hint-chip">{{ h.hint }}</div>
         <div class="actions" style="justify-content:flex-start;">
           <Can cap="order.write">
-            <button class="btn btn-sm" type="button" :disabled="busy === item.id" @click="orderBundle(item)">购买套餐</button>
+            <button class="btn btn-sm" type="button" :disabled="busy === item.id || item.status !== 'on_sale'" @click="orderBundle(item)">购买套餐</button>
           </Can>
         </div>
       </article>
@@ -68,7 +68,7 @@
 </template>
 
 <script setup>
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { api } from '../api'
 import { hasCap, session } from '../auth'
@@ -83,6 +83,8 @@ const editing = ref(false)
 const saving = ref(false)
 const busy = ref(0)
 const form = reactive({ name: '', status: 'on_sale', sku_ids: [] })
+const portal = computed(() => session.data_scope?.type === 'tenant')
+const shown = computed(() => (portal.value ? items.value.filter((x) => x.status === 'on_sale') : items.value))
 
 async function reload() {
   error.value = ''

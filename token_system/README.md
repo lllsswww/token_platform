@@ -6,7 +6,7 @@
 
 | 进程 | 地址 | 职责 |
 |------|------|------|
-| Control Plane | `http://127.0.0.1:8081` | 登录、能力码、快照、健康/追踪/告警/审计聚合 |
+| Control Plane | `http://127.0.0.1:8081` | 同一套 `/api/v1`。管理控制台和客户门户都打这里；登录、能力码、快照、健康/追踪/告警/审计 |
 | API Gateway | `http://127.0.0.1:8080` | 无状态转发；`/healthz` 探活、`/readyz` 快照就绪、`/metrics` Prometheus 文本 |
 | Metering | `http://127.0.0.1:8082` | 用量清洗 |
 | Billing | `http://127.0.0.1:8083` | 资金域；sweeper / 出账 / 轮询 Charge 用 Redis 租约防双跑 |
@@ -14,7 +14,7 @@
 | Inference | `http://127.0.0.1:18090` | OpenAI 兼容入口 |
 | AI Platform | `http://127.0.0.1:8085` | RAG / Agent |
 | fakeupstream | `http://127.0.0.1:18080` | 开发用模型后端 |
-| 入口（可选） | `http://127.0.0.1:8088` | Nginx 分流，无会话粘滞 |
+| 入口（可选） | `http://127.0.0.1:8088` | Nginx。无域名时进网关；`client.api` 只进网关，`console` / `portal` 进控制面。无会话粘滞 |
 
 中间件顺序不变：`RequestID → Auth → RateLimit → Quota → Validate → Route → Freeze → Forward`
 
@@ -73,9 +73,11 @@ go run ./cmd/gateway
 docker compose -f deploy/docker-compose.lb.yml up -d
 ```
 
-试调用打 `http://127.0.0.1:8088`。停掉其中一台网关，`/readyz` 失败的实例会被摘掉，另一台继续转发。
+试调用打 `http://127.0.0.1:8088`，或带 Host `client.api.xxx.com`。这个入口只认 `Authorization: Bearer sk-...`，没有登录页，也不接充值、下单。停掉其中一台网关，`/readyz` 失败的实例会被摘掉，另一台继续转发。
 
-运维 UI：
+`console.xxx.com` 和 `portal.xxx.com` 都反代到控制面 `:8081`。计费、计量、算力、AI 平台和 `/internal/v1` 不进公网 server。支付回调继续打控制面上的 `/api/v1/payments/callback`，可以挂在这两个域名之一，不要挂到 `client.api`。
+
+页面：
 
 ```powershell
 cd web
@@ -83,7 +85,14 @@ npm install
 npm run dev
 ```
 
-浏览器打开 `http://127.0.0.1:5173`。引导账号 **`admin` / `admin123`**。重新登录一次以拿到新的观测能力码。
+浏览器打开 `http://127.0.0.1:5173`。本地没有域名时用路径区分入口，登录后仍按 `data_scope.type` 选壳：
+
+| 入口 | 谁 | 登录后 |
+|------|----|--------|
+| `http://127.0.0.1:5173/login` | 运营 | 侧栏管理控制台。引导账号 **`admin` / `admin123`** |
+| `http://127.0.0.1:5173/portal/login` | 租户 | 顶栏客户门户：选购、费用、资源 |
+
+会话失效回到刚才那个登录页。已登录再打开登录页会进 `/home`，不会被送回登录。重新登录一次以拿到新的观测能力码。平台账号不能代客充值、下单或签发 Key；租户账号不能改渠道、价格、配额和内容安全策略。
 
 ## 验收路径
 

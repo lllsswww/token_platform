@@ -38,7 +38,7 @@
         搜索
         <input v-model="keyword" placeholder="名称或 sku_code" autocomplete="off" />
       </label>
-      <router-link class="usage-link" to="/prices">价格版本</router-link>
+      <router-link v-if="!portal" class="usage-link" to="/prices">价格版本</router-link>
       <router-link class="usage-link" to="/bundles">套餐</router-link>
     </div>
     <form v-if="editing" class="inset-form" @submit.prevent="save">
@@ -82,6 +82,14 @@
           <select v-model="form.status">
             <option value="on_sale">在售</option>
             <option value="off_sale">下架</option>
+          </select>
+        </div>
+        <div>
+          <label>可售对象</label>
+          <select v-model="form.audience">
+            <option value="all">企业和个人</option>
+            <option value="enterprise">仅企业</option>
+            <option value="personal">仅个人</option>
           </select>
         </div>
         <div v-if="form.resource_type === 'token' || form.resource_type === 'compute'" style="grid-column: 1 / -1;">
@@ -142,7 +150,7 @@
       </div>
     </form>
     <div v-if="!filtered.length" class="empty-board" style="padding:28px 8px;">
-      <p class="lead">还没有可售 SKU。用「新建 SKU」添加，或启动控制面写入预置 Token / GPU。</p>
+      <p class="lead">{{ portal ? '还没有在售商品。' : '还没有可售 SKU。用「新建 SKU」添加，或启动控制面写入预置 Token / GPU。' }}</p>
     </div>
     <div class="sku-grid">
       <article v-for="item in filtered" :key="item.id" class="sku-card" :class="{ off: item.status !== 'on_sale' }">
@@ -250,7 +258,8 @@ const previewError = ref('')
 const submitting = ref(false)
 const editing = ref(false)
 const saving = ref(false)
-const canPickTenant = computed(() => hasCap('tenant.read') && session.data_scope?.type !== 'tenant')
+const portal = computed(() => session.data_scope?.type === 'tenant')
+const canPickTenant = computed(() => hasCap('tenant.read') && !portal.value)
 
 const targets = ref({ models: [], pools: [] })
 const targetsLoaded = ref(false)
@@ -265,6 +274,7 @@ function emptyForm() {
     bill_unit: 'gpu_second',
     delivery_mode: 'provisioned',
     status: 'on_sale',
+    audience: 'all',
     public_model: '',
     pool_id: '',
     gpu_count: 1,
@@ -310,6 +320,7 @@ const unitChoices = computed(() => {
 const filtered = computed(() => {
   const q = keyword.value.trim().toLowerCase()
   return items.value.filter((x) => {
+    if (portal.value && x.status !== 'on_sale') return false
     if (typeFilter.value && x.resource_type !== typeFilter.value) return false
     if (!q) return true
     return String(x.name || '').toLowerCase().includes(q) || String(x.sku_code || '').toLowerCase().includes(q)
@@ -499,6 +510,7 @@ function startEdit(item) {
     bill_unit: item.bill_unit || defaultBillUnit(item.resource_type, item.billing_mode),
     delivery_mode: item.resource_type === 'token' ? 'entitlement' : 'provisioned',
     status: item.status,
+    audience: item.audience || 'all',
     public_model: s.public_model || s.model || (Array.isArray(s.models) ? s.models[0] : '') || '',
     pool_id: s.pool_id ? String(s.pool_id) : '',
     gpu_count: s.gpu_count || 1,
@@ -595,6 +607,7 @@ async function save() {
       billing_mode: form.value.billing_mode,
       bill_unit: form.value.bill_unit,
       status: form.value.status,
+      audience: form.value.audience || 'all',
       spec: buildSpec(),
     }
     if (form.value.id) {

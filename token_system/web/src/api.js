@@ -13,7 +13,9 @@ async function request(path, opts = {}) {
     const msg = typeof data.error === 'string' ? data.error : data.error?.message || res.statusText
     const err = new Error(msg)
     err.status = res.status
-    if (res.status === 401 && path !== '/api/v1/auth/login' && path !== '/api/v1/auth/me' && path !== '/api/v1/auth/methods') {
+    err.code = typeof data.code === 'string' ? data.code : ''
+    const publicAuth = ['/api/v1/auth/login', '/api/v1/auth/register', '/api/v1/auth/verify-email', '/api/v1/auth/me', '/api/v1/auth/methods']
+    if (res.status === 401 && !publicAuth.includes(path)) {
       window.dispatchEvent(new CustomEvent('cp:unauthorized'))
     }
     throw err
@@ -23,9 +25,22 @@ async function request(path, opts = {}) {
 
 export const api = {
   login: (body) => request('/api/v1/auth/login', { method: 'POST', body: JSON.stringify(body) }),
+  register: (body) => request('/api/v1/auth/register', { method: 'POST', body: JSON.stringify(body) }),
+  verifyEmail: (token) => request('/api/v1/auth/verify-email', { method: 'POST', body: JSON.stringify({ token }) }),
+  resendVerify: () => request('/api/v1/auth/verify-email/resend', { method: 'POST', body: '{}' }),
   logout: () => request('/api/v1/auth/logout', { method: 'POST' }),
   me: () => request('/api/v1/auth/me'),
-  authMethods: () => request('/api/v1/auth/methods'),
+  authMethods: (entry) => request('/api/v1/auth/methods' + (entry ? `?entry=${encodeURIComponent(entry)}` : '')),
+  listMembers: (tenantId) => request('/api/v1/members' + (tenantId ? `?tenant_id=${encodeURIComponent(tenantId)}` : '')),
+  inviteMember: (body) => request('/api/v1/members/invites', { method: 'POST', body: JSON.stringify(body) }),
+  setMemberStatus: (id, body) => request(`/api/v1/members/${id}/status`, { method: 'POST', body: JSON.stringify(body) }),
+  listEmailDomains: () => request('/api/v1/email-domains'),
+  createEmailDomain: (body) => request('/api/v1/email-domains', { method: 'POST', body: JSON.stringify(body) }),
+  verifyEmailDomain: (token) => request('/api/v1/email-domains/verify', { method: 'POST', body: JSON.stringify({ token }) }),
+  getKYC: () => request('/api/v1/kyc'),
+  submitKYC: (body) => request('/api/v1/kyc', { method: 'POST', body: JSON.stringify(body) }),
+  reviewKYC: (id, body) => request(`/api/v1/kyc/${id}/review`, { method: 'POST', body: JSON.stringify(body) }),
+  corporatePay: (body) => request('/api/v1/payments/corporate', { method: 'POST', body: JSON.stringify(body) }),
   listChannels: () => request('/api/v1/channels'),
   createChannel: (body) => request('/api/v1/channels', { method: 'POST', body: JSON.stringify(body) }),
   updateChannel: (id, body) => request(`/api/v1/channels/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
@@ -191,6 +206,13 @@ export const api = {
   getTrace: (id) => request(`/api/v1/traces/${encodeURIComponent(id)}`),
   listAlerts: () => request('/api/v1/alerts'),
   listAudit: (qs) => request(`/api/v1/audit${qs ? '?' + qs : ''}`),
+  listNotifications: (qs) => request(`/api/v1/notifications${qs ? '?' + qs : ''}`),
+  readNotification: (id) => request(`/api/v1/notifications/${id}/read`, { method: 'POST', body: '{}' }),
+  readAllNotifications: () => request('/api/v1/notifications/read-all', { method: 'POST', body: '{}' }),
+  listNotificationSubs: () => request('/api/v1/notification-subscriptions'),
+  putNotificationSub: (body) => request('/api/v1/notification-subscriptions', { method: 'PUT', body: JSON.stringify(body) }),
+  putFeishuDestination: (body) => request('/api/v1/notification-destinations/feishu', { method: 'PUT', body: JSON.stringify(body) }),
+  listNotificationDeliveries: (qs) => request(`/api/v1/notification-deliveries${qs ? '?' + qs : ''}`),
 }
 
 async function upload(path, file) {

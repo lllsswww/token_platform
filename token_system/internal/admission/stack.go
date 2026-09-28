@@ -33,11 +33,13 @@ type Stack struct {
 }
 
 type QuotaWarn struct {
-	Scope   string
-	ScopeID int64
-	Used    int64
-	Limit   int64
-	Pct     int
+	Scope    string
+	ScopeID  int64
+	TenantID int64
+	Period   string
+	Used     int64
+	Limit    int64
+	Pct      int
 }
 
 type Limiter interface {
@@ -195,7 +197,7 @@ func (s *Stack) ReserveQuota(ctx context.Context, snap *snapshot.Snapshot, dims 
 			return empty, Decision{Allow: false, Metric: "quota"}, nil
 		}
 		res.Keys = append(res.Keys, key)
-		s.maybeWarn(chk, current)
+		s.maybeWarn(chk, current, period, dims.TenantID)
 	}
 	return res, Decision{Allow: true}, nil
 }
@@ -244,19 +246,23 @@ func (s *Stack) RefundQuota(ctx context.Context, res Reservation) error {
 	return nil
 }
 
-func (s *Stack) maybeWarn(chk Check, used int64) {
+func (s *Stack) maybeWarn(chk Check, used int64, period string, tenantID int64) {
 	if chk.Threshold <= 0 || used <= 0 {
 		return
+	}
+	tid := tenantID
+	if tid <= 0 && chk.Scope == ScopeTenant {
+		tid = chk.ScopeID
 	}
 	for _, w := range s.WarnPct {
 		bound := (chk.Threshold * int64(w)) / 100
 		if used-1 < bound && used >= bound {
 			log.Printf(`{"event":"quota_threshold","scope":"%s","scope_id":%d,"used":%d,"limit":%d,"pct":%d}`,
 				chk.Scope, chk.ScopeID, used, chk.Threshold, w)
-			if s.OnQuotaWarn != nil {
-				s.OnQuotaWarn(QuotaWarn{Scope: chk.Scope, ScopeID: chk.ScopeID, Used: used, Limit: chk.Threshold, Pct: w})
-			}
-			return
+			SafeNotify(s.OnQuotaWarn, QuotaWarn{
+				Scope: chk.Scope, ScopeID: chk.ScopeID, TenantID: tid,
+				Period: period, Used: used, Limit: chk.Threshold, Pct: w,
+			})
 		}
 	}
 }

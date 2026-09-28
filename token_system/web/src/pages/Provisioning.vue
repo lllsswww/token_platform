@@ -57,7 +57,7 @@
             @click="release(row)"
           >释放资源</button>
         </Can>
-        <router-link class="usage-link" to="/resources">我的资源</router-link>
+        <router-link v-if="portal" class="usage-link" to="/resources">我的资源</router-link>
       </div>
     </article>
   </section>
@@ -66,12 +66,14 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { api } from '../api'
+import { session } from '../auth'
 import Can from '../components/Can.vue'
 
 const items = ref([])
 const error = ref('')
 const notice = ref('')
 const busy = ref('')
+const portal = computed(() => session.data_scope?.type === 'tenant')
 let timer = null
 const running = computed(() => items.value.filter((x) => x.status === 'PENDING' || x.status === 'PROVISIONING').length)
 const active = computed(() => items.value.filter((x) => x.status === 'ACTIVE').length)

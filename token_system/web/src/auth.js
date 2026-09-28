@@ -6,6 +6,7 @@ export const session = reactive({
   roles: [],
   capabilities: [],
   data_scope: null,
+  requireVerifiedEmail: false,
 })
 
 export function hasCap(code) {
@@ -22,6 +23,7 @@ export function applyIdentity(data) {
   session.roles = data?.roles || []
   session.capabilities = data?.capabilities || []
   session.data_scope = data?.data_scope || null
+  session.requireVerifiedEmail = data?.require_verified_email === true
 }
 
 export function clearSession() {
@@ -29,6 +31,7 @@ export function clearSession() {
   session.roles = []
   session.capabilities = []
   session.data_scope = null
+  session.requireVerifiedEmail = false
 }
 
 export function scopeLabel() {
@@ -36,4 +39,27 @@ export function scopeLabel() {
   if (!ds) return ''
   if (ds.type === 'tenant') return `租户 #${ds.tenant_id}`
   return '平台'
+}
+
+const LOGIN_SURFACE = 'login-surface'
+
+export function setLoginSurface(surface) {
+  try {
+    sessionStorage.setItem(LOGIN_SURFACE, surface === 'portal' ? 'portal' : 'console')
+  } catch {
+    /* ignore */
+  }
+}
+
+export function loginPath() {
+  try {
+    if (sessionStorage.getItem(LOGIN_SURFACE) === 'portal') return '/portal/login'
+  } catch {
+    /* ignore */
+  }
+  return '/login'
+}
+
+export function isTenantScope() {
+  return session.data_scope?.type === 'tenant'
 }

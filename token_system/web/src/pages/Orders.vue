@@ -3,7 +3,7 @@
     <article class="hero-card">
       <div class="stat-kicker">商品订单</div>
       <div class="hero-money">{{ items.length }}</div>
-      <p class="muted tiny">从目录或套餐下单。预付入账请到充值页。</p>
+      <p class="muted tiny">{{ portal ? '从目录或套餐下单。预付入账请到充值页。' : '只核对，不能代客下单。' }}</p>
     </article>
     <article class="hero-card">
       <div class="stat-kicker">待支付</div>
@@ -21,11 +21,12 @@
     <div v-if="error" class="alert err">{{ error }}</div>
     <div v-if="notice" class="alert ok">{{ notice }}</div>
 
-    <p class="muted tiny">商品在<a href="/catalog">目录</a>或套餐里下单。现金入账在<a href="/recharges">充值</a>。补单、沙箱支付和退款在<a href="/payments">支付单</a>。</p>
+    <p v-if="portal" class="muted tiny">商品在<router-link to="/catalog">目录</router-link>或<router-link to="/bundles">套餐</router-link>里下单。支付单和开通可以在这里打开。</p>
+    <p v-else class="muted tiny">这里只核对订单。下单、支付和关闭在客户侧完成。支付单状态在<router-link to="/payments">支付单</router-link>，开通状态在<router-link to="/provisioning">开通</router-link>。</p>
 
     <div class="order-list">
       <article v-if="!loading && items.length === 0" class="empty-board" style="padding: 28px 8px;">
-        <p class="lead">还没有订单。到目录选择 SKU 下单，支付在支付单页结清。</p>
+        <p class="lead">{{ portal ? '还没有订单。到目录选择 SKU 下单，支付在支付单页结清。' : '还没有可核对的订单。' }}</p>
       </article>
       <article v-for="row in items" :key="row.order_no" class="order-card">
         <header class="order-card-head">
@@ -74,7 +75,7 @@
           </Can>
           <router-link v-if="latestPayment(row)" class="usage-link" to="/payments">支付单 {{ latestPayment(row).payment_no }}</router-link>
           <router-link v-if="isResource(row) && (row.status === 'paid' || row.status === 'completed')" class="usage-link" to="/provisioning">查看开通</router-link>
-          <router-link v-if="row.status === 'completed' && isResource(row)" class="usage-link" to="/resources">我的资源</router-link>
+          <router-link v-if="portal && row.status === 'completed' && isResource(row)" class="usage-link" to="/resources">我的资源</router-link>
         </div>
       </article>
     </div>
@@ -84,6 +85,7 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
 import { api } from '../api'
+import { session } from '../auth'
 import Can from '../components/Can.vue'
 
 const items = ref([])
@@ -91,6 +93,7 @@ const error = ref('')
 const notice = ref('')
 const loading = ref(false)
 const busy = ref('')
+const portal = computed(() => session.data_scope?.type === 'tenant')
 const createdCount = computed(() => items.value.filter((x) => x.status === 'created').length)
 const completedSum = computed(() => items.value.filter((x) => x.status === 'completed').reduce((n, x) => n + Number(x.total_amount || 0), 0))
 

@@ -138,6 +138,9 @@ func (s *Service) HandlePaid(ctx context.Context, paymentNo, pspTxnID string) (P
 	}
 
 	var order Order
+	var confirmedRecharge string
+	var confirmedAmount string
+	var confirmedTenant int64
 	amount := pay.Amount
 	if pay.RechargeNo != "" {
 		r, err := s.Store.GetRechargeTx(ctx, tx, pay.RechargeNo)
@@ -150,10 +153,16 @@ func (s *Service) HandlePaid(ctx context.Context, paymentNo, pspTxnID string) (P
 		}
 		if r.Status == RechargeCreated {
 			now := s.now()
-			if _, err := tx.ExecContext(ctx, `
+			res, err := tx.ExecContext(ctx, `
 				UPDATE recharge SET status = ?, confirmed_at = ?, payment_no = ? WHERE recharge_no = ? AND status = ?`,
-				RechargeConfirmed, now, pay.PaymentNo, r.RechargeNo, RechargeCreated); err != nil {
+				RechargeConfirmed, now, pay.PaymentNo, r.RechargeNo, RechargeCreated)
+			if err != nil {
 				return Payment{}, err
+			}
+			if n, _ := res.RowsAffected(); n > 0 {
+				confirmedRecharge = r.RechargeNo
+				confirmedTenant = r.TenantID
+				confirmedAmount = r.Amount.StringFixed(4)
 			}
 		}
 	} else if pay.OrderNo != "" {
@@ -195,6 +204,9 @@ func (s *Service) HandlePaid(ctx context.Context, paymentNo, pspTxnID string) (P
 		return Payment{}, err
 	}
 
+	if confirmedRecharge != "" {
+		s.emitRecharge(ctx, confirmedTenant, confirmedRecharge, confirmedAmount)
+	}
 	if pay.OrderNo != "" {
 		s.afterOrderPaid(ctx, order)
 	}

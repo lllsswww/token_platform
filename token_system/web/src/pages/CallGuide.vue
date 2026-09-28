@@ -1,0 +1,412 @@
+<template>
+  <section class="card">
+    <p class="lead tight">用本平台网关地址和签发的 <span class="mono">sk-</span> Key 调用。协议是 HTTP POST + JSON，兼容 OpenAI。上游渠道地址和上游密钥不要写进客户端。</p>
+    <table class="data">
+      <tbody>
+        <tr><th>网关 Base URL</th><td class="mono">{{ baseURL }}</td></tr>
+        <tr><th>鉴权</th><td><span class="mono">Authorization: Bearer sk-...</span>。Key 在签发时只显示一次。</td></tr>
+        <tr><th>内容类型</th><td class="mono">Content-Type: application/json</td></tr>
+        <tr><th>对话</th><td class="mono">POST /v1/chat/completions</td></tr>
+        <tr><th>补全</th><td class="mono">POST /v1/completions</td></tr>
+        <tr><th>向量</th><td class="mono">POST /v1/embeddings</td></tr>
+        <tr><th>模型列表</th><td class="mono">GET /v1/models</td></tr>
+      </tbody>
+    </table>
+    <p class="muted tiny">支持非流式一次返回，以及对话、补全的 SSE 流式。<span class="mono">tools</span> 会原样转发给上游，是否生效取决于上游模型。向量接口不接受 <span class="mono">stream</span>。</p>
+  </section>
+
+  <section class="card">
+    <h2 class="section-label">请求参数</h2>
+    <table class="data">
+      <thead>
+        <tr><th>参数</th><th>适用</th><th>说明</th></tr>
+      </thead>
+      <tbody>
+        <tr><td class="mono">model</td><td>全部</td><td>必填。对外模型名，须已路由且当前 Key 有权调用。<span class="mono">GET /v1/models</span> 返回当前 Key 可见的名称。</td></tr>
+        <tr><td class="mono">messages</td><td>对话</td><td>必填。数组，元素含 <span class="mono">role</span>（system / user / assistant）和 <span class="mono">content</span>。</td></tr>
+        <tr><td class="mono">prompt</td><td>补全</td><td>必填。字符串或字符串数组。不要同时传 <span class="mono">messages</span>。</td></tr>
+        <tr><td class="mono">input</td><td>向量</td><td>必填。字符串或字符串数组。</td></tr>
+        <tr><td class="mono">temperature</td><td>对话、补全</td><td>采样温度，数字。不传则由上游默认。</td></tr>
+        <tr><td class="mono">top_p</td><td>对话、补全</td><td>核采样，数字。</td></tr>
+        <tr><td class="mono">max_tokens</td><td>对话、补全</td><td>生成上限，整数。对话也接受 <span class="mono">max_completion_tokens</span>。</td></tr>
+        <tr><td class="mono">stream</td><td>对话、补全</td><td>布尔。true 时响应为 <span class="mono">text/event-stream</span>。向量接口不要传。</td></tr>
+        <tr><td class="mono">tools</td><td>对话</td><td>可选数组，转发给上游。向量接口不要传。</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section class="card">
+    <h2 class="section-label">调用示例</h2>
+    <p class="muted tiny">把 <span class="mono">sk-xxxxxxxxxxxxxxxxxxxx</span> 换成签发时的完整 Key，把 <span class="mono">model-name</span> 换成 <span class="mono">GET /v1/models</span> 里的名称。下面的地址已换成当前网关。</p>
+    <div class="toolbar">
+      <button v-for="item in protocols" :key="item.id" class="btn secondary btn-sm" :class="{ 'is-on': protocol === item.id }" type="button" @click="protocol = item.id">{{ item.label }}</button>
+    </div>
+    <div class="toolbar">
+      <button v-for="item in languages" :key="item.id" class="btn secondary btn-sm" :class="{ 'is-on': lang === item.id }" type="button" @click="lang = item.id">{{ item.label }}</button>
+      <label v-if="protocol !== 'embeddings' && lang !== 'http'" class="check">
+        <input v-model="stream" type="checkbox" />
+        流式 SSE
+      </label>
+      <button class="btn secondary btn-sm" type="button" @click="copySnippet">{{ copied ? '已复制' : '复制示例' }}</button>
+    </div>
+    <pre class="doc-code">{{ snippet }}</pre>
+  </section>
+
+  <section class="card">
+    <h2 class="section-label">返回示例</h2>
+    <p class="muted tiny">成功时网关原样返回上游正文。下面是对话非流式的常见形状。用量在 <span class="mono">usage</span>，结束原因在 <span class="mono">finish_reason</span>。</p>
+    <pre class="doc-code">{{ successSample }}</pre>
+    <h2 class="section-label">流式返回</h2>
+    <p class="muted tiny">响应头 <span class="mono">Content-Type: text/event-stream</span>。每行以 <span class="mono">data: </span> 开头，增量在 <span class="mono">choices[0].delta.content</span>。结束帧是 <span class="mono">data: [DONE]</span>。用量通常在结束前的最后一帧，缺失时按 0 计量。</p>
+    <pre class="doc-code">{{ streamSample }}</pre>
+    <h2 class="section-label">网关拒绝</h2>
+    <p class="muted tiny">请求还没转到上游时，错误是本平台格式，并带 <span class="mono">X-Request-Id</span>。上游自己的 4xx/5xx 会原样透传。</p>
+    <pre class="doc-code">{{ errorSample }}</pre>
+  </section>
+
+  <section class="card">
+    <h2 class="section-label">错误码</h2>
+    <table class="data">
+      <thead>
+        <tr><th>HTTP</th><th>code</th><th>含义</th></tr>
+      </thead>
+      <tbody>
+        <tr v-for="row in errors" :key="row.code">
+          <td class="mono">{{ row.http }}</td>
+          <td class="mono">{{ row.code }}</td>
+          <td>{{ row.text }}</td>
+        </tr>
+      </tbody>
+    </table>
+    <p class="muted tiny">上游不可达返回 502 <span class="mono">BAD_GATEWAY</span>，超时返回 504 <span class="mono">GATEWAY_TIMEOUT</span>。</p>
+  </section>
+
+  <section class="card">
+    <h2 class="section-label">注意事项</h2>
+    <ul class="doc-notes">
+      <li>Base URL 是网关的 <span class="mono">{{ baseURL }}</span>，不是渠道页里的上游地址。</li>
+      <li>不要把 Key 写进前端仓库、截图或日志。列表里之后只能看到前缀。</li>
+      <li>待激活 Key 在第一次成功调用后变为生效。冻结、吊销、过期和黑名单会立即拒绝新请求。</li>
+      <li>成功调用会计入用量并按已发布价格扣费或占额。余额不足是 402，配额用尽是 403，超过限流是 429。</li>
+      <li>客户端超时建议不少于 60 秒。流式请求要按块读取，不要等整个 body 结束再解析。</li>
+    </ul>
+  </section>
+</template>
+
+<script setup>
+import { computed, ref } from 'vue'
+import { gatewayURL } from '../api'
+
+const protocols = [
+  { id: 'chat', label: '对话' },
+  { id: 'completions', label: '补全' },
+  { id: 'embeddings', label: '向量' },
+]
+const languages = [
+  { id: 'curl', label: 'curl' },
+  { id: 'python', label: 'Python requests' },
+  { id: 'sdk', label: 'OpenAI SDK' },
+  { id: 'http', label: 'HTTP Raw' },
+  { id: 'node', label: 'Node.js' },
+  { id: 'go', label: 'Go' },
+]
+
+const protocol = ref('chat')
+const lang = ref('curl')
+const stream = ref(false)
+const copied = ref(false)
+
+const baseURL = computed(() => `${gatewayURL.replace(/\/$/, '')}/v1`)
+const host = computed(() => {
+  try {
+    return new URL(gatewayURL).host
+  } catch {
+    return '127.0.0.1:8080'
+  }
+})
+const path = computed(() => {
+  if (protocol.value === 'completions') return '/completions'
+  if (protocol.value === 'embeddings') return '/embeddings'
+  return '/chat/completions'
+})
+const endpoint = computed(() => `${baseURL.value}${path.value}`)
+const useStream = computed(() => stream.value && protocol.value !== 'embeddings')
+
+const payload = computed(() => {
+  if (protocol.value === 'completions') {
+    const body = { model: 'model-name', prompt: '简单介绍大模型', temperature: 0.7, max_tokens: 1024 }
+    if (useStream.value) body.stream = true
+    return body
+  }
+  if (protocol.value === 'embeddings') {
+    return { model: 'model-name', input: '简单介绍大模型' }
+  }
+  const body = {
+    model: 'model-name',
+    messages: [
+      { role: 'system', content: '你是专业助手' },
+      { role: 'user', content: '简单介绍大模型' },
+    ],
+    temperature: 0.7,
+    max_tokens: 1024,
+  }
+  body.stream = useStream.value
+  return body
+})
+
+const snippet = computed(() => {
+  const json = JSON.stringify(payload.value, null, 2)
+  if (lang.value === 'curl') return curlSnippet(json)
+  if (lang.value === 'python') return pythonSnippet(json)
+  if (lang.value === 'sdk') return sdkSnippet()
+  if (lang.value === 'http') return httpSnippet(json)
+  if (lang.value === 'node') return nodeSnippet(json)
+  return goSnippet(json)
+})
+
+function curlSnippet(json) {
+  const lines = json.split('\n').map((line, i) => (i === 0 ? line : `    ${line}`)).join('\n')
+  return `curl ${endpoint.value} \\
+  -H "Content-Type: application/json" \\
+  -H "Authorization: Bearer sk-xxxxxxxxxxxxxxxxxxxx" \\
+  -d '${lines}'`
+}
+
+function pythonSnippet(json) {
+  const body = json.replace(/: true/g, ': True').replace(/: false/g, ': False')
+  if (!useStream.value) {
+    return `import requests
+
+url = "${endpoint.value}"
+api_key = "sk-xxxxxxxxxxxxxxxxxxxx"
+
+headers = {
+    "Content-Type": "application/json",
+    "Authorization": f"Bearer {api_key}",
+}
+
+payload = ${body}
+
+resp = requests.post(url, headers=headers, json=payload, timeout=60)
+print(resp.status_code)
+print(resp.json())`
+  }
+  return `import requests
+
+url = "${endpoint.value}"
+api_key = "sk-xxxxxxxxxxxxxxxxxxxx"
+headers = {
+    "Content-Type": "application/json",
+    "Authorization": f"Bearer {api_key}",
+}
+payload = ${body}
+
+with requests.post(url, headers=headers, json=payload, stream=True, timeout=60) as resp:
+    for line in resp.iter_lines():
+        if not line:
+            continue
+        text = line.decode("utf-8")
+        if text.startswith("data: "):
+            print(text[6:])`
+}
+
+function sdkSnippet() {
+  const call = protocol.value === 'embeddings'
+    ? `resp = client.embeddings.create(
+    model="model-name",
+    input="简单介绍大模型",
+)
+print(resp.data[0].embedding[:8])`
+    : protocol.value === 'completions'
+      ? `resp = client.completions.create(
+    model="model-name",
+    prompt="简单介绍大模型",
+    temperature=0.7,
+    max_tokens=1024,
+)
+print(resp.choices[0].text)`
+      : `resp = client.chat.completions.create(
+    model="model-name",
+    messages=[
+        {"role": "system", "content": "你是专业助手"},
+        {"role": "user", "content": "简单介绍大模型"},
+    ],
+    temperature=0.7,
+    max_tokens=1024,
+)
+print(resp.choices[0].message.content)`
+  if (!useStream.value) {
+    return `from openai import OpenAI
+
+client = OpenAI(
+    api_key="sk-xxxxxxxxxxxxxxxxxxxx",
+    base_url="${baseURL.value}",
+)
+
+${call}`
+  }
+  const streamCall = protocol.value === 'completions'
+    ? `stream = client.completions.create(
+    model="model-name",
+    prompt="简单介绍大模型",
+    temperature=0.7,
+    stream=True,
+)
+for chunk in stream:
+    if chunk.choices and chunk.choices[0].text:
+        print(chunk.choices[0].text, end="")`
+    : `stream = client.chat.completions.create(
+    model="model-name",
+    messages=[{"role": "user", "content": "简单介绍大模型"}],
+    temperature=0.7,
+    stream=True,
+)
+for chunk in stream:
+    if chunk.choices and chunk.choices[0].delta.content:
+        print(chunk.choices[0].delta.content, end="")`
+  return `from openai import OpenAI
+
+client = OpenAI(
+    api_key="sk-xxxxxxxxxxxxxxxxxxxx",
+    base_url="${baseURL.value}",
+)
+
+${streamCall}`
+}
+
+function httpSnippet(json) {
+  return `POST ${path.value} HTTP/1.1
+Host: ${host.value}
+Content-Type: application/json
+Authorization: Bearer sk-xxxxxxxxxxxxxxxxxxxx
+
+${json}`
+}
+
+function nodeSnippet(json) {
+  if (!useStream.value) {
+    return `const url = "${endpoint.value}";
+const apiKey = "sk-xxxxxxxxxxxxxxxxxxxx";
+
+const res = await fetch(url, {
+  method: "POST",
+  headers: {
+    "Content-Type": "application/json",
+    Authorization: \`Bearer \${apiKey}\`,
+  },
+  body: JSON.stringify(${json}),
+});
+const data = await res.json();
+console.log(res.status, data);`
+  }
+  return `const url = "${endpoint.value}";
+const apiKey = "sk-xxxxxxxxxxxxxxxxxxxx";
+
+const res = await fetch(url, {
+  method: "POST",
+  headers: {
+    "Content-Type": "application/json",
+    Authorization: \`Bearer \${apiKey}\`,
+  },
+  body: JSON.stringify(${json}),
+});
+const reader = res.body.getReader();
+const decoder = new TextDecoder();
+while (true) {
+  const { value, done } = await reader.read();
+  if (done) break;
+  process.stdout.write(decoder.decode(value));
+}`
+}
+
+function goSnippet(json) {
+  return `package main
+
+import (
+	"bytes"
+	"fmt"
+	"io"
+	"net/http"
+	"time"
+)
+
+func main() {
+	payload := []byte(\`${json}\`)
+	req, err := http.NewRequest(http.MethodPost, "${endpoint.value}", bytes.NewReader(payload))
+	if err != nil {
+		panic(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer sk-xxxxxxxxxxxxxxxxxxxx")
+
+	client := &http.Client{Timeout: 60 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		panic(err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	fmt.Println(resp.Status)
+	fmt.Println(string(body))
+}`
+}
+
+const successSample = `{
+  "id": "chatcmpl-example",
+  "object": "chat.completion",
+  "choices": [
+    {
+      "index": 0,
+      "message": { "role": "assistant", "content": "大模型是…" },
+      "finish_reason": "stop"
+    }
+  ],
+  "usage": { "prompt_tokens": 18, "completion_tokens": 42, "total_tokens": 60 }
+}`
+
+const streamSample = `data: {"choices":[{"index":0,"delta":{"role":"assistant"}}]}
+
+data: {"choices":[{"index":0,"delta":{"content":"大模型"}}]}
+
+data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":12,"completion_tokens":8,"total_tokens":20}}
+
+data: [DONE]`
+
+const errorSample = `{
+  "error": {
+    "code": "TOKEN_INVALID",
+    "message": "missing or invalid api key",
+    "request_id": "req_example"
+  }
+}`
+
+const errors = [
+  { http: 401, code: 'TOKEN_INVALID', text: '缺少 Key，或 Key 无法识别。' },
+  { http: 401, code: 'TOKEN_EXPIRED', text: 'Key 已过期。' },
+  { http: 401, code: 'TOKEN_REVOKED', text: 'Key 已吊销。' },
+  { http: 401, code: 'TOKEN_FROZEN', text: 'Key 已冻结。' },
+  { http: 401, code: 'TENANT_INACTIVE', text: '租户停用或处于欠费停用。' },
+  { http: 400, code: 'INVALID_REQUEST', text: 'JSON 不合法，或缺少 model / messages / prompt / input。' },
+  { http: 422, code: 'VALIDATION_ERROR', text: '字段类型不符，或在向量接口上传了 stream。' },
+  { http: 403, code: 'MODEL_NOT_AUTHORIZED', text: '当前 Key 未被授权调用该模型。' },
+  { http: 403, code: 'MODEL_OFFLINE', text: '模型已下线。' },
+  { http: 404, code: 'MODEL_NOT_FOUND', text: '模型名没有可用路由。' },
+  { http: 403, code: 'QUOTA_EXCEEDED', text: '本账期配额已用尽。' },
+  { http: 429, code: 'RATE_LIMITED', text: '超过限流。' },
+  { http: 402, code: 'INSUFFICIENT_BALANCE', text: '账户余额不足。' },
+  { http: 403, code: 'IP_NOT_ALLOWED', text: '来源 IP 不在该 Key 的允许列表。' },
+  { http: 403, code: 'BLACKLISTED', text: 'Key 或前缀在平台黑名单。' },
+  { http: 403, code: 'CONTENT_BLOCKED', text: '输入或输出被安全策略拦截。' },
+  { http: 503, code: 'SERVICE_UNAVAILABLE', text: '没有健康的上游渠道。' },
+]
+
+async function copySnippet() {
+  try {
+    await navigator.clipboard.writeText(snippet.value)
+    copied.value = true
+  } catch {
+    copied.value = false
+  }
+  window.setTimeout(() => { copied.value = false }, 1500)
+}
+</script>

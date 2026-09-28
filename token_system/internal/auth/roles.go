@@ -5,8 +5,27 @@ import (
 	"strings"
 )
 
+func IsPortalRole(code string) bool {
+	switch strings.TrimSpace(code) {
+	case "tenant_admin", "tenant_user", "individual":
+		return true
+	default:
+		return false
+	}
+}
+
+func ConsoleStaffRole(code string) bool {
+	switch strings.TrimSpace(code) {
+	case "platform_admin", "operator", "ops", "ops_readonly":
+		return true
+	default:
+		return false
+	}
+}
+
 type IdPExtra struct {
 	DefaultRoleCode    string   `json:"default_role_code"`
+	TenantID           int64    `json:"tenant_id,omitempty"`
 	RedirectURI        string   `json:"redirect_uri"`
 	Scopes             []string `json:"scopes"`
 	EndSessionEndpoint string   `json:"end_session_endpoint"`

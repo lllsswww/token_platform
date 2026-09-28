@@ -9,166 +9,174 @@ import (
 )
 
 type Conf struct {
-	MySQLDSN               string
-	ControlPlaneAddr       string
-	GatewayAddr            string
-	SnapshotURL            string
-	SnapshotPoll           time.Duration
-	LocalSecretKey         string
-	UpstreamTimeout        time.Duration
-	WebDist                string
-	RedisAddr              string
-	TokenCacheTTL          time.Duration
-	TokenRevokedTTL        time.Duration
-	CPInternalURL          string
-	AdminBootstrapPassword string
-	SessionTTL             time.Duration
-	RedisFailPolicy        string
-	LimitCombine           string
-	TPMFallback            int64
-	RouteSelector          string
-	HealthProbeInterval    time.Duration
-	HealthProbeTimeout     time.Duration
-	HealthFailThreshold    int
-	HealthTTL              time.Duration
-	BreakerFailRate        float64
-	BreakerMinRequests     int
-	BreakerOpen            time.Duration
-	BreakerHalfOpenMax     int
-	BreakerWindow          time.Duration
-	KafkaBrokers           string
-	KafkaTopic             string
-	KafkaDLTTopic          string
-	KafkaGroup             string
-	MeteringAddr           string
-	BillingAddr            string
-	BillingRPCURL          string
-	KafkaSettledTopic      string
-	KafkaBillingGroup      string
-	HoldTTL                time.Duration
-	HoldHeartbeat          time.Duration
-	AllowTestTopup         bool
-	BillJobInterval        time.Duration
-	ReconThreshold         string
-	ComputeAddr            string
-	ComputeURL             string
-	InferenceAddr          string
-	InferenceBackend       string
-	InferenceModels        string
-	MeteringURL            string
-	ComputeSampleInterval  time.Duration
-	AIHTTPAddr             string
-	AIGatewayURL           string
-	AIInternalKey          string
-	AIChatModel            string
-	AIDefaultMaxSteps      int
-	ObjectStore            string
-	ObjectFSRoot           string
-	MinioEndpoint          string
-	MinioAccessKey         string
-	MinioSecretKey         string
-	MinioBucket            string
-	MinioUseSSL            bool
-	InstanceID             string
-	KafkaLagAlert          int64
-	TokenRotateGrace       time.Duration
-	TokenPendingAllowed    bool
-	TokenClientIPSource    string
-	PSPDefault             string
-	PSPHMACSecret          string
-	PSPSandbox             bool
-	PSPNotifyBase          string
-	PSPQueryTimeout        time.Duration
-	PSPUnverifiedMax       string
-	GraceDays              int
-	BillDueDays            int
-	AuthLocalEnabled       bool
-	AuthTestIdP            bool
-	AuthPublicBase         string
-	AuthSSORedirect        string
+	MySQLDSN                   string
+	ControlPlaneAddr           string
+	GatewayAddr                string
+	SnapshotURL                string
+	SnapshotPoll               time.Duration
+	LocalSecretKey             string
+	UpstreamTimeout            time.Duration
+	WebDist                    string
+	RedisAddr                  string
+	TokenCacheTTL              time.Duration
+	TokenRevokedTTL            time.Duration
+	CPInternalURL              string
+	AdminBootstrapPassword     string
+	SessionTTL                 time.Duration
+	RedisFailPolicy            string
+	LimitCombine               string
+	TPMFallback                int64
+	RouteSelector              string
+	HealthProbeInterval        time.Duration
+	HealthProbeTimeout         time.Duration
+	HealthFailThreshold        int
+	HealthTTL                  time.Duration
+	BreakerFailRate            float64
+	BreakerMinRequests         int
+	BreakerOpen                time.Duration
+	BreakerHalfOpenMax         int
+	BreakerWindow              time.Duration
+	KafkaBrokers               string
+	KafkaTopic                 string
+	KafkaDLTTopic              string
+	KafkaGroup                 string
+	MeteringAddr               string
+	BillingAddr                string
+	BillingRPCURL              string
+	KafkaSettledTopic          string
+	KafkaBillingGroup          string
+	HoldTTL                    time.Duration
+	HoldHeartbeat              time.Duration
+	AllowTestTopup             bool
+	BillJobInterval            time.Duration
+	ReconThreshold             string
+	ComputeAddr                string
+	ComputeURL                 string
+	InferenceAddr              string
+	InferenceBackend           string
+	InferenceModels            string
+	MeteringURL                string
+	ComputeSampleInterval      time.Duration
+	AIHTTPAddr                 string
+	AIGatewayURL               string
+	AIInternalKey              string
+	AIChatModel                string
+	AIDefaultMaxSteps          int
+	ObjectStore                string
+	ObjectFSRoot               string
+	MinioEndpoint              string
+	MinioAccessKey             string
+	MinioSecretKey             string
+	MinioBucket                string
+	MinioUseSSL                bool
+	InstanceID                 string
+	KafkaLagAlert              int64
+	TokenRotateGrace           time.Duration
+	TokenPendingAllowed        bool
+	TokenClientIPSource        string
+	PSPDefault                 string
+	PSPHMACSecret              string
+	PSPSandbox                 bool
+	PSPNotifyBase              string
+	PSPQueryTimeout            time.Duration
+	PSPUnverifiedMax           string
+	GraceDays                  int
+	BillDueDays                int
+	AuthLocalEnabled           bool
+	AuthTestIdP                bool
+	AuthPublicBase             string
+	AuthSSORedirect            string
+	PortalRequireVerifiedEmail bool
+	PortalExposeVerifyToken    bool
+	PublicAPI                  string
+	NotifyFeishuURL            string
 }
 
 func Load() Conf {
 	loadDotEnv()
 	snap := env("SNAPSHOT_URL", "http://127.0.0.1:8081/internal/v1/config/snapshot")
 	return Conf{
-		MySQLDSN:               env("MYSQL_DSN", "root:token@tcp(127.0.0.1:3306)/token_gw?parseTime=true&charset=utf8mb4&loc=Local&multiStatements=true"),
-		ControlPlaneAddr:       env("CP_HTTP_ADDR", "127.0.0.1:8081"),
-		GatewayAddr:            env("GW_HTTP_ADDR", "127.0.0.1:8080"),
-		SnapshotURL:            snap,
-		SnapshotPoll:           duration("SNAPSHOT_POLL", 2*time.Second),
-		LocalSecretKey:         env("LOCAL_SECRET_KEY", "phase01-local-dev-secret-change-me"),
-		UpstreamTimeout:        duration("UPSTREAM_TIMEOUT", 120*time.Second),
-		WebDist:                env("WEB_DIST", "web/dist"),
-		RedisAddr:              env("REDIS_ADDR", "127.0.0.1:6379"),
-		TokenCacheTTL:          duration("TOKEN_CACHE_TTL", 24*time.Hour),
-		TokenRevokedTTL:        duration("TOKEN_REVOKED_TTL", 24*time.Hour),
-		CPInternalURL:          env("CP_INTERNAL_URL", originOf(snap)),
-		AdminBootstrapPassword: env("ADMIN_BOOTSTRAP_PASSWORD", "admin123"),
-		SessionTTL:             duration("SESSION_TTL", 12*time.Hour),
-		RedisFailPolicy:        oneOf(env("REDIS_FAIL_POLICY", "allow"), "allow", "deny"),
-		LimitCombine:           oneOf(env("LIMIT_COMBINE", "inherit"), "inherit", "stricter"),
-		TPMFallback:            int64Env("TPM_FALLBACK_TOKENS", 256),
-		RouteSelector:          oneOf(env("ROUTE_SELECTOR", "weighted_rr"), "weighted_rr"),
-		HealthProbeInterval:    duration("HEALTH_PROBE_INTERVAL", 10*time.Second),
-		HealthProbeTimeout:     duration("HEALTH_PROBE_TIMEOUT", 2*time.Second),
-		HealthFailThreshold:    intEnv("HEALTH_FAIL_THRESHOLD", 3),
-		HealthTTL:              duration("HEALTH_TTL", 15*time.Second),
-		BreakerFailRate:        floatEnv("BREAKER_FAIL_RATE", 0.5),
-		BreakerMinRequests:     intEnv("BREAKER_MIN_REQUESTS", 5),
-		BreakerOpen:            duration("BREAKER_OPEN", 30*time.Second),
-		BreakerHalfOpenMax:     intEnv("BREAKER_HALF_OPEN_MAX", 1),
-		BreakerWindow:          duration("BREAKER_WINDOW", 30*time.Second),
-		KafkaBrokers:           env("KAFKA_BROKERS", "127.0.0.1:9092"),
-		KafkaTopic:             env("KAFKA_TOPIC", "usage-event"),
-		KafkaDLTTopic:          env("KAFKA_DLT_TOPIC", "usage-event-dlt"),
-		KafkaGroup:             env("KAFKA_GROUP", "metering"),
-		MeteringAddr:           env("METERING_HTTP_ADDR", "127.0.0.1:8082"),
-		BillingAddr:            env("BILLING_HTTP_ADDR", "127.0.0.1:8083"),
-		BillingRPCURL:          env("BILLING_RPC_URL", "http://127.0.0.1:8083"),
-		KafkaSettledTopic:      env("KAFKA_SETTLED_TOPIC", "usage-settled"),
-		KafkaBillingGroup:      env("KAFKA_BILLING_GROUP", "billing"),
-		HoldTTL:                duration("HOLD_TTL", 2*time.Minute),
-		HoldHeartbeat:          duration("HOLD_HEARTBEAT", 15*time.Second),
-		AllowTestTopup:         boolEnv("ALLOW_TEST_TOPUP", false),
-		BillJobInterval:        duration("BILL_JOB_INTERVAL", 15*time.Minute),
-		ReconThreshold:         env("RECON_THRESHOLD", "0.00000001"),
-		ComputeAddr:            env("COMPUTE_HTTP_ADDR", "127.0.0.1:8084"),
-		ComputeURL:             env("COMPUTE_URL", "http://127.0.0.1:8084"),
-		InferenceAddr:          env("INFERENCE_HTTP_ADDR", "127.0.0.1:18090"),
-		InferenceBackend:       env("INFERENCE_BACKEND_URL", "http://127.0.0.1:18080/v1"),
-		InferenceModels:        env("INFERENCE_MODELS", "demo-gpu"),
-		MeteringURL:            env("METERING_URL", "http://127.0.0.1:8082"),
-		ComputeSampleInterval:  duration("COMPUTE_SAMPLE_INTERVAL", time.Minute),
-		AIHTTPAddr:             env("AI_HTTP_ADDR", "127.0.0.1:8085"),
-		AIGatewayURL:           env("AI_GATEWAY_URL", "http://127.0.0.1:8080"),
-		AIInternalKey:          env("AI_INTERNAL_KEY", "phase11-internal-dev-key"),
-		AIChatModel:            env("AI_CHAT_MODEL", "demo-gpu"),
-		AIDefaultMaxSteps:      intEnv("AI_DEFAULT_MAX_STEPS", 20),
-		ObjectStore:            oneOf(env("OBJECT_STORE", "fs"), "fs", "minio"),
-		ObjectFSRoot:           env("OBJECT_FS_ROOT", "data/objects"),
-		MinioEndpoint:          env("MINIO_ENDPOINT", "127.0.0.1:9000"),
-		MinioAccessKey:         env("MINIO_ACCESS_KEY", "minioadmin"),
-		MinioSecretKey:         env("MINIO_SECRET_KEY", "minioadmin"),
-		MinioBucket:            env("MINIO_BUCKET", "token-kb"),
-		MinioUseSSL:            boolEnv("MINIO_USE_SSL", false),
-		InstanceID:             env("INSTANCE_ID", ""),
-		KafkaLagAlert:          int64Env("KAFKA_LAG_ALERT", 200),
-		TokenRotateGrace:       duration("TOKEN_ROTATE_GRACE", 24*time.Hour),
-		TokenPendingAllowed:    boolEnv("TOKEN_PENDING_ALLOWED", true),
-		TokenClientIPSource:    oneOf(env("TOKEN_CLIENT_IP_SOURCE", "xff"), "xff", "remote"),
-		PSPDefault:             oneOf(env("PSP_DEFAULT", "wechat"), "wechat", "alipay", "manual"),
-		PSPHMACSecret:          env("PSP_HMAC_SECRET", "phase17-dev-hmac-secret-change-me"),
-		PSPSandbox:             boolEnv("PSP_SANDBOX", true),
-		PSPNotifyBase:          env("PSP_NOTIFY_BASE", "http://127.0.0.1:8081/api/v1/payments/callback"),
-		PSPQueryTimeout:        duration("PSP_QUERY_TIMEOUT", 2*time.Minute),
-		PSPUnverifiedMax:       env("PSP_UNVERIFIED_MAX", "50000"),
-		GraceDays:              intEnv("GRACE_DAYS", 7),
-		BillDueDays:            intEnv("BILL_DUE_DAYS", 7),
-		AuthLocalEnabled:       boolEnv("AUTH_LOCAL_ENABLED", true),
-		AuthTestIdP:            boolEnv("AUTH_TEST_IDP", true),
-		AuthPublicBase:         env("AUTH_PUBLIC_BASE", "http://127.0.0.1:8081"),
-		AuthSSORedirect:        env("AUTH_SSO_REDIRECT", "http://127.0.0.1:5173/api/v1/auth/sso/callback"),
+		MySQLDSN:                   env("MYSQL_DSN", "root:token@tcp(127.0.0.1:3306)/token_gw?parseTime=true&charset=utf8mb4&loc=Local&multiStatements=true"),
+		ControlPlaneAddr:           env("CP_HTTP_ADDR", "127.0.0.1:8081"),
+		GatewayAddr:                env("GW_HTTP_ADDR", "127.0.0.1:8080"),
+		SnapshotURL:                snap,
+		SnapshotPoll:               duration("SNAPSHOT_POLL", 2*time.Second),
+		LocalSecretKey:             env("LOCAL_SECRET_KEY", "phase01-local-dev-secret-change-me"),
+		UpstreamTimeout:            duration("UPSTREAM_TIMEOUT", 120*time.Second),
+		WebDist:                    env("WEB_DIST", "web/dist"),
+		RedisAddr:                  env("REDIS_ADDR", "127.0.0.1:6379"),
+		TokenCacheTTL:              duration("TOKEN_CACHE_TTL", 24*time.Hour),
+		TokenRevokedTTL:            duration("TOKEN_REVOKED_TTL", 24*time.Hour),
+		CPInternalURL:              env("CP_INTERNAL_URL", originOf(snap)),
+		AdminBootstrapPassword:     env("ADMIN_BOOTSTRAP_PASSWORD", "admin123"),
+		SessionTTL:                 duration("SESSION_TTL", 12*time.Hour),
+		RedisFailPolicy:            oneOf(env("REDIS_FAIL_POLICY", "allow"), "allow", "deny"),
+		LimitCombine:               oneOf(env("LIMIT_COMBINE", "inherit"), "inherit", "stricter"),
+		TPMFallback:                int64Env("TPM_FALLBACK_TOKENS", 256),
+		RouteSelector:              oneOf(env("ROUTE_SELECTOR", "weighted_rr"), "weighted_rr"),
+		HealthProbeInterval:        duration("HEALTH_PROBE_INTERVAL", 10*time.Second),
+		HealthProbeTimeout:         duration("HEALTH_PROBE_TIMEOUT", 2*time.Second),
+		HealthFailThreshold:        intEnv("HEALTH_FAIL_THRESHOLD", 3),
+		HealthTTL:                  duration("HEALTH_TTL", 15*time.Second),
+		BreakerFailRate:            floatEnv("BREAKER_FAIL_RATE", 0.5),
+		BreakerMinRequests:         intEnv("BREAKER_MIN_REQUESTS", 5),
+		BreakerOpen:                duration("BREAKER_OPEN", 30*time.Second),
+		BreakerHalfOpenMax:         intEnv("BREAKER_HALF_OPEN_MAX", 1),
+		BreakerWindow:              duration("BREAKER_WINDOW", 30*time.Second),
+		KafkaBrokers:               env("KAFKA_BROKERS", "127.0.0.1:9092"),
+		KafkaTopic:                 env("KAFKA_TOPIC", "usage-event"),
+		KafkaDLTTopic:              env("KAFKA_DLT_TOPIC", "usage-event-dlt"),
+		KafkaGroup:                 env("KAFKA_GROUP", "metering"),
+		MeteringAddr:               env("METERING_HTTP_ADDR", "127.0.0.1:8082"),
+		BillingAddr:                env("BILLING_HTTP_ADDR", "127.0.0.1:8083"),
+		BillingRPCURL:              env("BILLING_RPC_URL", "http://127.0.0.1:8083"),
+		KafkaSettledTopic:          env("KAFKA_SETTLED_TOPIC", "usage-settled"),
+		KafkaBillingGroup:          env("KAFKA_BILLING_GROUP", "billing"),
+		HoldTTL:                    duration("HOLD_TTL", 2*time.Minute),
+		HoldHeartbeat:              duration("HOLD_HEARTBEAT", 15*time.Second),
+		AllowTestTopup:             boolEnv("ALLOW_TEST_TOPUP", false),
+		BillJobInterval:            duration("BILL_JOB_INTERVAL", 15*time.Minute),
+		ReconThreshold:             env("RECON_THRESHOLD", "0.00000001"),
+		ComputeAddr:                env("COMPUTE_HTTP_ADDR", "127.0.0.1:8084"),
+		ComputeURL:                 env("COMPUTE_URL", "http://127.0.0.1:8084"),
+		InferenceAddr:              env("INFERENCE_HTTP_ADDR", "127.0.0.1:18090"),
+		InferenceBackend:           env("INFERENCE_BACKEND_URL", "http://127.0.0.1:18080/v1"),
+		InferenceModels:            env("INFERENCE_MODELS", "demo-gpu"),
+		MeteringURL:                env("METERING_URL", "http://127.0.0.1:8082"),
+		ComputeSampleInterval:      duration("COMPUTE_SAMPLE_INTERVAL", time.Minute),
+		AIHTTPAddr:                 env("AI_HTTP_ADDR", "127.0.0.1:8085"),
+		AIGatewayURL:               env("AI_GATEWAY_URL", "http://127.0.0.1:8080"),
+		AIInternalKey:              env("AI_INTERNAL_KEY", "phase11-internal-dev-key"),
+		AIChatModel:                env("AI_CHAT_MODEL", "demo-gpu"),
+		AIDefaultMaxSteps:          intEnv("AI_DEFAULT_MAX_STEPS", 20),
+		ObjectStore:                oneOf(env("OBJECT_STORE", "fs"), "fs", "minio"),
+		ObjectFSRoot:               env("OBJECT_FS_ROOT", "data/objects"),
+		MinioEndpoint:              env("MINIO_ENDPOINT", "127.0.0.1:9000"),
+		MinioAccessKey:             env("MINIO_ACCESS_KEY", "minioadmin"),
+		MinioSecretKey:             env("MINIO_SECRET_KEY", "minioadmin"),
+		MinioBucket:                env("MINIO_BUCKET", "token-kb"),
+		MinioUseSSL:                boolEnv("MINIO_USE_SSL", false),
+		InstanceID:                 env("INSTANCE_ID", ""),
+		KafkaLagAlert:              int64Env("KAFKA_LAG_ALERT", 200),
+		TokenRotateGrace:           duration("TOKEN_ROTATE_GRACE", 24*time.Hour),
+		TokenPendingAllowed:        boolEnv("TOKEN_PENDING_ALLOWED", true),
+		TokenClientIPSource:        oneOf(env("TOKEN_CLIENT_IP_SOURCE", "xff"), "xff", "remote"),
+		PSPDefault:                 oneOf(env("PSP_DEFAULT", "wechat"), "wechat", "alipay", "manual"),
+		PSPHMACSecret:              env("PSP_HMAC_SECRET", "phase17-dev-hmac-secret-change-me"),
+		PSPSandbox:                 boolEnv("PSP_SANDBOX", true),
+		PSPNotifyBase:              env("PSP_NOTIFY_BASE", "http://127.0.0.1:8081/api/v1/payments/callback"),
+		PSPQueryTimeout:            duration("PSP_QUERY_TIMEOUT", 2*time.Minute),
+		PSPUnverifiedMax:           env("PSP_UNVERIFIED_MAX", "50000"),
+		GraceDays:                  intEnv("GRACE_DAYS", 7),
+		BillDueDays:                intEnv("BILL_DUE_DAYS", 7),
+		AuthLocalEnabled:           boolEnv("AUTH_LOCAL_ENABLED", true),
+		AuthTestIdP:                boolEnv("AUTH_TEST_IDP", true),
+		AuthPublicBase:             env("AUTH_PUBLIC_BASE", "http://127.0.0.1:8081"),
+		AuthSSORedirect:            env("AUTH_SSO_REDIRECT", "http://127.0.0.1:5173/api/v1/auth/sso/callback"),
+		PortalRequireVerifiedEmail: boolEnv("PORTAL_REQUIRE_VERIFIED_EMAIL", true),
+		PortalExposeVerifyToken:    boolEnv("PORTAL_EXPOSE_VERIFY_TOKEN", true),
+		PublicAPI:                  env("CP_PUBLIC_API", ""),
+		NotifyFeishuURL:            env("NOTIFY_FEISHU_WEBHOOK", ""),
 	}
 }
 

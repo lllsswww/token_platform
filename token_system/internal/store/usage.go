@@ -41,8 +41,9 @@ type UsageQuery struct {
 	RequestID string
 	From      time.Time
 	To        time.Time
-	Page      int
-	PageSize  int
+	Page        int
+	PageSize    int
+	OwnerUserID int64
 }
 
 func (s *Store) InsertUsageEvent(ev usage.Event) error {
@@ -58,7 +59,11 @@ func (s *Store) GetUsageEvent(requestID string) (UsageRow, error) {
 func (s *Store) ListUsageEvents(q UsageQuery) ([]UsageRow, int64, error) {
 	where, args := usageWhere(q)
 	var total int64
-	countSQL := `SELECT COUNT(*) FROM usage_event e` + where
+	countFrom := ` FROM usage_event e`
+	if q.OwnerUserID > 0 {
+		countFrom += ` LEFT JOIN token tk ON tk.id = e.token_id`
+	}
+	countSQL := `SELECT COUNT(*)` + countFrom + where
 	if err := s.DB.QueryRow(countSQL, args...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
@@ -107,6 +112,10 @@ func usageWhere(q UsageQuery) (string, []any) {
 	if q.TokenID > 0 {
 		parts = append(parts, "e.token_id = ?")
 		args = append(args, q.TokenID)
+	}
+	if q.OwnerUserID > 0 {
+		parts = append(parts, "tk.user_id = ?")
+		args = append(args, q.OwnerUserID)
 	}
 	if q.ChannelID > 0 {
 		parts = append(parts, "e.channel_id = ?")

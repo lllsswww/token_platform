@@ -27,6 +27,23 @@ func (s *Server) listTokenBlacklist(c *gin.Context) {
 		fail(c, http.StatusInternalServerError, err.Error())
 		return
 	}
+	if scopeID, scoped := s.scopeTenantID(c); scoped {
+		filtered := make([]store.TokenBlacklist, 0)
+		for _, row := range items {
+			if row.Kind != "hash" || row.TokenHash == "" {
+				continue
+			}
+			owned, err := s.Store.TenantHasTokenHash(scopeID, row.TokenHash)
+			if err != nil {
+				fail(c, http.StatusInternalServerError, err.Error())
+				return
+			}
+			if owned {
+				filtered = append(filtered, row)
+			}
+		}
+		items = filtered
+	}
 	out := make([]gin.H, 0, len(items))
 	for _, row := range items {
 		out = append(out, gin.H{
@@ -67,18 +84,22 @@ func (s *Server) writeBlacklist(c *gin.Context, in blacklistWrite) {
 	kind := strings.ToLower(strings.TrimSpace(in.Kind))
 	hash := strings.ToLower(strings.TrimSpace(in.TokenHash))
 	prefix := strings.TrimSpace(in.TokenPrefix)
+	if _, scoped := s.scopeTenantID(c); scoped && in.TokenID <= 0 {
+		abortJSON(c, http.StatusForbidden, "outside data scope")
+		return
+	}
 	if in.TokenID > 0 {
 		tok, err := s.Store.GetToken(in.TokenID)
 		if err != nil {
 			notFoundOr500(c, err)
 			return
 		}
-		if s.denyIfOutsideScope(c, tok.TenantID) {
+		if s.denyIfOutsideScope(c, tok.TenantID) || denyEmployeeForeignToken(c, tok) {
 			return
 		}
 		hash = tok.TokenHash
 		prefix = tok.TokenPrefix
-		if kind == "" {
+		if kind == "" || s.tenantScoped(c) {
 			kind = "hash"
 		}
 		s.dropTokenCache(tok)
@@ -157,6 +178,20 @@ func (s *Server) deleteTokenBlacklist(c *gin.Context) {
 	if err != nil {
 		notFoundOr500(c, err)
 		return
+	}
+	if scopeID, scoped := s.scopeTenantID(c); scoped {
+		owned := false
+		if row.Kind == "hash" && row.TokenHash != "" {
+			owned, err = s.Store.TenantHasTokenHash(scopeID, row.TokenHash)
+			if err != nil {
+				fail(c, http.StatusInternalServerError, err.Error())
+				return
+			}
+		}
+		if !owned {
+			abortJSON(c, http.StatusForbidden, "outside data scope")
+			return
+		}
 	}
 	if err := s.Store.DeleteTokenBlacklist(id); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {

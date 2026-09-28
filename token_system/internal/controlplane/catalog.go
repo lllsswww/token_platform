@@ -28,10 +28,13 @@ func (s *Server) listSKUs(c *gin.Context) {
 		failCatalog(c, err)
 		return
 	}
-	_, tenantScoped := s.scopeTenantID(c)
+	kind, tenantScoped := portalKind(c)
 	out := make([]catalog.SKUDTO, 0, len(items))
 	for _, it := range items {
 		if tenantScoped {
+			if !catalog.VisibleToTenant(it.Status, it.Audience, kind) {
+				continue
+			}
 			it.Refs = nil
 		}
 		out = append(out, it.ToDTO())
@@ -53,7 +56,11 @@ func (s *Server) getSKU(c *gin.Context) {
 		failCatalog(c, err)
 		return
 	}
-	if _, scoped := s.scopeTenantID(c); scoped {
+	if kind, scoped := portalKind(c); scoped {
+		if !catalog.VisibleToTenant(item.Status, item.Audience, kind) {
+			fail(c, http.StatusNotFound, "not found")
+			return
+		}
 		item.Refs = nil
 	}
 	c.JSON(http.StatusOK, item.ToDTO())
@@ -153,8 +160,35 @@ func (s *Server) listBundles(c *gin.Context) {
 		failCatalog(c, err)
 		return
 	}
+	kind, tenantScoped := portalKind(c)
+	audienceBySKU := map[int64]string{}
+	if tenantScoped {
+		skus, err := cat.Store.ListSKUs(c.Request.Context(), "", "")
+		if err != nil {
+			failCatalog(c, err)
+			return
+		}
+		for _, sku := range skus {
+			audienceBySKU[sku.ID] = sku.Audience
+		}
+	}
 	out := make([]catalog.BundleDTO, 0, len(items))
 	for _, it := range items {
+		if tenantScoped {
+			if it.Status != catalog.StatusOnSale {
+				continue
+			}
+			keep := true
+			for _, item := range it.Items {
+				if !catalog.VisibleToTenant(catalog.StatusOnSale, audienceBySKU[item.SKUID], kind) {
+					keep = false
+					break
+				}
+			}
+			if !keep {
+				continue
+			}
+		}
 		out = append(out, it.ToDTO())
 	}
 	c.JSON(http.StatusOK, gin.H{"items": out})
@@ -173,6 +207,27 @@ func (s *Server) getBundle(c *gin.Context) {
 	if err != nil {
 		failCatalog(c, err)
 		return
+	}
+	if kind, scoped := portalKind(c); scoped {
+		if item.Status != catalog.StatusOnSale {
+			fail(c, http.StatusNotFound, "not found")
+			return
+		}
+		skus, err := cat.Store.ListSKUs(c.Request.Context(), "", "")
+		if err != nil {
+			failCatalog(c, err)
+			return
+		}
+		audienceBySKU := map[int64]string{}
+		for _, sku := range skus {
+			audienceBySKU[sku.ID] = sku.Audience
+		}
+		for _, part := range item.Items {
+			if !catalog.VisibleToTenant(catalog.StatusOnSale, audienceBySKU[part.SKUID], kind) {
+				fail(c, http.StatusNotFound, "not found")
+				return
+			}
+		}
 	}
 	c.JSON(http.StatusOK, item.ToDTO())
 }

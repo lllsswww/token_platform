@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"time"
+
+	"token_system/internal/notify"
 )
 
 type UnpaidBill struct {
@@ -158,10 +160,41 @@ func (s *Service) EvaluateOverdue(ctx context.Context, now time.Time) (int, erro
 			return changed, err
 		}
 		s.dropTenantTokens(ctx, tenantID)
+		if bill, ok := earliestOverdue(now, unpaid); ok {
+			s.emitArrears(ctx, tenantID, dec.TenantStatus, bill.BillNo)
+		}
 		fmt.Printf("billing arrears tenant=%d status=%s reason=%s bills=%d\n", tenantID, dec.TenantStatus, dec.Reason, len(unpaid))
 		changed++
 	}
 	return changed, nil
+}
+
+func earliestOverdue(now time.Time, unpaid []UnpaidBill) (UnpaidBill, bool) {
+	var chosen UnpaidBill
+	found := false
+	for _, b := range unpaid {
+		if !issuedUnpaid(b.Status) || b.DueAt.IsZero() || !now.After(b.DueAt) {
+			continue
+		}
+		if !found || b.DueAt.Before(chosen.DueAt) {
+			chosen = b
+			found = true
+		}
+	}
+	return chosen, found
+}
+
+func (s *Service) emitArrears(ctx context.Context, tenantID int64, status, billNo string) {
+	if s == nil || s.Notices == nil {
+		return
+	}
+	ev, ok := notify.BillingEvent(tenantID, status, billNo)
+	if !ok {
+		return
+	}
+	if err := s.Notices.Emit(ctx, ev); err != nil {
+		fmt.Printf("notify arrears tenant=%d: %v\n", tenantID, err)
+	}
 }
 
 func (s *Service) RestoreTenantAfterPayment(ctx context.Context, tenantID int64) error {
@@ -183,7 +216,23 @@ func (s *Service) RestoreTenantAfterPayment(ctx context.Context, tenantID int64)
 	}
 	s.dropTenantTokens(ctx, tenantID)
 	fmt.Printf("billing restore tenant=%d after payment\n", tenantID)
+	if billNo, err := s.Store.LatestBillNo(ctx, tenantID); err == nil && billNo != "" {
+		s.emitRestored(ctx, tenantID, billNo)
+	}
 	return nil
+}
+
+func (s *Service) emitRestored(ctx context.Context, tenantID int64, billNo string) {
+	if s == nil || s.Notices == nil {
+		return
+	}
+	ev, ok := notify.RestoredEvent(tenantID, billNo)
+	if !ok {
+		return
+	}
+	if err := s.Notices.Emit(ctx, ev); err != nil {
+		fmt.Printf("notify restore tenant=%d: %v\n", tenantID, err)
+	}
 }
 
 func (s *Service) restoreIfNoOverdue(ctx context.Context, tenantID int64) error {

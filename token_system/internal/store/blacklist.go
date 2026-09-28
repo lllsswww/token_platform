@@ -39,6 +39,12 @@ func (s *Store) ListTokenBlacklist() ([]TokenBlacklist, error) {
 	return out, rows.Err()
 }
 
+func (s *Store) TenantHasTokenHash(tenantID int64, hash string) (bool, error) {
+	var n int
+	err := s.DB.QueryRow(`SELECT COUNT(*) FROM token WHERE tenant_id = ? AND token_hash = ?`, tenantID, hash).Scan(&n)
+	return n > 0, err
+}
+
 func (s *Store) GetTokenBlacklist(id int64) (TokenBlacklist, error) {
 	var row TokenBlacklist
 	var exp sql.NullTime

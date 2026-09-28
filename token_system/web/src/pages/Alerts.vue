@@ -1,6 +1,6 @@
 <template>
   <section class="card">
-    <p class="lead tight">当前 firing。配额阈值、对账、积压、熔断都走这里。不发邮件，也不做站内信。</p>
+    <p class="lead tight">运维当前 firing。配额、对账、积压、熔断走这里。客户站内信在通知，不嵌在本页。</p>
     <div class="toolbar">
       <button class="btn secondary btn-sm" type="button" :disabled="loading" @click="refresh">刷新</button>
       <span class="muted">{{ items.length }} 条</span>

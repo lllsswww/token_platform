@@ -98,6 +98,13 @@ func (s *Server) getUsage(c *gin.Context) {
 	if s.denyIfOutsideScope(c, row.TenantID) {
 		return
 	}
+	if owner, restricted := employeeOwner(c); restricted {
+		tok, err := s.Store.GetToken(row.TokenID)
+		if err != nil || tok.UserID == nil || *tok.UserID != owner {
+			fail(c, http.StatusNotFound, "not found")
+			return
+		}
+	}
 	c.JSON(http.StatusOK, toUsageDTO(row))
 }
 
@@ -139,6 +146,9 @@ func (s *Server) parseUsageQuery(c *gin.Context) (store.UsageQuery, bool) {
 			return q, false
 		}
 		q.TenantID = scopeID
+	}
+	if owner, restricted := employeeOwner(c); restricted {
+		q.OwnerUserID = owner
 	}
 	return q, true
 }

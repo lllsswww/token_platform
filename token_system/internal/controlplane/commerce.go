@@ -13,6 +13,9 @@ func (s *Server) listRecharges(c *gin.Context) {
 }
 
 func (s *Server) createRecharge(c *gin.Context) {
+	if s.rejectUnverifiedEmail(c) {
+		return
+	}
 	cli := s.requireBilling(c)
 	if cli == nil {
 		return

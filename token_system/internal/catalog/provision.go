@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"token_system/internal/compute"
+	"token_system/internal/notify"
 
 	"github.com/google/uuid"
 	"github.com/shopspring/decimal"
@@ -187,7 +188,11 @@ func (s *Service) execute(ctx context.Context, job Job, plan []PlanItem, byCode 
 		job.RollbackReason = reason
 		job.FinishedAt = s.now()
 		job.HasFinished = true
-		_ = s.Store.UpdateJob(ctx, job)
+		if err := s.Store.UpdateJob(ctx, job); err != nil {
+			log.Printf("provision save %s: %v", job.ProvisioningID, err)
+		} else {
+			s.emitFailed(ctx, job)
+		}
 		return err
 	}
 
@@ -274,6 +279,19 @@ func (s *Service) execute(ctx context.Context, job Job, plan []PlanItem, byCode 
 			WHERE order_no = ? AND status = 'paid'`, s.now(), job.OrderID)
 	}
 	return nil
+}
+
+func (s *Service) emitFailed(ctx context.Context, job Job) {
+	if s == nil || s.Notices == nil {
+		return
+	}
+	ev, ok := notify.ProvisionEvent(job.TenantID, job.ProvisioningID, job.OrderID, job.RollbackReason)
+	if !ok {
+		return
+	}
+	if err := s.Notices.Emit(ctx, ev); err != nil {
+		log.Printf("notify provision %s: %v", job.ProvisioningID, err)
+	}
 }
 
 func (s *Service) createOne(ctx context.Context, job Job, item PlanItem, sku SKU) (Instance, func() error, error) {

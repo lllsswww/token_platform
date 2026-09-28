@@ -52,24 +52,55 @@ func (s *Server) authMethods(c *gin.Context) {
 		}
 		out = m
 	}
+	out.Items = filterIdPEntry(out.Items, c.Query("entry"))
 	c.JSON(http.StatusOK, out)
 }
 
+func filterIdPEntry(items []auth.IdPPublic, entry string) []auth.IdPPublic {
+	entry = strings.ToLower(strings.TrimSpace(entry))
+	if entry == "" {
+		return items
+	}
+	out := make([]auth.IdPPublic, 0, len(items))
+	for _, it := range items {
+		switch entry {
+		case "console":
+			if it.TenantID > 0 || strings.TrimSpace(it.DefaultRole) == "" || auth.IsPortalRole(it.DefaultRole) {
+				continue
+			}
+		case "portal":
+			if it.TenantID > 0 || auth.ConsoleStaffRole(it.DefaultRole) {
+				continue
+			}
+		case "join":
+			if it.TenantID <= 0 {
+				continue
+			}
+		}
+		out = append(out, it)
+	}
+	return out
+}
+
 func (s *Server) ssoStart(c *gin.Context) {
+	failTo := auth.SanitizeLoginFail(c.Query("fail"))
+	fail := func() {
+		c.Redirect(http.StatusFound, auth.WithLoginError(failTo, "sso"))
+	}
 	sso := s.asSSO()
 	if sso == nil {
-		c.Redirect(http.StatusFound, "/login?error=sso")
+		fail()
 		return
 	}
 	idpID, _ := strconv.ParseInt(strings.TrimSpace(c.Query("idp_id")), 10, 64)
 	if idpID <= 0 {
-		c.Redirect(http.StatusFound, "/login?error=sso")
+		fail()
 		return
 	}
-	url, err := sso.StartSSO(c.Request.Context(), idpID, c.Query("redirect"))
+	url, err := sso.StartSSO(c.Request.Context(), idpID, c.Query("redirect"), failTo)
 	if err != nil {
 		log.Printf("sso start: %v", err)
-		c.Redirect(http.StatusFound, "/login?error=sso")
+		fail()
 		return
 	}
 	c.Redirect(http.StatusFound, url)
@@ -78,7 +109,7 @@ func (s *Server) ssoStart(c *gin.Context) {
 func (s *Server) ssoCallback(c *gin.Context) {
 	sso := s.asSSO()
 	if sso == nil {
-		c.Redirect(http.StatusFound, "/login?error=sso")
+		c.Redirect(http.StatusFound, auth.WithLoginError("/login", "sso"))
 		return
 	}
 	_ = c.Request.ParseForm()
@@ -87,19 +118,23 @@ func (s *Server) ssoCallback(c *gin.Context) {
 		State: firstForm(c, "state"),
 		Raw:   c.Request.Form,
 	}
-	p, returnTo, err := sso.HandleCallback(c.Request.Context(), in)
+	p, returnTo, failTo, err := sso.HandleCallback(c.Request.Context(), in)
 	if err != nil {
 		log.Printf("sso callback: %v", err)
-		c.Redirect(http.StatusFound, "/login?error=sso")
+		c.Redirect(http.StatusFound, auth.WithLoginError(failTo, "sso"))
 		return
 	}
 	if _, err := s.Auth.CurrentUser(c.Request.Context(), p.UserID); err != nil {
-		c.Redirect(http.StatusFound, "/login?error=sso")
+		if errors.Is(err, auth.ErrMemberPending) {
+			c.Redirect(http.StatusFound, "/portal/login?view=employee&error=member_pending")
+			return
+		}
+		c.Redirect(http.StatusFound, auth.WithLoginError(failTo, "sso"))
 		return
 	}
 	sid, err := s.Sessions.Create(c.Request.Context(), p.UserID)
 	if err != nil {
-		c.Redirect(http.StatusFound, "/login?error=sso")
+		c.Redirect(http.StatusFound, auth.WithLoginError(failTo, "sso"))
 		return
 	}
 	setSessionCookie(c, sid, int(s.Sessions.TTL().Seconds()))
@@ -129,6 +164,10 @@ func (s *Server) login(c *gin.Context) {
 	}
 	ident, err := s.Auth.CurrentUser(c.Request.Context(), p.UserID)
 	if err != nil {
+		if errors.Is(err, auth.ErrMemberPending) {
+			failCode(c, http.StatusForbidden, "member pending", "MEMBER_PENDING")
+			return
+		}
 		fail(c, http.StatusUnauthorized, "invalid credentials")
 		return
 	}
@@ -138,6 +177,7 @@ func (s *Server) login(c *gin.Context) {
 		return
 	}
 	setSessionCookie(c, sid, int(s.Sessions.TTL().Seconds()))
+	ident.RequireVerifiedEmail = s.RequireVerifiedEmail
 	c.JSON(http.StatusOK, ident)
 }
 
@@ -166,6 +206,7 @@ func (s *Server) me(c *gin.Context) {
 		fail(c, http.StatusUnauthorized, "unauthorized")
 		return
 	}
+	ident.RequireVerifiedEmail = s.RequireVerifiedEmail
 	c.JSON(http.StatusOK, ident)
 }
 
@@ -180,6 +221,15 @@ func setSessionCookie(c *gin.Context, sid string, maxAge int) {
 func clearSessionCookie(c *gin.Context) {
 	c.SetSameSite(http.SameSiteLaxMode)
 	c.SetCookie(sessionCookie, "", -1, "/", "", false, true)
+}
+
+func hasRole(ident auth.Identity, code string) bool {
+	for _, role := range ident.Roles {
+		if role == code {
+			return true
+		}
+	}
+	return false
 }
 
 func identityFrom(c *gin.Context) (auth.Identity, bool) {
@@ -215,6 +265,10 @@ func (s *Server) requireLogin() gin.HandlerFunc {
 		if err != nil {
 			_ = s.Sessions.Delete(c.Request.Context(), sid)
 			clearSessionCookie(c)
+			if errors.Is(err, auth.ErrMemberPending) {
+				c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "member pending", "code": "MEMBER_PENDING"})
+				return
+			}
 			abortJSON(c, http.StatusUnauthorized, "unauthorized")
 			return
 		}
@@ -250,6 +304,26 @@ func abortJSON(c *gin.Context, status int, msg string) {
 
 const ctxIdentity = "cpIdentity"
 
+func (s *Server) requireTenantAudience() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if _, scoped := s.scopeTenantID(c); !scoped {
+			abortJSON(c, http.StatusForbidden, "tenant session required")
+			return
+		}
+		c.Next()
+	}
+}
+
+func (s *Server) requirePlatformAudience() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if _, scoped := s.scopeTenantID(c); scoped {
+			abortJSON(c, http.StatusForbidden, "platform session required")
+			return
+		}
+		c.Next()
+	}
+}
+
 func (s *Server) denyIfOutsideScope(c *gin.Context, tenantID int64) bool {
 	ident, ok := identityFrom(c)
 	if !ok {
@@ -273,4 +347,9 @@ func (s *Server) scopeTenantID(c *gin.Context) (int64, bool) {
 		return 0, false
 	}
 	return ident.TenantScoped()
+}
+
+func (s *Server) tenantScoped(c *gin.Context) bool {
+	_, ok := s.scopeTenantID(c)
+	return ok
 }

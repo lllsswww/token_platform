@@ -288,6 +288,24 @@ func (s *Store) CreateRoute(m ModelRoute) (int64, error) {
 	return res.LastInsertId()
 }
 
+func (s *Store) UpdateRouteWeight(id int64, weight int) error {
+	res, err := s.DB.Exec(`UPDATE model_route SET weight = ? WHERE id = ?`, normalizeWeight(weight), id)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		var exists int
+		if err := s.DB.QueryRow(`SELECT COUNT(*) FROM model_route WHERE id = ?`, id).Scan(&exists); err != nil {
+			return err
+		}
+		if exists == 0 {
+			return sql.ErrNoRows
+		}
+	}
+	return nil
+}
+
 func (s *Store) UpdateRoute(m ModelRoute) error {
 	n, err := s.CountRouteByModelChannel(m.PublicModel, m.ChannelID, m.ID)
 	if err != nil {

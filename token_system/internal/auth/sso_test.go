@@ -150,6 +150,13 @@ func (m *memIdPDir) GetAuthRoleByCode(code string) (RoleRow, error) {
 	}
 	return r, nil
 }
+func (m *memIdPDir) BindPortalMember(userID, tenantID int64, roleCode, status string) error {
+	m.bindings[userID] = append(m.bindings[userID], BindRow{
+		TenantID: tenantID, RoleCode: roleCode, IsDefault: true, Status: status, TenantKind: "enterprise",
+	})
+	return nil
+}
+
 func (m *memIdPDir) ReplaceUserRoles(userID int64, roleIDs []int64) error {
 	roles := make([]RoleRow, 0, len(roleIDs))
 	for _, r := range m.roles {
@@ -216,7 +223,7 @@ func TestOIDCCallbackProvisionsDefaultRole(t *testing.T) {
 	svc.PublicBase = "http://127.0.0.1:5173"
 	svc.HTTP = ts.Client()
 
-	start, err := svc.StartSSO(context.Background(), 1, "/home")
+	start, err := svc.StartSSO(context.Background(), 1, "/home", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -243,7 +250,7 @@ func TestOIDCCallbackProvisionsDefaultRole(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, returnTo, err := svc.HandleCallback(context.Background(), CallbackInput{
+	p, returnTo, _, err := svc.HandleCallback(context.Background(), CallbackInput{
 		Code:  loc.Query().Get("code"),
 		State: loc.Query().Get("state"),
 	})
@@ -269,10 +276,10 @@ func TestOIDCCallbackProvisionsDefaultRole(t *testing.T) {
 	if ident.DataScope.Type == "" || ident.Roles == nil || ident.Capabilities == nil {
 		t.Fatalf("me shape missing fields: %+v", ident)
 	}
-	again, _, err := func() (Principal, string, error) {
-		start2, err := svc.StartSSO(context.Background(), 1, "/home")
+	again, _, failTo, err := func() (Principal, string, string, error) {
+		start2, err := svc.StartSSO(context.Background(), 1, "/home", "/portal/login?view=employee")
 		if err != nil {
-			return Principal{}, "", err
+			return Principal{}, "", "", err
 		}
 		u2, _ := url.Parse(start2)
 		q2 := u2.Query()
@@ -281,13 +288,13 @@ func TestOIDCCallbackProvisionsDefaultRole(t *testing.T) {
 		u2.RawQuery = q2.Encode()
 		res2, err := client.Get(u2.String())
 		if err != nil {
-			return Principal{}, "", err
+			return Principal{}, "", "", err
 		}
 		io.Copy(io.Discard, res2.Body)
 		res2.Body.Close()
 		loc2, err := res2.Location()
 		if err != nil {
-			return Principal{}, "", err
+			return Principal{}, "", "", err
 		}
 		return svc.HandleCallback(context.Background(), CallbackInput{
 			Code:  loc2.Query().Get("code"),
@@ -299,6 +306,31 @@ func TestOIDCCallbackProvisionsDefaultRole(t *testing.T) {
 	}
 	if again.UserID != p.UserID {
 		t.Fatalf("second login must bind same user %d vs %d", p.UserID, again.UserID)
+	}
+	if failTo != "/portal/login?view=employee" {
+		t.Fatalf("failTo=%s", failTo)
+	}
+}
+
+func TestSanitizeLoginFail(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"", "/login"},
+		{"/login", "/login"},
+		{"/portal/login", "/portal/login"},
+		{"/portal/login?view=employee", "/portal/login?view=employee"},
+		{"/portal/login?view=join&invite=abc", "/portal/login?view=join"},
+		{"/portal/login?view=register", "/portal/login"},
+		{"https://evil.example/portal/login", "/login"},
+		{"//evil.example/login", "/login"},
+		{"/home", "/login"},
+	}
+	for _, tc := range cases {
+		if got := SanitizeLoginFail(tc.in); got != tc.want {
+			t.Fatalf("SanitizeLoginFail(%q)=%q want %q", tc.in, got, tc.want)
+		}
+	}
+	if got := WithLoginError("/portal/login?view=employee", "sso"); got != "/portal/login?view=employee&error=sso" {
+		t.Fatalf("WithLoginError=%s", got)
 	}
 }
 

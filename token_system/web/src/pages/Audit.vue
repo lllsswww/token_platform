@@ -96,7 +96,7 @@ const actions = [
   'price.publish', 'price.update',
   'recharge.write', 'payment.settle', 'bill.write',
   'payment.refund',
-  'iam.capability.map', 'iam.update', 'iam.create',
+  'iam.capability.map', 'iam.update', 'iam.create', 'auth.register',
   'ratelimit.create', 'ratelimit.update', 'quota.create', 'quota.update',
   'validate.create', 'validate.update', 'validate.delete',
   'safety.create', 'safety.update', 'safety.delete',

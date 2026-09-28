@@ -14,6 +14,10 @@ const (
 	TenantPostpay     = "postpay"
 	ReasonManual      = "manual"
 	ReasonArrears     = "arrears"
+	TenantEnterprise  = "enterprise"
+	TenantPersonal    = "personal"
+	KYCNone           = "none"
+	KYCVerified       = "verified"
 )
 
 type Tenant struct {
@@ -24,6 +28,8 @@ type Tenant struct {
 	MeteringWindow     string     `json:"metering_window"`
 	SettlementCurrency string     `json:"settlement_currency"`
 	BillingMode        string     `json:"billing_mode"`
+	Kind               string     `json:"kind"`
+	KYCStatus          string     `json:"kyc_status"`
 	GraceDays          *int       `json:"grace_days,omitempty"`
 	GraceUntil         *time.Time `json:"grace_until,omitempty"`
 	StatusReason       string     `json:"status_reason,omitempty"`
@@ -34,7 +40,7 @@ type Tenant struct {
 const tenantSelect = `
 	SELECT id, name, status, billing_cycle, IFNULL(metering_window, 'hourly'), settlement_currency,
 	       IFNULL(billing_mode, 'prepaid'), grace_days, grace_until, IFNULL(status_reason, ''),
-	       created_at, updated_at
+	       created_at, updated_at, IFNULL(kind, 'enterprise'), IFNULL(kyc_status, 'none')
 	FROM tenant`
 
 func (s *Store) ListTenants() ([]Tenant, error) {
@@ -176,9 +182,15 @@ func scanTenant(sc interface{ Scan(dest ...any) error }) (Tenant, error) {
 	var days sql.NullInt64
 	var until sql.NullTime
 	err := sc.Scan(&t.ID, &t.Name, &t.Status, &t.BillingCycle, &t.MeteringWindow, &t.SettlementCurrency,
-		&t.BillingMode, &days, &until, &t.StatusReason, &t.CreatedAt, &t.UpdatedAt)
+		&t.BillingMode, &days, &until, &t.StatusReason, &t.CreatedAt, &t.UpdatedAt, &t.Kind, &t.KYCStatus)
 	if err != nil {
 		return Tenant{}, err
+	}
+	if t.Kind == "" {
+		t.Kind = TenantEnterprise
+	}
+	if t.KYCStatus == "" {
+		t.KYCStatus = KYCNone
 	}
 	t.Status = NormalizeTenantStatus(t.Status)
 	t.BillingMode = NormalizeBillingMode(t.BillingMode)

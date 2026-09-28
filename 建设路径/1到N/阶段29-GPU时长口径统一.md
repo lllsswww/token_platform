@@ -12,7 +12,7 @@
 **包含：**
 
 - 计费口径枚举：`request_occupy` / `instance_idle` / `monthly` / `attribution_only`
-- 配置挂在 `price_plan.rules` 或 `compute_pool` **非 price 列**（如 `billing_mode`）
+- 口径挂在新列 `compute_pool.meter_basis`，或 SKU `spec_json` 里的同名字段。单价仍只在 `price_plan`
 - Charge / DirectCharge 按口径取 extra_usage 字段
 - 账单四列与归因展示对齐：归因字段不触发第二次扣款
 
@@ -21,6 +21,7 @@
 - 每请求抢卡（阶段30）
 - 资源层自己写 ledger
 - `compute_pool.price` 列
+- 占用已有字段名。`tenant.billing_mode` 是 `prepaid` / `postpay`。`resource_sku.billing_mode` 是 `metered` / `subscription`。口径枚举不要写进这两列
 - 微调
 
 ## 3. 核心功能
@@ -49,15 +50,17 @@
 
 | 位置 | 本阶段 |
 |------|--------|
-| `billing.ComputeUsageCost` | 按 billing_mode 决定是否调用 |
+| `billing` 里按 GPU 秒计价的函数 | 按 `meter_basis` 决定入账还是只归因。不要读 `tenant.billing_mode` |
 | `catalog` DirectCharge | 包月走周期 Job，不要按请求再 DirectCharge |
-| `compute` reporter | 补 idle 与 mode 标签 |
+| `compute` reporter | 已上报 `gpu_seconds`。补 idle 与 `meter_basis` 标签 |
 
 ## 5. 数据设计
 
-`compute_pool.billing_mode` 或 SKU spec。单价仍只在 `price_plan`。
+`compute_pool.meter_basis`：`request_occupy` / `instance_idle` / `monthly` / `attribution_only`。未配置则只计量不入账。
 
-ledger 的 compute CHARGE 必须带 price_version + billing_mode 快照，便于对账。
+包月仍用现有 SKU `billing_mode=subscription` 决定「卖的是包月」；`meter_basis=monthly` 决定「请求占用不入账」。两列同时存在，含义不要合并。
+
+ledger 的 compute CHARGE 必须带 price_version，并在备注或 extra 里记下当时的 `meter_basis`。不要改 `CHARGE` 的金额含义，赠送/套餐拆桶仍走 `GiftBundleCash`。
 
 ## 6. 错误码
 

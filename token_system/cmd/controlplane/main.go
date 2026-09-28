@@ -14,6 +14,7 @@ import (
 	"token_system/internal/catalog"
 	"token_system/internal/compute"
 	"token_system/internal/controlplane"
+	"token_system/internal/notify"
 	"token_system/internal/objectstore"
 	"token_system/internal/observe"
 	"token_system/internal/routing"
@@ -60,6 +61,9 @@ func main() {
 		log.Fatalf("catalog seed: %v", err)
 	}
 	cat := catalog.NewService(catStore)
+	mailer := &controlplane.FakeMailer{}
+	notes := notify.New(st.DB, mailer, cfg.NotifyFeishuURL)
+	cat.Notices = notes
 	cat.Compute = catalog.ComputeClientAlloc{Client: compute.NewClient(cfg.ComputeURL)}
 	billCLI := billing.NewClient(cfg.BillingRPCURL)
 	cat.Billing = catalog.ChargeFunc(func(ctx context.Context, in catalog.DirectChargeReq) error {
@@ -157,40 +161,48 @@ func main() {
 	tracer := &observe.Tracer{RDB: rdb, TTL: observe.TraceTTL}
 
 	srv := &controlplane.Server{
-		Store:          st,
-		Sealer:         sealer,
-		Resolver:       sealer,
-		WebDist:        cfg.WebDist,
-		Tokens:         tokenstore.NewInvalidator(cache),
-		Auth:           authSvc,
-		Sessions:       sessions,
-		PublicBase:     cfg.AuthPublicBase,
-		TestIdP:        testIdP,
-		Redis:          rdb,
-		LimitCombine:   cfg.LimitCombine,
-		Routing:        routeBook,
-		RouteSelector:  cfg.RouteSelector,
-		KafkaBrokers:   kafkaBrokers,
-		KafkaTopic:     cfg.KafkaTopic,
-		KafkaGroup:     cfg.KafkaGroup,
-		Producer:       producer,
-		Billing:        billCLI,
-		Compute:        compute.NewClient(cfg.ComputeURL),
-		AI:             ai.NewClient(httpBase(cfg.AIHTTPAddr)),
-		Objects:        openControlObjects(cfg),
-		Signer:         objectstore.Signer{Secret: []byte(cfg.LocalSecretKey)},
-		Catalog:        cat,
-		Observe:        bus,
-		Alerts:         alerts,
-		Tracer:         tracer,
-		KafkaLagAlert:  cfg.KafkaLagAlert,
-		FailPolicy:     cfg.RedisFailPolicy,
-		RotateGrace:    cfg.TokenRotateGrace,
-		PendingAllowed: cfg.TokenPendingAllowed,
+		Store:                st,
+		Sealer:               sealer,
+		Resolver:             sealer,
+		WebDist:              cfg.WebDist,
+		Tokens:               tokenstore.NewInvalidator(cache),
+		Auth:                 authSvc,
+		Sessions:             sessions,
+		PublicBase:           cfg.AuthPublicBase,
+		TestIdP:              testIdP,
+		Redis:                rdb,
+		LimitCombine:         cfg.LimitCombine,
+		Routing:              routeBook,
+		RouteSelector:        cfg.RouteSelector,
+		KafkaBrokers:         kafkaBrokers,
+		KafkaTopic:           cfg.KafkaTopic,
+		KafkaGroup:           cfg.KafkaGroup,
+		Producer:             producer,
+		Billing:              billCLI,
+		Compute:              compute.NewClient(cfg.ComputeURL),
+		AI:                   ai.NewClient(httpBase(cfg.AIHTTPAddr)),
+		Objects:              openControlObjects(cfg),
+		Signer:               objectstore.Signer{Secret: []byte(cfg.LocalSecretKey)},
+		Catalog:              cat,
+		Observe:              bus,
+		Alerts:               alerts,
+		Tracer:               tracer,
+		KafkaLagAlert:        cfg.KafkaLagAlert,
+		FailPolicy:           cfg.RedisFailPolicy,
+		RotateGrace:          cfg.TokenRotateGrace,
+		PendingAllowed:       cfg.TokenPendingAllowed,
+		PublicAPI:            controlplane.ParsePublicAPI(cfg.PublicAPI),
+		RequireVerifiedEmail: cfg.PortalRequireVerifiedEmail,
+		ExposeVerifyToken:    cfg.PortalExposeVerifyToken,
+		DisableLocalRegister: !cfg.AuthLocalEnabled,
+		Mailer:               mailer,
+		Notes:                notes,
 	}
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
+	go notes.Run(ctx, rdb)
 	go srv.RunObserve(ctx)
+	log.Printf("notify: inbox worker feishu=%t", cfg.NotifyFeishuURL != "")
 	log.Printf("control plane listening on %s combine=%s selector=%s kafka=%v fail_policy=%s", cfg.ControlPlaneAddr, cfg.LimitCombine, cfg.RouteSelector, kafkaBrokers, cfg.RedisFailPolicy)
 	if err := http.ListenAndServe(cfg.ControlPlaneAddr, srv.Engine()); err != nil {
 		log.Fatal(err)

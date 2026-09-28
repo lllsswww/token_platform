@@ -16,6 +16,7 @@ import (
 
 type tokenWrite struct {
 	TenantID      int64    `json:"tenant_id"`
+	UserID        int64    `json:"user_id"`
 	Name          string   `json:"name"`
 	ExpireAt      string   `json:"expire_at"`
 	AllowedModels []string `json:"allowed_models"`
@@ -27,6 +28,7 @@ type tokenDTO struct {
 	ID             int64      `json:"id"`
 	TenantID       int64      `json:"tenant_id"`
 	TenantName     string     `json:"tenant_name"`
+	UserID         *int64     `json:"user_id,omitempty"`
 	Name           string     `json:"name"`
 	TokenPrefix    string     `json:"token_prefix"`
 	Status         string     `json:"status"`
@@ -54,6 +56,7 @@ func toTokenDTO(tok store.Token, plaintext string) tokenDTO {
 		ID:             tok.ID,
 		TenantID:       tok.TenantID,
 		TenantName:     tok.TenantName,
+		UserID:         tok.UserID,
 		Name:           tok.Name,
 		TokenPrefix:    tok.TokenPrefix,
 		Status:         tok.Status,
@@ -90,7 +93,11 @@ func (s *Server) listTokens(c *gin.Context) {
 	if scopeID, scoped := s.scopeTenantID(c); scoped {
 		tenantID = scopeID
 	}
-	items, err := s.Store.ListTokens(status, tenantID)
+	owner := int64(0)
+	if id, restricted := employeeOwner(c); restricted {
+		owner = id
+	}
+	items, err := s.Store.ListTokensOwned(status, tenantID, owner)
 	if err != nil {
 		fail(c, http.StatusInternalServerError, err.Error())
 		return
@@ -113,6 +120,9 @@ func (s *Server) createToken(c *gin.Context) {
 		fail(c, http.StatusBadRequest, "name is required")
 		return
 	}
+	if id, scoped := s.scopeTenantID(c); scoped {
+		in.TenantID = id
+	}
 	if in.TenantID <= 0 {
 		fail(c, http.StatusBadRequest, "tenant_id is required")
 		return
@@ -129,6 +139,29 @@ func (s *Server) createToken(c *gin.Context) {
 		fail(c, http.StatusBadRequest, "tenant is suspended")
 		return
 	}
+	ident, _ := identityFrom(c)
+	assignee := in.UserID
+	if assignee <= 0 {
+		assignee = ident.User.ID
+	}
+	if hasRole(ident, "individual") && assignee != ident.User.ID {
+		fail(c, http.StatusForbidden, "individual keys belong to the account owner")
+		return
+	}
+	if owner, restricted := employeeOwner(c); restricted && assignee != owner {
+		fail(c, http.StatusForbidden, "employees can only hold their own keys")
+		return
+	}
+	okMember, err := s.Store.ActiveMember(in.TenantID, assignee)
+	if err != nil {
+		fail(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if !okMember {
+		fail(c, http.StatusBadRequest, "assignee is not an active member")
+		return
+	}
+	userID := assignee
 	expireAt, err := parseExpireAt(in.ExpireAt)
 	if err != nil {
 		fail(c, http.StatusBadRequest, err.Error())
@@ -154,6 +187,7 @@ func (s *Server) createToken(c *gin.Context) {
 	}
 	id, err := s.Store.CreateToken(store.Token{
 		TenantID:      in.TenantID,
+		UserID:        &userID,
 		Name:          name,
 		TokenHash:     hash,
 		TokenPrefix:   prefix,
@@ -189,7 +223,7 @@ func (s *Server) updateToken(c *gin.Context) {
 		notFoundOr500(c, err)
 		return
 	}
-	if s.denyIfOutsideScope(c, tok.TenantID) {
+	if s.denyIfOutsideScope(c, tok.TenantID) || denyEmployeeForeignToken(c, tok) {
 		return
 	}
 	if tok.Status == "revoked" || tok.Status == "expired" {
@@ -237,7 +271,7 @@ func (s *Server) revokeToken(c *gin.Context) {
 		notFoundOr500(c, err)
 		return
 	}
-	if s.denyIfOutsideScope(c, tok.TenantID) {
+	if s.denyIfOutsideScope(c, tok.TenantID) || denyEmployeeForeignToken(c, tok) {
 		return
 	}
 	if err := s.Store.RevokeToken(id); err != nil {
@@ -278,7 +312,7 @@ func (s *Server) changeTokenStatus(c *gin.Context, fn func(int64) error) {
 		notFoundOr500(c, err)
 		return
 	}
-	if s.denyIfOutsideScope(c, tok.TenantID) {
+	if s.denyIfOutsideScope(c, tok.TenantID) || denyEmployeeForeignToken(c, tok) {
 		return
 	}
 	if err := fn(id); err != nil {
@@ -308,7 +342,7 @@ func (s *Server) rotateToken(c *gin.Context) {
 		notFoundOr500(c, err)
 		return
 	}
-	if s.denyIfOutsideScope(c, tok.TenantID) {
+	if s.denyIfOutsideScope(c, tok.TenantID) || denyEmployeeForeignToken(c, tok) {
 		return
 	}
 	plain, prefix, hash, err := tokenhash.Issue()
@@ -359,6 +393,18 @@ func (s *Server) activatePending(c *gin.Context) {
 	}
 	s.dropTokenCache(tok)
 	c.JSON(http.StatusOK, gin.H{"ok": true, "status": "active"})
+}
+
+func denyEmployeeForeignToken(c *gin.Context, tok store.Token) bool {
+	owner, restricted := employeeOwner(c)
+	if !restricted {
+		return false
+	}
+	if tok.UserID == nil || *tok.UserID != owner {
+		fail(c, http.StatusNotFound, "not found")
+		return true
+	}
+	return false
 }
 
 func parseExpireAt(raw string) (*time.Time, error) {

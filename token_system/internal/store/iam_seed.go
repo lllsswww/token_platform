@@ -73,7 +73,16 @@ var capabilityCatalog = []capSeed{
 	{"health.read", "查看健康总览", "observe"},
 	{"trace.read", "查看请求排查", "observe"},
 	{"alert.read", "查看告警", "observe"},
+	{"notify.read", "查看站内信", "notify"},
+	{"notify.write", "管理通知订阅", "notify"},
+	{"notify.admin.read", "查看通知投递", "notify"},
 	{"audit.read", "查看审计", "observe"},
+	{"auth.register", "客户自助注册（仅审计，不是菜单）", "auth"},
+	{"member.read", "查看企业成员", "member"},
+	{"member.write", "管理企业成员与邮箱域", "member"},
+	{"kyc.read", "查看认证状态", "kyc"},
+	{"kyc.write", "提交认证材料", "kyc"},
+	{"kyc.review", "审核认证材料", "kyc"},
 }
 
 func allCapabilityCodes() []string {
@@ -85,8 +94,15 @@ func allCapabilityCodes() []string {
 }
 
 func readAndPlaygroundCodes() []string {
+	skip := map[string]struct{}{
+		"member.read": {},
+		"kyc.read":    {},
+	}
 	out := make([]string, 0)
 	for _, c := range capabilityCatalog {
+		if _, drop := skip[c.Code]; drop {
+			continue
+		}
 		if c.Code == "playground.execute" || len(c.Code) > 5 && c.Code[len(c.Code)-5:] == ".read" {
 			out = append(out, c.Code)
 		}
@@ -96,30 +112,77 @@ func readAndPlaygroundCodes() []string {
 
 func tenantUserCodes() []string {
 	return []string{
-		"token.read", "playground.execute", "ratelimit.read", "quota.read", "validate.read", "safety.read", "usage.read",
-		"account.read", "ledger.read",
-		"credit.read",
-		"recharge.read", "recharge.write", "order.read", "order.write", "bill.read",
-		"kb.read", "kb.write", "tool.read", "agent.read", "agent.write",
-		"sku.read", "provisioning.read", "provisioning.release",
+		"token.read", "playground.execute", "usage.read", "quota.read",
+		"kb.read", "agent.read", "sku.read", "notify.read",
 	}
 }
 
 func tenantAdminCodes() []string {
 	return []string{
-		"tenant.read", "tenant.write",
 		"token.read", "token.issue", "token.revoke", "token.write",
 		"playground.execute",
-		"ratelimit.read", "ratelimit.write",
-		"quota.read", "quota.write",
-		"validate.read", "validate.write",
-		"safety.read", "safety.write",
+		"quota.read",
 		"usage.read",
-		"account.read", "ledger.read", "hold.read", "price.read", "credit.read",
-		"recharge.read", "recharge.write", "order.read", "order.write", "bill.read", "payment.refund",
-		"kb.read", "kb.write", "tool.read", "tool.write", "agent.read", "agent.write",
-		"sku.read", "provisioning.read", "provisioning.retry", "provisioning.release",
+		"account.read", "ledger.read", "credit.read",
+		"recharge.read", "recharge.write", "order.read", "order.write", "bill.read",
+		"kb.read", "kb.write", "tool.read", "agent.read", "agent.write",
+		"sku.read", "provisioning.read", "provisioning.release",
+		"member.read", "member.write", "kyc.read", "kyc.write",
+		"notify.read", "notify.write",
 	}
+}
+
+func individualCodes() []string {
+	return []string{
+		"token.read", "token.issue", "token.revoke", "token.write",
+		"playground.execute",
+		"quota.read",
+		"usage.read",
+		"account.read", "ledger.read", "credit.read",
+		"recharge.read", "recharge.write", "order.read", "order.write", "bill.read",
+		"kb.read", "kb.write", "tool.read", "agent.read", "agent.write",
+		"sku.read", "provisioning.read", "provisioning.release",
+		"kyc.read", "kyc.write",
+		"notify.read", "notify.write",
+	}
+}
+
+func operatorCodes() []string {
+	return []string{
+		"channel.read", "route.read", "tenant.read", "token.read", "usage.read", "metering.read",
+		"account.read", "ledger.read", "credit.read", "price.read", "recharge.read", "order.read", "bill.read",
+		"sku.read", "provisioning.read", "kb.read", "tool.read", "agent.read", "quota.read", "audit.read",
+		"kyc.read", "playground.execute",
+		"sku.write", "bundle.write", "price.publish", "credit.grant", "quota.write",
+		"notify.admin.read",
+	}
+}
+
+func opsCodes() []string {
+	return []string{
+		"channel.read", "route.read", "channel.health.read", "tenant.read", "token.read", "usage.read", "metering.read",
+		"ratelimit.read", "quota.read", "validate.read", "safety.read", "health.read", "trace.read", "alert.read", "audit.read",
+		"compute.pool.read", "compute.instance.read", "provisioning.read", "kb.read", "tool.read", "agent.read", "playground.execute",
+		"route.weight.write", "metering.replay", "token.write", "token.revoke", "provisioning.retry", "compute.instance.write",
+		"notify.admin.read",
+	}
+}
+
+func platformAdminCodes() []string {
+	drop := map[string]struct{}{
+		"recharge.write":     {},
+		"order.write":        {},
+		"token.issue":        {},
+		"billing.test_topup": {},
+	}
+	out := make([]string, 0, len(capabilityCatalog))
+	for _, c := range allCapabilityCodes() {
+		if _, ok := drop[c]; ok {
+			continue
+		}
+		out = append(out, c)
+	}
+	return out
 }
 
 func (s *Store) SeedIAM(bootstrapPasswordHash string) error {
@@ -136,10 +199,13 @@ func (s *Store) SeedIAM(bootstrapPasswordHash string) error {
 		name string
 		caps []string
 	}{
-		{"platform_admin", "平台管理员", allCapabilityCodes()},
+		{"platform_admin", "平台管理员", platformAdminCodes()},
 		{"ops_readonly", "运维只读", readAndPlaygroundCodes()},
-		{"tenant_user", "租户用户", tenantUserCodes()},
+		{"operator", "运营", operatorCodes()},
+		{"ops", "运维", opsCodes()},
+		{"tenant_user", "企业员工", tenantUserCodes()},
 		{"tenant_admin", "租户管理员", tenantAdminCodes()},
+		{"individual", "散户", individualCodes()},
 	}
 	for _, r := range roles {
 		if _, err := s.DB.Exec(`INSERT IGNORE INTO admin_role (code, name, status) VALUES (?, ?, 'active')`, r.code, r.name); err != nil {
@@ -157,12 +223,15 @@ func (s *Store) SeedIAM(bootstrapPasswordHash string) error {
 			if err := s.ReplaceRoleCapabilities(role.ID, r.caps); err != nil {
 				return err
 			}
-		} else {
+		} else if r.code != "ops_readonly" {
 			for _, code := range r.caps {
 				if _, err := s.DB.Exec(`INSERT IGNORE INTO role_capability (role_id, capability_code) VALUES (?, ?)`, role.ID, code); err != nil {
 					return err
 				}
 			}
+		}
+		if _, err := s.DB.Exec(`UPDATE admin_role SET name = ? WHERE code = ?`, r.name, r.code); err != nil {
+			return err
 		}
 	}
 
@@ -175,6 +244,12 @@ func (s *Store) SeedIAM(bootstrapPasswordHash string) error {
 		return err
 	}
 	if _, err := s.DB.Exec(`DELETE FROM capability WHERE code = 'recharge.confirm'`); err != nil {
+		return err
+	}
+	if err := s.revokeSurfaceCaps(); err != nil {
+		return err
+	}
+	if err := s.logMixedUsers(); err != nil {
 		return err
 	}
 
@@ -197,5 +272,60 @@ func (s *Store) SeedIAM(bootstrapPasswordHash string) error {
 		return err
 	}
 	log.Printf("IAM seed: created bootstrap user %q with role platform_admin", "admin")
+	return nil
+}
+
+func surfaceRevokes() [][2]string {
+	platform := []string{"recharge.write", "order.write", "token.issue", "billing.test_topup"}
+	portalSweep := []string{
+		"payment.refund", "tenant.write", "price.read",
+		"ratelimit.write", "quota.write", "validate.write", "safety.write",
+		"tool.write", "provisioning.retry", "hold.read",
+	}
+	adminExtra := []string{"tenant.read", "ratelimit.read", "validate.read", "safety.read"}
+	userExtra := []string{
+		"recharge.read", "recharge.write", "order.read", "order.write", "bill.read",
+		"account.read", "ledger.read", "credit.read",
+		"kb.write", "agent.write", "provisioning.read", "provisioning.release",
+		"validate.read", "safety.read", "tool.read", "ratelimit.read",
+	}
+	out := make([][2]string, 0, len(platform)+len(portalSweep)*3+len(adminExtra)+len(userExtra))
+	for _, code := range platform {
+		out = append(out, [2]string{"platform_admin", code})
+	}
+	for _, role := range []string{"tenant_admin", "tenant_user", "individual"} {
+		for _, code := range portalSweep {
+			out = append(out, [2]string{role, code})
+		}
+	}
+	for _, code := range adminExtra {
+		out = append(out, [2]string{"tenant_admin", code})
+	}
+	for _, code := range userExtra {
+		out = append(out, [2]string{"tenant_user", code})
+	}
+	return out
+}
+
+func (s *Store) revokeSurfaceCaps() error {
+	for _, pair := range surfaceRevokes() {
+		if _, err := s.DB.Exec(`
+			DELETE rc FROM role_capability rc
+			JOIN admin_role r ON r.id = rc.role_id
+			WHERE r.code = ? AND rc.capability_code = ?`, pair[0], pair[1]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Store) logMixedUsers() error {
+	users, err := s.ListMixedUsers()
+	if err != nil {
+		return err
+	}
+	for _, u := range users {
+		log.Printf("IAM mixed identity: user id=%d name=%q has a platform role and an active tenant binding; split into two accounts", u.ID, u.Name)
+	}
 	return nil
 }

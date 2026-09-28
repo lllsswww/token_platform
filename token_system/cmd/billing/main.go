@@ -16,6 +16,7 @@ import (
 	"token_system/internal/commerce"
 	"token_system/internal/compute"
 	"token_system/internal/ha"
+	"token_system/internal/notify"
 	"token_system/internal/observe"
 	"token_system/internal/store"
 	"token_system/internal/tokenstore"
@@ -104,12 +105,16 @@ func main() {
 	com.Alerts = &observe.Alerts{RDB: rdb}
 	com.GraceDays = cfg.GraceDays
 	com.DueDays = cfg.BillDueDays
+	notes := notify.New(st.DB, notify.LogMailer{}, cfg.NotifyFeishuURL)
+	com.Notices = notes
+	cat.Notices = notes
 	if rdb != nil {
 		com.Tokens = tokenstore.NewInvalidator(tokenstore.NewRedisCache(rdb, cfg.TokenCacheTTL, cfg.TokenRevokedTTL))
 	}
 
 	go (&billing.Sweeper{Svc: svc, RDB: rdb, HoldTTL: cfg.HoldTTL, Lease: ha.Lease{RDB: rdb, Name: "billing-sweeper", TTL: 12 * time.Second}}).Run(ctx)
 	go (&commerce.Job{Svc: com, RDB: rdb, Interval: cfg.BillJobInterval, Lease: ha.Lease{RDB: rdb, Name: "billing-job", TTL: 2 * time.Minute}}).Run(ctx)
+	go notes.Run(ctx, rdb)
 	worker := &billing.Worker{Svc: svc, RDB: rdb, Lease: ha.Lease{RDB: rdb, Name: "billing-poll", TTL: 8 * time.Second}}
 	go worker.Poll(ctx)
 

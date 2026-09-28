@@ -489,6 +489,16 @@ func (s *Store) ListUnpaidIssuedBills(ctx context.Context) ([]UnpaidBill, error)
 	return out, rows.Err()
 }
 
+func (s *Store) LatestBillNo(ctx context.Context, tenantID int64) (string, error) {
+	var no string
+	err := s.DB.QueryRowContext(ctx, `
+		SELECT bill_no FROM billing_record WHERE tenant_id = ? ORDER BY period_start DESC, id DESC LIMIT 1`, tenantID).Scan(&no)
+	if err == sql.ErrNoRows {
+		return "", nil
+	}
+	return no, err
+}
+
 func (s *Store) CountUnpaidOverdue(ctx context.Context, tenantID int64, now time.Time) (int, error) {
 	var n int
 	err := s.DB.QueryRowContext(ctx, `

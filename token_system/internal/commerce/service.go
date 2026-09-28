@@ -12,6 +12,7 @@ import (
 	"github.com/shopspring/decimal"
 	"token_system/internal/billing"
 	"token_system/internal/catalog"
+	"token_system/internal/notify"
 	"token_system/internal/observe"
 )
 
@@ -30,6 +31,7 @@ type Service struct {
 	Loc           *time.Location
 	Threshold     decimal.Decimal
 	Alerts        *observe.Alerts
+	Notices       *notify.Service
 	GraceDays     int
 	DueDays       int
 	Tokens        interface {
@@ -778,11 +780,40 @@ func (s *Service) GenerateBill(ctx context.Context, in GenerateBillIn) (Bill, er
 	if err := tx.Commit(); err != nil {
 		return Bill{}, err
 	}
+	if !in.Preview {
+		s.emitBillIssued(ctx, b.TenantID, b.BillNo)
+	}
 	out, err := s.Store.GetBill(ctx, b.BillNo)
 	if err != nil {
 		return Bill{}, err
 	}
 	return s.withRecon(ctx, out), nil
+}
+
+func (s *Service) emitRecharge(ctx context.Context, tenantID int64, rechargeNo, amount string) {
+	if s == nil || s.Notices == nil {
+		return
+	}
+	ev, ok := notify.RechargeEvent(tenantID, rechargeNo, amount)
+	if !ok {
+		return
+	}
+	if err := s.Notices.Emit(ctx, ev); err != nil {
+		fmt.Printf("notify recharge %s: %v\n", rechargeNo, err)
+	}
+}
+
+func (s *Service) emitBillIssued(ctx context.Context, tenantID int64, billNo string) {
+	if s == nil || s.Notices == nil {
+		return
+	}
+	ev, ok := notify.BillIssuedEvent(tenantID, billNo)
+	if !ok {
+		return
+	}
+	if err := s.Notices.Emit(ctx, ev); err != nil {
+		fmt.Printf("notify bill %s: %v\n", billNo, err)
+	}
 }
 
 func billAmountLocked(status string) bool {

@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"testing"
 	"time"
 )
@@ -124,5 +125,26 @@ func TestLocalTenantScope(t *testing.T) {
 	}
 	if ident.DataScope.Type != "tenant" || ident.DataScope.TenantID == nil || *ident.DataScope.TenantID != 5 {
 		t.Fatalf("scope=%+v", ident.DataScope)
+	}
+	if ident.DataScope.TenantKind != "enterprise" {
+		t.Fatalf("kind=%s", ident.DataScope.TenantKind)
+	}
+}
+
+func TestLocalMemberPending(t *testing.T) {
+	p := NewLocal(&fakeDir{
+		byID: map[int64]UserRow{
+			3: {ID: 3, Name: "staff@example.com", Status: "active"},
+		},
+		roles: map[int64][]RoleRow{
+			3: {{ID: 4, Code: "tenant_user", Status: "active"}},
+		},
+		bindings: map[int64][]BindRow{
+			3: {{TenantID: 9, RoleCode: "tenant_user", Status: "pending"}},
+		},
+	})
+	_, err := p.CurrentUser(context.Background(), 3)
+	if !errors.Is(err, ErrMemberPending) {
+		t.Fatalf("pending member err=%v", err)
 	}
 }
