@@ -10,14 +10,25 @@ type extracted struct {
 	PromptTokens     int64
 	CompletionTokens int64
 	TotalTokens      int64
+	CacheReadTokens  int64
+	CacheWriteTokens int64
 	ReasoningTokens  *int64
 	Found            bool
 }
 
 type openaiUsage struct {
-	PromptTokens            int64 `json:"prompt_tokens"`
-	CompletionTokens        int64 `json:"completion_tokens"`
-	TotalTokens             int64 `json:"total_tokens"`
+	PromptTokens             int64 `json:"prompt_tokens"`
+	CompletionTokens         int64 `json:"completion_tokens"`
+	TotalTokens              int64 `json:"total_tokens"`
+	InputTokens              int64 `json:"input_tokens"`
+	OutputTokens             int64 `json:"output_tokens"`
+	CacheReadInputTokens     int64 `json:"cache_read_input_tokens"`
+	CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
+	PromptTokensDetails      *struct {
+		CachedTokens     int64 `json:"cached_tokens"`
+		CacheReadTokens  int64 `json:"cache_read_tokens"`
+		CacheWriteTokens int64 `json:"cache_write_tokens"`
+	} `json:"prompt_tokens_details"`
 	CompletionTokensDetails *struct {
 		ReasoningTokens int64 `json:"reasoning_tokens"`
 	} `json:"completion_tokens_details"`
@@ -122,20 +133,74 @@ func fromOpenAI(u *openaiUsage) extracted {
 	if u == nil {
 		return extracted{}
 	}
-	out := extracted{
-		PromptTokens:     u.PromptTokens,
-		CompletionTokens: u.CompletionTokens,
-		TotalTokens:      u.TotalTokens,
-		Found:            true,
+	prompt := u.PromptTokens
+	completion := u.CompletionTokens
+	// Anthropic reports input_tokens excluding cache. OpenAI prompt_tokens already includes cached_tokens.
+	anthropicPrompt := false
+	if prompt == 0 && u.InputTokens > 0 {
+		prompt = u.InputTokens
+		anthropicPrompt = true
 	}
-	if out.TotalTokens == 0 && (out.PromptTokens > 0 || out.CompletionTokens > 0) {
-		out.TotalTokens = out.PromptTokens + out.CompletionTokens
+	if completion == 0 && u.OutputTokens > 0 {
+		completion = u.OutputTokens
+	}
+	cacheRead, cacheWrite := cacheCounts(u)
+	if anthropicPrompt {
+		prompt += cacheRead + cacheWrite
+	}
+	if prompt+completion == 0 && u.TotalTokens > 0 {
+		prompt = u.TotalTokens
+	}
+	if prompt < 0 {
+		prompt = 0
+	}
+	if completion < 0 {
+		completion = 0
+	}
+	if prompt == 0 && completion == 0 {
+		return extracted{}
+	}
+	if cacheRead+cacheWrite > prompt {
+		cacheRead, cacheWrite = 0, 0
+	}
+	out := extracted{
+		PromptTokens:     prompt,
+		CompletionTokens: completion,
+		TotalTokens:      prompt + completion,
+		CacheReadTokens:  cacheRead,
+		CacheWriteTokens: cacheWrite,
+		Found:            true,
 	}
 	if u.CompletionTokensDetails != nil && u.CompletionTokensDetails.ReasoningTokens > 0 {
 		v := u.CompletionTokensDetails.ReasoningTokens
-		out.ReasoningTokens = &v
+		if v <= completion {
+			out.ReasoningTokens = &v
+		}
 	}
 	return out
+}
+
+func cacheCounts(u *openaiUsage) (read, write int64) {
+	if u.PromptTokensDetails != nil {
+		read = u.PromptTokensDetails.CacheReadTokens
+		if read == 0 {
+			read = u.PromptTokensDetails.CachedTokens
+		}
+		write = u.PromptTokensDetails.CacheWriteTokens
+	}
+	if u.CacheReadInputTokens > 0 {
+		read = u.CacheReadInputTokens
+	}
+	if u.CacheCreationInputTokens > 0 {
+		write = u.CacheCreationInputTokens
+	}
+	if read < 0 {
+		read = 0
+	}
+	if write < 0 {
+		write = 0
+	}
+	return read, write
 }
 
 func looksLikeStream(contentType string, body []byte) bool {

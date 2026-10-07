@@ -34,6 +34,7 @@ CREATE TABLE IF NOT EXISTS tenant (
   billing_cycle VARCHAR(16) NOT NULL DEFAULT 'monthly',
   metering_window VARCHAR(16) NOT NULL DEFAULT 'hourly',
   settlement_currency VARCHAR(8) NOT NULL DEFAULT 'CNY',
+  timezone VARCHAR(64) NOT NULL DEFAULT 'Asia/Shanghai',
   billing_mode VARCHAR(16) NOT NULL DEFAULT 'prepaid',
   grace_days INT NULL,
   grace_until DATETIME(3) NULL,
@@ -298,6 +299,8 @@ CREATE TABLE IF NOT EXISTS holds (
   model VARCHAR(128) NULL,
   cost_est DECIMAL(20,8) NOT NULL,
   cost_real DECIMAL(20,8) NULL,
+  price_plan_id BIGINT NULL,
+  exchange_rate_id BIGINT NULL,
   status VARCHAR(16) NOT NULL DEFAULT 'ACTIVE',
   expire_at DATETIME(3) NOT NULL,
   created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
@@ -319,6 +322,8 @@ CREATE TABLE IF NOT EXISTS ledger (
   input_tokens BIGINT NOT NULL DEFAULT 0,
   output_tokens BIGINT NOT NULL DEFAULT 0,
   price_version INT NULL,
+  price_plan_id BIGINT NULL,
+  rating_detail JSON NULL,
   status VARCHAR(16) NOT NULL DEFAULT 'confirmed',
   created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   UNIQUE KEY uk_ledger_request_type (request_id, type),
@@ -352,13 +357,40 @@ CREATE TABLE IF NOT EXISTS price_plan (
   input_price DECIMAL(20,8) NOT NULL DEFAULT 0,
   output_price DECIMAL(20,8) NOT NULL DEFAULT 0,
   unit_price DECIMAL(20,8) NULL,
+  rules JSON NULL,
+  tenant_id BIGINT NULL,
+  tenant_key BIGINT AS (IFNULL(tenant_id, 0)) STORED,
   version INT NOT NULL,
   status VARCHAR(16) NOT NULL DEFAULT 'draft', -- draft / published / retired
   effective_from DATETIME(3) NULL,
   created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
-  UNIQUE KEY uk_price_plan_model_version (public_model, version),
+  UNIQUE KEY uk_price_plan_model_tenant_version (public_model, tenant_key, version),
   INDEX idx_price_plan_lookup (public_model, status, effective_from)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS exchange_rate (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  from_ccy VARCHAR(8) NOT NULL,
+  to_ccy VARCHAR(8) NOT NULL,
+  rate DECIMAL(20,8) NOT NULL,
+  effective_from DATETIME(3) NOT NULL,
+  source VARCHAR(64) NOT NULL DEFAULT '',
+  status VARCHAR(16) NOT NULL DEFAULT 'published',
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  UNIQUE KEY uk_fx_pair_from (from_ccy, to_ccy, effective_from)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS rating_accumulator (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  tenant_id BIGINT NOT NULL,
+  public_model VARCHAR(128) NOT NULL,
+  period_start DATETIME(3) NOT NULL,
+  period_end DATETIME(3) NOT NULL,
+  settled_tokens BIGINT NOT NULL DEFAULT 0,
+  version BIGINT NOT NULL DEFAULT 0,
+  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  UNIQUE KEY uk_rating_acc (tenant_id, public_model, period_start)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE IF NOT EXISTS billing_anomaly (

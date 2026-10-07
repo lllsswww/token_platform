@@ -3,6 +3,7 @@ package billing
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -83,7 +84,7 @@ func (s *Service) Freeze(ctx context.Context, in FreezeReq) (FreezeReply, error)
 		return FreezeReply{}, err
 	}
 
-	price, err := s.Store.EffectivePrice(ctx, in.Model, s.now())
+	price, err := s.Store.EffectivePrice(ctx, in.Model, in.TenantID, s.now())
 	if err != nil {
 		if isNoRows(err) {
 			return FreezeReply{}, ErrPriceUnavailable
@@ -102,11 +103,13 @@ func (s *Service) Freeze(ctx context.Context, in FreezeReq) (FreezeReply, error)
 	if in.PromptTokens == 0 && in.CompletionTokens == 0 {
 		in.PromptTokens = 1
 	}
-	costEst := EstimateCost(in.PromptTokens, in.CompletionTokens, price.Snapshot())
-	if costEst.LessThanOrEqual(zero) {
-		costEst = decimal.NewFromInt(0)
+	profile, err := s.Store.RatingProfile(ctx, in.TenantID)
+	if err != nil {
+		if isNoRows(err) {
+			return FreezeReply{}, ErrPriceUnavailable
+		}
+		return FreezeReply{}, err
 	}
-
 	acct, err := s.Store.EnsureAccount(ctx, in.TenantID)
 	if err != nil {
 		return FreezeReply{}, err
@@ -114,6 +117,36 @@ func (s *Service) Freeze(ctx context.Context, in FreezeReq) (FreezeReply, error)
 	if acct.Status != AccountActive {
 		return FreezeReply{}, ErrAccountSuspended
 	}
+	if !strings.EqualFold(acct.Currency, profile.SettlementCurrency) {
+		return FreezeReply{}, ErrPriceUnavailable
+	}
+	fx, err := s.resolveFX(ctx, price.Currency, profile.SettlementCurrency, s.now())
+	if err != nil {
+		return FreezeReply{}, err
+	}
+	loc, err := loadLocation(profile.Timezone)
+	if err != nil {
+		return FreezeReply{}, ErrPriceUnavailable
+	}
+	periodStart, _ := periodBounds(s.now(), profile.BillingCycle, loc)
+	settled, err := s.Store.ReadSettled(ctx, in.TenantID, in.Model, periodStart)
+	if err != nil {
+		return FreezeReply{}, err
+	}
+	rated, err := ComputeCharge(ChargeInput{
+		PromptTokens:     in.PromptTokens,
+		CompletionTokens: in.CompletionTokens,
+		OccurredAt:       s.now(),
+		Timezone:         profile.Timezone,
+	}, price.Snapshot(), fx, settled, zero, false)
+	if err != nil {
+		return FreezeReply{}, err
+	}
+	costEst := rated.CostReal
+	if costEst.LessThan(zero) {
+		costEst = zero
+	}
+
 	mode, err := s.Store.TenantBillingMode(ctx, in.TenantID)
 	if err != nil {
 		return FreezeReply{}, err
@@ -148,9 +181,10 @@ func (s *Service) Freeze(ctx context.Context, in FreezeReq) (FreezeReply, error)
 	}
 
 	_, err = tx.ExecContext(ctx, `
-		INSERT INTO holds (hold_id, account_id, tenant_id, request_id, model, cost_est, status, expire_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		holdID, acct.AccountID, in.TenantID, in.RequestID, in.Model, costEst.StringFixed(8), HoldActive, expireAt)
+		INSERT INTO holds (hold_id, account_id, tenant_id, request_id, model, cost_est, status, expire_at, price_plan_id, exchange_rate_id)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		holdID, acct.AccountID, in.TenantID, in.RequestID, in.Model, costEst.StringFixed(8), HoldActive, expireAt,
+		price.ID, nullID(fx.ID))
 	if err != nil {
 		if isDup(err) {
 			if err := tx.Rollback(); err != nil {
@@ -166,10 +200,10 @@ func (s *Service) Freeze(ctx context.Context, in FreezeReq) (FreezeReply, error)
 	}
 
 	_, err = tx.ExecContext(ctx, `
-		INSERT INTO ledger (account_id, tenant_id, request_id, hold_id, type, amount, currency, input_tokens, output_tokens, price_version, status)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		INSERT INTO ledger (account_id, tenant_id, request_id, hold_id, type, amount, currency, input_tokens, output_tokens, price_version, price_plan_id, status)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		acct.AccountID, in.TenantID, in.RequestID, holdID, LedgerHold, costEst.StringFixed(8), acct.Currency,
-		in.PromptTokens, in.CompletionTokens, price.Version, LedgerConfirmed)
+		in.PromptTokens, in.CompletionTokens, price.Version, price.ID, LedgerConfirmed)
 	if err != nil {
 		if isDup(err) {
 			if err := tx.Rollback(); err != nil {
@@ -227,6 +261,8 @@ type ChargeReq struct {
 	Model            string
 	PromptTokens     int64
 	CompletionTokens int64
+	Extra            []byte
+	OccurredAt       time.Time
 }
 
 func (s *Service) Charge(ctx context.Context, in ChargeReq) error {
@@ -255,33 +291,95 @@ func (s *Service) Charge(ctx context.Context, in ChargeReq) error {
 	if model == "" {
 		model = hold.Model
 	}
-	price, err := s.Store.EffectivePrice(ctx, model, hold.CreatedAt)
+	price, err := s.replayPrice(ctx, hold, model)
+	if err != nil {
+		return err
+	}
+	profile, err := s.Store.RatingProfile(ctx, hold.TenantID)
 	if err != nil {
 		if isNoRows(err) {
-			price, err = s.Store.EffectivePrice(ctx, model, s.now())
+			return ErrPriceUnavailable
 		}
-		if err != nil {
-			if isNoRows(err) {
-				return ErrPriceUnavailable
-			}
-			return err
-		}
+		return err
 	}
-	result := ComputeCharge(ChargeInput{
+	fx, err := s.replayFX(ctx, hold, price.Currency, profile.SettlementCurrency)
+	if err != nil {
+		return err
+	}
+	cacheRead, cacheWrite, reasoning, tools, err := parseExtraMeters(in.Extra)
+	if err != nil {
+		return err
+	}
+	occurred := in.OccurredAt
+	if occurred.IsZero() {
+		occurred = hold.CreatedAt
+	}
+	loc, err := loadLocation(profile.Timezone)
+	if err != nil {
+		return ErrPriceUnavailable
+	}
+	accModel := strings.TrimSpace(hold.Model)
+	if accModel == "" {
+		accModel = price.PublicModel
+	}
+	start, end := periodBounds(occurred, profile.BillingCycle, loc)
+
+	tx, err := s.Store.DB.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	settled, err := s.Store.LockSettled(ctx, tx, hold.TenantID, accModel, start, end)
+	if err != nil {
+		return err
+	}
+	result, err := ComputeCharge(ChargeInput{
 		PromptTokens:     in.PromptTokens,
 		CompletionTokens: in.CompletionTokens,
-	}, price.Snapshot(), hold.CostEst)
-	return s.finishHold(ctx, hold, finishOpts{
+		CacheReadTokens:  cacheRead,
+		CacheWriteTokens: cacheWrite,
+		ReasoningTokens:  reasoning,
+		ToolCallCount:    tools,
+		OccurredAt:       occurred,
+		Timezone:         profile.Timezone,
+	}, price.Snapshot(), fx, settled, hold.CostEst, true)
+	if err != nil {
+		return err
+	}
+	detail, err := json.Marshal(RatingDetail{
+		Lines:               result.Lines,
+		ListAmount:          result.ListAmount.StringFixed(8),
+		ListCurrency:        price.Currency,
+		FXRate:              result.FXRate.StringFixed(8),
+		RawSettlement:       result.CostReal.Add(result.Gap).StringFixed(8),
+		CostReal:            result.CostReal.StringFixed(8),
+		Capped:              result.Capped,
+		BillableTokens:      result.BillableTokens,
+		PeriodSettledBefore: settled,
+	})
+	if err != nil {
+		return err
+	}
+	if err := s.finishHoldTx(ctx, tx, hold, finishOpts{
 		Status:       HoldReleased,
 		CostReal:     result.CostReal,
 		WriteCharge:  true,
 		InTok:        in.PromptTokens,
 		OutTok:       in.CompletionTokens,
 		PriceVersion: price.Version,
+		PricePlanID:  price.ID,
+		RatingDetail: detail,
 		Capped:       result.Capped,
 		RawCost:      result.CostReal.Add(result.Gap),
 		Gap:          result.Gap,
-	})
+	}); err != nil {
+		return err
+	}
+	if err := s.Store.AddSettled(ctx, tx, hold.TenantID, accModel, start, result.BillableTokens); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 type finishOpts struct {
@@ -291,24 +389,34 @@ type finishOpts struct {
 	InTok        int64
 	OutTok       int64
 	PriceVersion int
+	PricePlanID  int64
+	RatingDetail []byte
 	Capped       bool
 	RawCost      decimal.Decimal
 	Gap          decimal.Decimal
 }
 
 func (s *Service) finishHold(ctx context.Context, hold Hold, opt finishOpts) error {
-	nextStatus := opt.Status
-	inTok, outTok := opt.InTok, opt.OutTok
-	priceVersion := opt.PriceVersion
 	tx, err := s.Store.DB.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if err := s.finishHoldTx(ctx, tx, hold, opt); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *Service) finishHoldTx(ctx context.Context, tx *sql.Tx, hold Hold, opt finishOpts) error {
+	nextStatus := opt.Status
+	inTok, outTok := opt.InTok, opt.OutTok
+	priceVersion := opt.PriceVersion
 
 	cash := decimal.Zero
 	plan := DeductPlan{}
 	if opt.WriteCharge {
+		var err error
 		plan, err = s.deduct().Split(ctx, tx, hold.TenantID, opt.CostReal, s.now())
 		if err != nil {
 			return err
@@ -348,16 +456,19 @@ func (s *Service) finishHold(ctx context.Context, hold Hold, opt finishOpts) err
 	}
 
 	if opt.WriteCharge {
-		if err := insertSplitLedgers(ctx, tx, hold.AccountID, hold.TenantID, hold.RequestID, hold.HoldID, acct.Currency, inTok, outTok, priceVersion, plan); err != nil {
+		if err := insertSplitLedgers(ctx, tx, hold.AccountID, hold.TenantID, hold.RequestID, hold.HoldID, acct.Currency, inTok, outTok, priceVersion, plan, chargeMeta{
+			PricePlanID:  opt.PricePlanID,
+			RatingDetail: opt.RatingDetail,
+		}); err != nil {
 			return err
 		}
 	}
 
 	_, err = tx.ExecContext(ctx, `
-		INSERT INTO ledger (account_id, tenant_id, request_id, hold_id, type, amount, currency, input_tokens, output_tokens, price_version, status)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		INSERT INTO ledger (account_id, tenant_id, request_id, hold_id, type, amount, currency, input_tokens, output_tokens, price_version, price_plan_id, status)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		hold.AccountID, hold.TenantID, hold.RequestID, hold.HoldID, LedgerRelease, hold.CostEst.StringFixed(8),
-		acct.Currency, inTok, outTok, priceVersion, LedgerConfirmed)
+		acct.Currency, inTok, outTok, priceVersion, nullID(opt.PricePlanID), LedgerConfirmed)
 	if err != nil && !isDup(err) {
 		return err
 	}
@@ -378,31 +489,42 @@ func (s *Service) finishHold(ctx context.Context, hold Hold, opt finishOpts) err
 			hold.CostEst.StringFixed(8), raw.StringFixed(8), gap.StringFixed(8), AnomalyPending)
 	}
 
-	return tx.Commit()
+	return nil
 }
 
-func insertSplitLedgers(ctx context.Context, tx *sql.Tx, accountID, tenantID int64, requestID, holdID, currency string, inTok, outTok int64, priceVersion int, plan DeductPlan) error {
-	write := func(typ string, amt decimal.Decimal) error {
-		if amt.LessThanOrEqual(zero) {
+type chargeMeta struct {
+	PricePlanID  int64
+	RatingDetail []byte
+}
+
+func insertSplitLedgers(ctx context.Context, tx *sql.Tx, accountID, tenantID int64, requestID, holdID, currency string, inTok, outTok int64, priceVersion int, plan DeductPlan, meta chargeMeta) error {
+	write := func(typ string, amt decimal.Decimal, allowZero bool) error {
+		if amt.LessThan(zero) || (amt.IsZero() && !allowZero) {
 			return nil
 		}
 		_, err := tx.ExecContext(ctx, `
-			INSERT INTO ledger (account_id, tenant_id, request_id, hold_id, type, amount, currency, input_tokens, output_tokens, price_version, status)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			INSERT INTO ledger (account_id, tenant_id, request_id, hold_id, type, amount, currency, input_tokens, output_tokens, price_version, price_plan_id, rating_detail, status)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			accountID, tenantID, requestID, nullIfEmpty(holdID), typ, amt.StringFixed(8),
-			currency, inTok, outTok, priceVersion, LedgerConfirmed)
+			currency, inTok, outTok, priceVersion, nullID(meta.PricePlanID), nullJSON(meta.RatingDetail), LedgerConfirmed)
 		if err != nil && !isDup(err) {
 			return err
 		}
 		return nil
 	}
-	if err := write(LedgerGiftCharge, plan.Gift); err != nil {
+	if err := write(LedgerGiftCharge, plan.Gift, false); err != nil {
 		return err
 	}
-	if err := write(LedgerBundleCharge, plan.Bundle); err != nil {
+	if err := write(LedgerBundleCharge, plan.Bundle, false); err != nil {
 		return err
 	}
-	return write(LedgerCharge, plan.Cash)
+	if err := write(LedgerCharge, plan.Cash, false); err != nil {
+		return err
+	}
+	if plan.Total().IsZero() {
+		return write(LedgerCharge, zero, true)
+	}
+	return nil
 }
 
 func (s *Service) ChargeFromUsage(ctx context.Context, requestID string) error {
@@ -432,6 +554,8 @@ func (s *Service) ChargeFromUsage(ctx context.Context, requestID string) error {
 			Model:            fact.Model,
 			PromptTokens:     fact.PromptTokens,
 			CompletionTokens: fact.CompletionTokens,
+			Extra:            fact.Extra,
+			OccurredAt:       fact.CreatedAt,
 		})
 	default:
 		return nil
@@ -460,7 +584,7 @@ func settleFromUsage(fact UsageFact, hold Hold) (usageSettle, string) {
 	if !usageStatusOK(fact.StatusCode) {
 		return settleRelease, "upstream_failed"
 	}
-	if fact.UsageIncomplete && fact.tokenCount() == 0 {
+	if fact.UsageIncomplete && fact.PromptTokens+fact.CompletionTokens == 0 {
 		return settleRelease, "usage_incomplete"
 	}
 	return settleCharge, ""
@@ -611,7 +735,7 @@ func (s *Service) DirectCharge(ctx context.Context, in DirectChargeReq) error {
 			}
 		}
 	}
-	if err := insertSplitLedgers(ctx, tx, acct.AccountID, in.TenantID, in.RequestID, "", acct.Currency, 0, 0, in.PriceVersion, plan); err != nil {
+	if err := insertSplitLedgers(ctx, tx, acct.AccountID, in.TenantID, in.RequestID, "", acct.Currency, 0, 0, in.PriceVersion, plan, chargeMeta{}); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -774,12 +898,14 @@ func (s *Service) TestTopup(ctx context.Context, tenantID int64, amountStr strin
 }
 
 type PriceWrite struct {
-	PublicModel string `json:"public_model"`
-	SKUCode     string `json:"sku_code"`
-	Currency    string `json:"currency"`
-	InputPrice  string `json:"input_price"`
-	OutputPrice string `json:"output_price"`
-	UnitPrice   string `json:"unit_price"`
+	PublicModel string          `json:"public_model"`
+	SKUCode     string          `json:"sku_code"`
+	Currency    string          `json:"currency"`
+	InputPrice  string          `json:"input_price"`
+	OutputPrice string          `json:"output_price"`
+	UnitPrice   string          `json:"unit_price"`
+	TenantID    int64           `json:"tenant_id"`
+	Rules       json.RawMessage `json:"rules"`
 }
 
 func (s *Service) CreateDraft(ctx context.Context, in PriceWrite) (PricePlan, error) {
@@ -787,7 +913,16 @@ func (s *Service) CreateDraft(ctx context.Context, in PriceWrite) (PricePlan, er
 	if err != nil {
 		return PricePlan{}, err
 	}
-	ver, err := s.Store.NextPriceVersion(ctx, p.PublicModel)
+	if p.TenantID > 0 {
+		ok, err := s.Store.TenantExists(ctx, p.TenantID)
+		if err != nil {
+			return PricePlan{}, err
+		}
+		if !ok {
+			return PricePlan{}, fmt.Errorf("%w: tenant", ErrInvalidModel)
+		}
+	}
+	ver, err := s.Store.NextPriceVersion(ctx, p.PublicModel, p.TenantID)
 	if err != nil {
 		return PricePlan{}, err
 	}
@@ -825,6 +960,9 @@ func (s *Service) Publish(ctx context.Context, id int64, effectiveFrom time.Time
 	}
 	if cur.Status != PriceDraft {
 		return PricePlan{}, ErrAlreadyPublished
+	}
+	if err := ValidateRules(cur.Rules); err != nil {
+		return PricePlan{}, err
 	}
 	if effectiveFrom.IsZero() {
 		effectiveFrom = s.now()
@@ -898,10 +1036,19 @@ func parsePriceWrite(in PriceWrite) (PricePlan, error) {
 	p := PricePlan{
 		PublicModel: model,
 		SKUCode:     strings.TrimSpace(in.SKUCode),
+		TenantID:    in.TenantID,
 		Currency:    cur,
 		InputPrice:  inPrice,
 		OutputPrice: outPrice,
 	}
+	if in.TenantID < 0 {
+		return PricePlan{}, ErrInvalidModel
+	}
+	rules, err := normalizeRules(in.Rules)
+	if err != nil {
+		return PricePlan{}, err
+	}
+	p.Rules = rules
 	if strings.TrimSpace(in.UnitPrice) != "" {
 		u, err := parseMoney(in.UnitPrice)
 		if err != nil {
@@ -921,34 +1068,272 @@ func (s *Service) CurrentEffective(ctx context.Context) ([]PricePlan, error) {
 	now := s.now()
 	best := map[string]PricePlan{}
 	for _, p := range all {
-		if p.Status != PricePublished && p.Status != PriceRetired {
+		if p.Status != PricePublished || !p.HasEffective || p.EffectiveFrom.After(now) {
 			continue
 		}
-		if !p.HasEffective || p.EffectiveFrom.After(now) {
-			continue
+		keys := []string{fmt.Sprintf("m:%s:%d", p.PublicModel, p.TenantID)}
+		if sku := strings.TrimSpace(p.SKUCode); sku != "" && p.TenantID == 0 {
+			keys = append(keys, "s:"+sku)
 		}
-		key := p.PublicModel
-		if strings.TrimSpace(p.SKUCode) != "" {
-			key = p.SKUCode
-		}
-		prev, ok := best[key]
-		if !ok || p.EffectiveFrom.After(prev.EffectiveFrom) || (p.EffectiveFrom.Equal(prev.EffectiveFrom) && p.Version > prev.Version) {
-			best[key] = p
-		}
-		if p.PublicModel != key {
-			if prevM, ok := best[p.PublicModel]; !ok || p.EffectiveFrom.After(prevM.EffectiveFrom) || (p.EffectiveFrom.Equal(prevM.EffectiveFrom) && p.Version > prevM.Version) {
-				best[p.PublicModel] = p
+		for _, key := range keys {
+			prev, ok := best[key]
+			if !ok || priceNewer(p, prev) {
+				best[key] = p
 			}
 		}
 	}
+	seen := map[int64]struct{}{}
 	out := make([]PricePlan, 0, len(best))
 	for _, p := range best {
-		if p.Status != PricePublished {
+		if _, ok := seen[p.ID]; ok {
 			continue
 		}
+		seen[p.ID] = struct{}{}
 		out = append(out, p)
 	}
 	return out, nil
+}
+
+func priceNewer(a, b PricePlan) bool {
+	if a.EffectiveFrom.After(b.EffectiveFrom) {
+		return true
+	}
+	return a.EffectiveFrom.Equal(b.EffectiveFrom) && a.Version > b.Version
+}
+
+func (s *Service) replayPrice(ctx context.Context, hold Hold, model string) (PricePlan, error) {
+	if hold.PricePlanID > 0 {
+		p, err := s.Store.GetPrice(ctx, hold.PricePlanID)
+		if err != nil {
+			if isNoRows(err) {
+				return PricePlan{}, ErrPriceUnavailable
+			}
+			return PricePlan{}, err
+		}
+		return p, nil
+	}
+	p, err := s.Store.EffectivePrice(ctx, model, hold.TenantID, hold.CreatedAt)
+	if err != nil && isNoRows(err) {
+		p, err = s.Store.EffectivePrice(ctx, model, hold.TenantID, s.now())
+	}
+	if err != nil {
+		if isNoRows(err) {
+			return PricePlan{}, ErrPriceUnavailable
+		}
+		return PricePlan{}, err
+	}
+	return p, nil
+}
+
+func (s *Service) replayFX(ctx context.Context, hold Hold, listCCY, settleCCY string) (FXSnapshot, error) {
+	if hold.ExchangeRateID > 0 {
+		row, err := s.Store.GetRate(ctx, hold.ExchangeRateID)
+		if err != nil || row.Rate.LessThanOrEqual(zero) {
+			return FXSnapshot{}, ErrPriceUnavailable
+		}
+		return FXSnapshot{ID: row.ID, Rate: row.Rate}, nil
+	}
+	listCCY = strings.ToUpper(strings.TrimSpace(listCCY))
+	settleCCY = strings.ToUpper(strings.TrimSpace(settleCCY))
+	if listCCY == "" {
+		listCCY = DefaultCurrency
+	}
+	if settleCCY == "" {
+		settleCCY = DefaultCurrency
+	}
+	if listCCY == settleCCY {
+		return FXSnapshot{Rate: decimal.NewFromInt(1)}, nil
+	}
+	return FXSnapshot{}, ErrPriceUnavailable
+}
+
+func (s *Service) resolveFX(ctx context.Context, from, to string, at time.Time) (FXSnapshot, error) {
+	from = strings.ToUpper(strings.TrimSpace(from))
+	to = strings.ToUpper(strings.TrimSpace(to))
+	if from == "" {
+		from = DefaultCurrency
+	}
+	if to == "" {
+		to = DefaultCurrency
+	}
+	if from == to {
+		return FXSnapshot{Rate: decimal.NewFromInt(1)}, nil
+	}
+	row, err := s.Store.LatestRate(ctx, from, to, at)
+	if err != nil {
+		if isNoRows(err) {
+			return FXSnapshot{}, ErrPriceUnavailable
+		}
+		return FXSnapshot{}, err
+	}
+	if row.Rate.LessThanOrEqual(zero) {
+		return FXSnapshot{}, ErrPriceUnavailable
+	}
+	return FXSnapshot{ID: row.ID, Rate: row.Rate}, nil
+}
+
+type QuoteReq struct {
+	PublicModel      string `json:"public_model"`
+	TenantID         int64  `json:"tenant_id"`
+	PricePlanID      int64  `json:"price_plan_id"`
+	PromptTokens     int64  `json:"prompt_tokens"`
+	CompletionTokens int64  `json:"completion_tokens"`
+	CacheReadTokens  int64  `json:"cache_read_tokens"`
+	CacheWriteTokens int64  `json:"cache_write_tokens"`
+	ReasoningTokens  int64  `json:"reasoning_tokens"`
+	ToolCallCount    int64  `json:"tool_call_count"`
+	OccurredAt       string `json:"occurred_at"`
+	PeriodSettled    int64  `json:"period_settled_tokens"`
+}
+
+type QuoteDTO struct {
+	CostReal       string       `json:"cost_real"`
+	Currency       string       `json:"currency"`
+	ListAmount     string       `json:"list_amount"`
+	ListCurrency   string       `json:"list_currency"`
+	FXRate         string       `json:"fx_rate"`
+	Lines          []RatingLine `json:"lines"`
+	BillableTokens int64        `json:"billable_tokens"`
+	PricePlanID    int64        `json:"price_plan_id"`
+	PriceVersion   int          `json:"price_version"`
+}
+
+func (s *Service) Quote(ctx context.Context, in QuoteReq) (QuoteDTO, error) {
+	at := s.now()
+	if strings.TrimSpace(in.OccurredAt) != "" {
+		parsed, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(in.OccurredAt))
+		if err != nil {
+			parsed, err = time.Parse(time.RFC3339, strings.TrimSpace(in.OccurredAt))
+		}
+		if err != nil {
+			return QuoteDTO{}, fmt.Errorf("%w: occurred_at", ErrInvalidRules)
+		}
+		at = parsed
+	}
+	var price PricePlan
+	var err error
+	if in.PricePlanID > 0 {
+		price, err = s.Store.GetPrice(ctx, in.PricePlanID)
+	} else {
+		model := strings.TrimSpace(in.PublicModel)
+		if model == "" {
+			return QuoteDTO{}, ErrInvalidModel
+		}
+		price, err = s.Store.EffectivePrice(ctx, model, in.TenantID, at)
+	}
+	if err != nil {
+		if isNoRows(err) {
+			return QuoteDTO{}, ErrPriceUnavailable
+		}
+		return QuoteDTO{}, err
+	}
+	profile := RatingProfile{BillingCycle: "monthly", SettlementCurrency: DefaultCurrency, Timezone: defaultTimezone}
+	if in.TenantID > 0 {
+		profile, err = s.Store.RatingProfile(ctx, in.TenantID)
+		if err != nil {
+			if isNoRows(err) {
+				return QuoteDTO{}, ErrPriceUnavailable
+			}
+			return QuoteDTO{}, err
+		}
+	}
+	if in.PeriodSettled < 0 {
+		return QuoteDTO{}, fmt.Errorf("%w: period_settled_tokens", ErrInvalidRules)
+	}
+	fx, err := s.resolveFX(ctx, price.Currency, profile.SettlementCurrency, at)
+	if err != nil {
+		return QuoteDTO{}, err
+	}
+	result, err := ComputeCharge(ChargeInput{
+		PromptTokens:     in.PromptTokens,
+		CompletionTokens: in.CompletionTokens,
+		CacheReadTokens:  in.CacheReadTokens,
+		CacheWriteTokens: in.CacheWriteTokens,
+		ReasoningTokens:  in.ReasoningTokens,
+		ToolCallCount:    in.ToolCallCount,
+		OccurredAt:       at,
+		Timezone:         profile.Timezone,
+	}, price.Snapshot(), fx, in.PeriodSettled, zero, false)
+	if err != nil {
+		return QuoteDTO{}, err
+	}
+	return QuoteDTO{
+		CostReal:       moneyString(result.CostReal),
+		Currency:       profile.SettlementCurrency,
+		ListAmount:     moneyString(result.ListAmount),
+		ListCurrency:   price.Currency,
+		FXRate:         result.FXRate.StringFixed(8),
+		Lines:          result.Lines,
+		BillableTokens: result.BillableTokens,
+		PricePlanID:    price.ID,
+		PriceVersion:   price.Version,
+	}, nil
+}
+
+func (s *Service) ResolvedPrices(ctx context.Context, tenantID int64) ([]PricePlan, error) {
+	now := s.now()
+	rows, err := s.Store.PublishedCandidates(ctx, tenantID, now)
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string]struct{}{}
+	out := make([]PricePlan, 0)
+	for _, row := range rows {
+		if _, ok := seen[row.PublicModel]; ok {
+			continue
+		}
+		seen[row.PublicModel] = struct{}{}
+		picked, ok := SelectPrice(rows, row.PublicModel, tenantID, now)
+		if ok {
+			out = append(out, picked)
+		}
+	}
+	return out, nil
+}
+
+type FXWrite struct {
+	FromCCY       string `json:"from_ccy"`
+	ToCCY         string `json:"to_ccy"`
+	Rate          string `json:"rate"`
+	EffectiveFrom string `json:"effective_from"`
+	Source        string `json:"source"`
+}
+
+func (s *Service) AppendRate(ctx context.Context, in FXWrite) (ExchangeRate, error) {
+	from := strings.ToUpper(strings.TrimSpace(in.FromCCY))
+	to := strings.ToUpper(strings.TrimSpace(in.ToCCY))
+	if len(from) < 3 || len(to) < 3 || from == to {
+		return ExchangeRate{}, ErrInvalidFX
+	}
+	rate, err := parseMoney(in.Rate)
+	if err != nil || !rate.GreaterThan(zero) {
+		return ExchangeRate{}, ErrInvalidFX
+	}
+	at, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(in.EffectiveFrom))
+	if err != nil {
+		at, err = time.Parse(time.RFC3339, strings.TrimSpace(in.EffectiveFrom))
+	}
+	if err != nil || at.IsZero() {
+		return ExchangeRate{}, fmt.Errorf("%w: effective_from", ErrInvalidFX)
+	}
+	source := strings.TrimSpace(in.Source)
+	if len(source) > 64 {
+		source = source[:64]
+	}
+	id, err := s.Store.InsertRate(ctx, ExchangeRate{
+		FromCCY:       from,
+		ToCCY:         to,
+		Rate:          rate,
+		EffectiveFrom: at,
+		Source:        source,
+	})
+	if err != nil {
+		if isDup(err) {
+			return ExchangeRate{}, fmt.Errorf("%w: duplicate effective_from", ErrInvalidFX)
+		}
+		return ExchangeRate{}, err
+	}
+	return s.Store.GetRate(ctx, id)
 }
 
 func MapRPCError(err error) (int, string) {
@@ -963,7 +1348,7 @@ func MapRPCError(err error) (int, string) {
 		return 503, err.Error()
 	case errors.Is(err, ErrAccountSuspended):
 		return 403, err.Error()
-	case errors.Is(err, ErrNotDraft), errors.Is(err, ErrAlreadyPublished), errors.Is(err, ErrNotPublished), errors.Is(err, ErrNotRetired), errors.Is(err, ErrInvalidAmount), errors.Is(err, ErrInvalidModel):
+	case errors.Is(err, ErrNotDraft), errors.Is(err, ErrAlreadyPublished), errors.Is(err, ErrNotPublished), errors.Is(err, ErrNotRetired), errors.Is(err, ErrInvalidAmount), errors.Is(err, ErrInvalidModel), errors.Is(err, ErrInvalidRules), errors.Is(err, ErrInvalidFX):
 		return 400, err.Error()
 	case errors.Is(err, ErrTestTopupDisabled):
 		return 410, err.Error()

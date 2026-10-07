@@ -21,7 +21,7 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-const captureLimit = 8 << 20
+const captureLimit = 1 << 20
 
 type Forwarder struct {
 	Client          *http.Client
@@ -58,12 +58,11 @@ func (f *Forwarder) Handle(c *gin.Context) {
 	}
 
 	body := gwctx.RawBody(c)
+	upstreamModel := ""
 	if target.UpstreamModel != "" && target.UpstreamModel != gwctx.PublicModel(c) {
-		rewritten, err := rewriteModel(body, target.UpstreamModel)
-		if err == nil {
-			body = rewritten
-		}
+		upstreamModel = target.UpstreamModel
 	}
+	body = prepareUpstreamBody(body, c.Request.URL.Path, upstreamModel)
 
 	timeout := f.Timeout
 	if target.TimeoutMs > 0 {
@@ -224,20 +223,16 @@ type limitedBuffer struct {
 }
 
 func (l *limitedBuffer) Write(p []byte) (int, error) {
-	if l.truncated {
+	if l == nil || l.limit <= 0 {
 		return len(p), nil
 	}
-	remain := l.limit - l.buf.Len()
-	if remain <= 0 {
+	_, _ = l.buf.Write(p)
+	overflow := l.buf.Len() - l.limit
+	if overflow > 0 {
+		_ = l.buf.Next(overflow)
 		l.truncated = true
-		return len(p), nil
 	}
-	if len(p) > remain {
-		_, _ = l.buf.Write(p[:remain])
-		l.truncated = true
-		return len(p), nil
-	}
-	return l.buf.Write(p)
+	return len(p), nil
 }
 
 func (l *limitedBuffer) bytes() []byte {
@@ -249,13 +244,47 @@ func (l *limitedBuffer) bytes() []byte {
 	return out
 }
 
-func rewriteModel(raw []byte, upstreamModel string) ([]byte, error) {
+// prepareUpstreamBody rewrites the upstream model and, on chat or completion streams,
+// asks the provider to send a usage frame. A stream without that frame is metered as zero tokens.
+func prepareUpstreamBody(raw []byte, path, upstreamModel string) []byte {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return raw
+	}
 	var obj map[string]any
 	if err := json.Unmarshal(raw, &obj); err != nil {
-		return nil, err
+		return raw
 	}
-	obj["model"] = upstreamModel
-	return json.Marshal(obj)
+	changed := false
+	if upstreamModel != "" {
+		if cur, _ := obj["model"].(string); cur != upstreamModel {
+			obj["model"] = upstreamModel
+			changed = true
+		}
+	}
+	if stream, _ := obj["stream"].(bool); stream && streamUsagePath(path) {
+		opts, _ := obj["stream_options"].(map[string]any)
+		if opts == nil {
+			opts = map[string]any{}
+		}
+		if on, _ := opts["include_usage"].(bool); !on {
+			opts["include_usage"] = true
+			obj["stream_options"] = opts
+			changed = true
+		}
+	}
+	if !changed {
+		return raw
+	}
+	out, err := json.Marshal(obj)
+	if err != nil {
+		return raw
+	}
+	return out
+}
+
+func streamUsagePath(path string) bool {
+	p := strings.ToLower(path)
+	return strings.Contains(p, "/chat/completions") || strings.HasSuffix(p, "/completions")
 }
 
 func copyHeaders(src http.Header, dst http.Header) {

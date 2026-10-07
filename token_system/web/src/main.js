@@ -90,7 +90,7 @@ const router = createRouter({
     { path: '/ledger', component: Ledger, meta: { caps: ['ledger.read'] } },
     { path: '/holds', component: Holds, meta: { caps: ['hold.read'] } },
     { path: '/credits', component: Credits, meta: { caps: ['credit.read'] } },
-    { path: '/prices', component: Prices, meta: { caps: ['price.read'] } },
+    { path: '/prices', component: Prices, meta: { caps: ['price.read', 'sku.read'] } },
     { path: '/recharges', component: Recharges, meta: { caps: ['recharge.read'] } },
     { path: '/payments', component: Payments, meta: { caps: ['recharge.read'] } },
     { path: '/orders', component: Orders, meta: { caps: ['order.read'] } },

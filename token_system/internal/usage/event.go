@@ -137,4 +137,30 @@ func (e *Event) Normalize() {
 	} else {
 		e.CreatedAt = e.CreatedAt.UTC()
 	}
+	e.AlignTokens()
+}
+
+// AlignTokens makes the stored total equal prompt + completion.
+// A provider that reports only total_tokens is recorded entirely as prompt, so the quantity is billed and the total still matches the split.
+func (e *Event) AlignTokens() {
+	if e == nil {
+		return
+	}
+	if e.PromptTokens < 0 {
+		e.PromptTokens = 0
+	}
+	if e.CompletionTokens < 0 {
+		e.CompletionTokens = 0
+	}
+	if e.TotalTokens < 0 {
+		e.TotalTokens = 0
+	}
+	sum := e.PromptTokens + e.CompletionTokens
+	if sum > 0 {
+		e.TotalTokens = sum
+		return
+	}
+	if e.TotalTokens > 0 {
+		e.PromptTokens = e.TotalTokens
+	}
 }

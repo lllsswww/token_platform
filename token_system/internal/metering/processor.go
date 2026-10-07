@@ -76,6 +76,13 @@ func Validate(ev usage.Event) error {
 	if ev.TenantID <= 0 {
 		return fmt.Errorf("%w: tenant_id", ErrInvalid)
 	}
+	if ev.PromptTokens < 0 || ev.CompletionTokens < 0 || ev.TotalTokens < 0 {
+		return fmt.Errorf("%w: negative tokens", ErrInvalid)
+	}
+	sum := ev.PromptTokens + ev.CompletionTokens
+	if sum > 0 && ev.TotalTokens != sum {
+		return fmt.Errorf("%w: token total", ErrInvalid)
+	}
 	return nil
 }
 

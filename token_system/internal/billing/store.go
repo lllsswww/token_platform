@@ -3,6 +3,7 @@ package billing
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -191,10 +192,7 @@ func (s *Store) ListSettleable(ctx context.Context, limit int) ([]Hold, error) {
 	if limit < 1 {
 		limit = 50
 	}
-	rows, err := s.DB.QueryContext(ctx, `
-		SELECT h.hold_id, h.account_id, h.tenant_id, h.request_id, IFNULL(h.model, ''),
-		       h.cost_est, h.cost_real, h.status, h.expire_at, h.created_at
-		FROM holds h
+	rows, err := s.DB.QueryContext(ctx, holdSelect+`
 		INNER JOIN usage_event e ON e.request_id = h.request_id
 		WHERE h.status = ?
 		ORDER BY h.created_at ASC
@@ -233,17 +231,7 @@ type UsageFact struct {
 	Extra            []byte
 	StatusCode       int
 	UsageIncomplete  bool
-}
-
-func (f UsageFact) tokenCount() int64 {
-	if f.TotalTokens > 0 {
-		return f.TotalTokens
-	}
-	n := f.PromptTokens + f.CompletionTokens
-	if n < 0 {
-		return 0
-	}
-	return n
+	CreatedAt        time.Time
 }
 
 func (s *Store) UsageFact(ctx context.Context, requestID string) (UsageFact, error) {
@@ -253,10 +241,10 @@ func (s *Store) UsageFact(ctx context.Context, requestID string) (UsageFact, err
 	var incomplete int
 	err := s.DB.QueryRowContext(ctx, `
 		SELECT prompt_tokens, completion_tokens, total_tokens, model, IFNULL(sku_code, ''), IFNULL(resource_id, ''),
-		       tenant_id, extra_usage, status_code, usage_incomplete
+		       tenant_id, extra_usage, status_code, usage_incomplete, created_at
 		FROM usage_event WHERE request_id = ?`, requestID).Scan(
 		&f.PromptTokens, &f.CompletionTokens, &f.TotalTokens, &model, &sku, &resource,
-		&f.TenantID, &extra, &f.StatusCode, &incomplete)
+		&f.TenantID, &extra, &f.StatusCode, &incomplete, &f.CreatedAt)
 	if err != nil {
 		return UsageFact{}, err
 	}
@@ -287,9 +275,18 @@ func (s *Store) SumCharges(ctx context.Context, tenantID int64, start, end time.
 	var amount sql.NullString
 	var tokens sql.NullInt64
 	err := s.DB.QueryRowContext(ctx, `
-		SELECT COALESCE(SUM(amount), 0), COALESCE(SUM(input_tokens + output_tokens), 0)
+		SELECT COALESCE(SUM(amount), 0),
+		       COALESCE((
+		         SELECT SUM(tok) FROM (
+		           SELECT MAX(input_tokens + output_tokens) AS tok
+		           FROM ledger
+		           WHERE tenant_id = ? AND type IN (?, ?, ?) AND status = ? AND created_at >= ? AND created_at < ?
+		           GROUP BY request_id
+		         ) per_request
+		       ), 0)
 		FROM ledger
 		WHERE tenant_id = ? AND type IN (?, ?, ?) AND status = ? AND created_at >= ? AND created_at < ?`,
+		tenantID, LedgerCharge, LedgerGiftCharge, LedgerBundleCharge, LedgerConfirmed, start, end,
 		tenantID, LedgerCharge, LedgerGiftCharge, LedgerBundleCharge, LedgerConfirmed, start, end).Scan(&amount, &tokens)
 	if err != nil {
 		return zero, 0, err
@@ -307,17 +304,22 @@ func (s *Store) SumCharges(ctx context.Context, tenantID int64, start, end time.
 
 func (s *Store) SumChargesByKind(ctx context.Context, tenantID int64, start, end time.Time) (token, compute, storage, network decimal.Decimal, tokens int64, err error) {
 	rows, err := s.DB.QueryContext(ctx, `
-		SELECT
-			CASE
-				WHEN request_id LIKE 'compute:%' THEN 'compute'
-				WHEN request_id LIKE 'storage:%' THEN 'storage'
-				WHEN request_id LIKE 'network:%' THEN 'network'
-				ELSE 'token'
-			END AS kind,
-			COALESCE(SUM(amount), 0),
-			COALESCE(SUM(input_tokens + output_tokens), 0)
-		FROM ledger
-		WHERE tenant_id = ? AND type IN (?, ?, ?) AND status = ? AND created_at >= ? AND created_at < ?
+		SELECT kind, COALESCE(SUM(amount), 0), COALESCE(SUM(tok), 0)
+		FROM (
+			SELECT
+				CASE
+					WHEN request_id LIKE 'compute:%' THEN 'compute'
+					WHEN request_id LIKE 'storage:%' THEN 'storage'
+					WHEN request_id LIKE 'network:%' THEN 'network'
+					ELSE 'token'
+				END AS kind,
+				request_id,
+				SUM(amount) AS amount,
+				MAX(input_tokens + output_tokens) AS tok
+			FROM ledger
+			WHERE tenant_id = ? AND type IN (?, ?, ?) AND status = ? AND created_at >= ? AND created_at < ?
+			GROUP BY kind, request_id
+		) per_request
 		GROUP BY kind`, tenantID, LedgerCharge, LedgerGiftCharge, LedgerBundleCharge, LedgerConfirmed, start, end)
 	if err != nil {
 		return zero, zero, zero, zero, 0, err
@@ -349,16 +351,20 @@ func (s *Store) SumChargesByKind(ctx context.Context, tenantID int64, start, end
 
 func (s *Store) SumChargesByModel(ctx context.Context, tenantID int64, start, end time.Time) ([]ChargeAgg, error) {
 	rows, err := s.DB.QueryContext(ctx, `
-		SELECT IFNULL(NULLIF(IFNULL(h.model, e.model), ''), '(unknown)') AS model,
-		       COALESCE(SUM(l.amount), 0),
-		       COALESCE(SUM(l.input_tokens + l.output_tokens), 0),
-		       COUNT(*)
-		FROM ledger l
-		LEFT JOIN holds h ON h.request_id = l.request_id
-		LEFT JOIN usage_event e ON e.request_id = l.request_id
-		WHERE l.tenant_id = ? AND l.type IN (?, ?, ?) AND l.status = ? AND l.created_at >= ? AND l.created_at < ?
+		SELECT model, COALESCE(SUM(amount), 0), COALESCE(SUM(tok), 0), COUNT(*)
+		FROM (
+			SELECT IFNULL(NULLIF(IFNULL(h.model, e.model), ''), '(unknown)') AS model,
+			       l.request_id,
+			       SUM(l.amount) AS amount,
+			       MAX(l.input_tokens + l.output_tokens) AS tok
+			FROM ledger l
+			LEFT JOIN holds h ON h.request_id = l.request_id
+			LEFT JOIN usage_event e ON e.request_id = l.request_id
+			WHERE l.tenant_id = ? AND l.type IN (?, ?, ?) AND l.status = ? AND l.created_at >= ? AND l.created_at < ?
+			GROUP BY model, l.request_id
+		) per_request
 		GROUP BY model
-		ORDER BY SUM(l.amount) DESC`,
+		ORDER BY SUM(amount) DESC`,
 		tenantID, LedgerCharge, LedgerGiftCharge, LedgerBundleCharge, LedgerConfirmed, start, end)
 	if err != nil {
 		return nil, err
@@ -383,6 +389,29 @@ func (s *Store) SumUsage(ctx context.Context, tenantID int64, start, end time.Ti
 		SELECT COALESCE(SUM(total_tokens), 0), COALESCE(SUM(request_count), 0)
 		FROM usage_record
 		WHERE tenant_id = ? AND period_start >= ? AND period_start < ?`,
+		tenantID, start, end).Scan(&tok, &req)
+	if err != nil {
+		return 0, 0, err
+	}
+	if tok.Valid {
+		tokens = tok.Int64
+	}
+	if req.Valid {
+		requests = req.Int64
+	}
+	return tokens, requests, nil
+}
+
+// SumChargeableUsage totals successful, complete usage events. Failed and incomplete
+// requests stay in usage_record for traffic stats, and are not compared with the ledger.
+func (s *Store) SumChargeableUsage(ctx context.Context, tenantID int64, start, end time.Time) (tokens, requests int64, err error) {
+	var tok, req sql.NullInt64
+	err = s.DB.QueryRowContext(ctx, `
+		SELECT COALESCE(SUM(total_tokens), 0), COUNT(*)
+		FROM usage_event
+		WHERE tenant_id = ? AND created_at >= ? AND created_at < ?
+		  AND status_code >= 200 AND status_code < 400
+		  AND usage_incomplete = 0`,
 		tenantID, start, end).Scan(&tok, &req)
 	if err != nil {
 		return 0, 0, err
@@ -523,8 +552,18 @@ func (s *Store) ListTopups(ctx context.Context, tenantID int64, limit int) ([]Te
 	return out, rows.Err()
 }
 
-func (s *Store) EffectivePrice(ctx context.Context, model string, at time.Time) (PricePlan, error) {
-	return s.latestPrice(ctx, "public_model", model, at)
+func (s *Store) EffectivePrice(ctx context.Context, model string, tenantID int64, at time.Time) (PricePlan, error) {
+	model = strings.TrimSpace(model)
+	if tenantID > 0 {
+		p, err := s.latestScoped(ctx, "public_model", model, tenantID, at)
+		if err == nil {
+			return p, nil
+		}
+		if !isNoRows(err) {
+			return PricePlan{}, err
+		}
+	}
+	return s.latestList(ctx, "public_model", model, at)
 }
 
 func (s *Store) EffectivePriceBySKU(ctx context.Context, skuCode string, at time.Time) (PricePlan, error) {
@@ -532,21 +571,35 @@ func (s *Store) EffectivePriceBySKU(ctx context.Context, skuCode string, at time
 	if skuCode == "" {
 		return PricePlan{}, sql.ErrNoRows
 	}
-	return s.latestPrice(ctx, "sku_code", skuCode, at)
+	return s.latestList(ctx, "sku_code", skuCode, at)
 }
 
-func (s *Store) latestPrice(ctx context.Context, col, value string, at time.Time) (PricePlan, error) {
+func (s *Store) latestList(ctx context.Context, col, value string, at time.Time) (PricePlan, error) {
 	if col != "public_model" && col != "sku_code" {
 		return PricePlan{}, fmt.Errorf("invalid price lookup column")
 	}
-	q := `
-		SELECT id, public_model, IFNULL(sku_code, ''), currency, input_price, output_price, unit_price,
-		       version, status, effective_from, created_at, updated_at
-		FROM price_plan
-		WHERE ` + col + ` = ? AND status = ? AND effective_from IS NOT NULL AND effective_from <= ?
+	q := priceSelect + `
+		WHERE ` + col + ` = ? AND status = ? AND tenant_id IS NULL
+		  AND effective_from IS NOT NULL AND effective_from <= ?
 		ORDER BY effective_from DESC, version DESC
 		LIMIT 1`
 	return scanPrice(s.DB.QueryRowContext(ctx, q, value, PricePublished, at))
+}
+
+func (s *Store) latestScoped(ctx context.Context, col, value string, tenantID int64, at time.Time) (PricePlan, error) {
+	if col != "public_model" && col != "sku_code" {
+		return PricePlan{}, fmt.Errorf("invalid price lookup column")
+	}
+	q := priceSelect + `
+		WHERE ` + col + ` = ? AND tenant_id = ? AND status = ?
+		  AND effective_from IS NOT NULL AND effective_from <= ?
+		ORDER BY effective_from DESC, version DESC
+		LIMIT 1`
+	return scanPrice(s.DB.QueryRowContext(ctx, q, value, tenantID, PricePublished, at))
+}
+
+func (s *Store) latestPrice(ctx context.Context, col, value string, at time.Time) (PricePlan, error) {
+	return s.latestList(ctx, col, value, at)
 }
 
 func (s *Store) ListPrices(ctx context.Context, model, status string) ([]PricePlan, error) {
@@ -581,9 +634,11 @@ func (s *Store) GetPrice(ctx context.Context, id int64) (PricePlan, error) {
 	return scanPrice(s.DB.QueryRowContext(ctx, priceSelect+` WHERE id = ?`, id))
 }
 
-func (s *Store) NextPriceVersion(ctx context.Context, model string) (int, error) {
+func (s *Store) NextPriceVersion(ctx context.Context, model string, tenantID int64) (int, error) {
 	var n sql.NullInt64
-	err := s.DB.QueryRowContext(ctx, `SELECT MAX(version) FROM price_plan WHERE public_model = ?`, model).Scan(&n)
+	err := s.DB.QueryRowContext(ctx, `
+		SELECT MAX(version) FROM price_plan
+		WHERE public_model = ? AND IFNULL(tenant_id, 0) = ?`, model, tenantID).Scan(&n)
 	if err != nil {
 		return 0, err
 	}
@@ -595,10 +650,10 @@ func (s *Store) NextPriceVersion(ctx context.Context, model string) (int, error)
 
 func (s *Store) InsertDraft(ctx context.Context, p PricePlan) (int64, error) {
 	res, err := s.DB.ExecContext(ctx, `
-		INSERT INTO price_plan (public_model, sku_code, currency, input_price, output_price, unit_price, version, status)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		p.PublicModel, nullIfEmpty(p.SKUCode), p.Currency, p.InputPrice.StringFixed(8), p.OutputPrice.StringFixed(8),
-		nullDecimal(p.HasUnit, p.UnitPrice), p.Version, PriceDraft)
+		INSERT INTO price_plan (public_model, sku_code, tenant_id, currency, input_price, output_price, unit_price, rules, version, status)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		p.PublicModel, nullIfEmpty(p.SKUCode), nullTenant(p.TenantID), p.Currency, p.InputPrice.StringFixed(8), p.OutputPrice.StringFixed(8),
+		nullDecimal(p.HasUnit, p.UnitPrice), nullJSON(p.Rules), p.Version, PriceDraft)
 	if err != nil {
 		return 0, err
 	}
@@ -608,10 +663,10 @@ func (s *Store) InsertDraft(ctx context.Context, p PricePlan) (int64, error) {
 func (s *Store) UpdateDraft(ctx context.Context, p PricePlan) error {
 	res, err := s.DB.ExecContext(ctx, `
 		UPDATE price_plan
-		SET sku_code = ?, currency = ?, input_price = ?, output_price = ?, unit_price = ?
+		SET sku_code = ?, currency = ?, input_price = ?, output_price = ?, unit_price = ?, rules = ?
 		WHERE id = ? AND status = ?`,
 		nullIfEmpty(p.SKUCode), p.Currency, p.InputPrice.StringFixed(8), p.OutputPrice.StringFixed(8),
-		nullDecimal(p.HasUnit, p.UnitPrice), p.ID, PriceDraft)
+		nullDecimal(p.HasUnit, p.UnitPrice), nullJSON(p.Rules), p.ID, PriceDraft)
 	if err != nil {
 		return err
 	}
@@ -672,18 +727,19 @@ const accountSelect = `
 
 const holdSelect = `
 	SELECT h.hold_id, h.account_id, h.tenant_id, h.request_id, IFNULL(h.model, ''),
+	       IFNULL(h.price_plan_id, 0), IFNULL(h.exchange_rate_id, 0),
 	       h.cost_est, h.cost_real, h.status, h.expire_at, h.created_at
 	FROM holds h`
 
 const ledgerSelect = `
 	SELECT l.id, l.account_id, l.tenant_id, IFNULL(l.request_id, ''), IFNULL(l.hold_id, ''),
 	       l.type, l.amount, l.currency, l.input_tokens, l.output_tokens,
-	       IFNULL(l.price_version, 0), l.status, l.created_at
+	       IFNULL(l.price_version, 0), IFNULL(l.price_plan_id, 0), l.rating_detail, l.status, l.created_at
 	FROM ledger l`
 
 const priceSelect = `
 	SELECT id, public_model, IFNULL(sku_code, ''), currency, input_price, output_price, unit_price,
-	       version, status, effective_from, created_at, updated_at
+	       version, status, effective_from, created_at, updated_at, IFNULL(tenant_id, 0), rules
 	FROM price_plan`
 
 type scanner interface {
@@ -714,6 +770,7 @@ func scanHold(sc scanner) (Hold, error) {
 	var h Hold
 	var real sql.NullString
 	err := sc.Scan(&h.HoldID, &h.AccountID, &h.TenantID, &h.RequestID, &h.Model,
+		&h.PricePlanID, &h.ExchangeRateID,
 		decimalScan(&h.CostEst), &real, &h.Status, &h.ExpireAt, &h.CreatedAt)
 	if err != nil {
 		return Hold{}, err
@@ -727,19 +784,27 @@ func scanHold(sc scanner) (Hold, error) {
 
 func scanLedger(sc scanner) (Ledger, error) {
 	var l Ledger
+	var detail sql.NullString
 	err := sc.Scan(&l.ID, &l.AccountID, &l.TenantID, &l.RequestID, &l.HoldID,
 		&l.Type, decimalScan(&l.Amount), &l.Currency, &l.InputTokens, &l.OutputTokens,
-		&l.PriceVersion, &l.Status, &l.CreatedAt)
-	return l, err
+		&l.PriceVersion, &l.PricePlanID, &detail, &l.Status, &l.CreatedAt)
+	if err != nil {
+		return Ledger{}, err
+	}
+	if detail.Valid && strings.TrimSpace(detail.String) != "" && detail.String != "null" {
+		l.RatingDetail = json.RawMessage(detail.String)
+	}
+	return l, nil
 }
 
 func scanPrice(sc scanner) (PricePlan, error) {
 	var p PricePlan
 	var unit sql.NullString
 	var eff sql.NullTime
+	var rules sql.NullString
 	err := sc.Scan(&p.ID, &p.PublicModel, &p.SKUCode, &p.Currency,
 		decimalScan(&p.InputPrice), decimalScan(&p.OutputPrice), &unit,
-		&p.Version, &p.Status, &eff, &p.CreatedAt, &p.UpdatedAt)
+		&p.Version, &p.Status, &eff, &p.CreatedAt, &p.UpdatedAt, &p.TenantID, &rules)
 	if err != nil {
 		return PricePlan{}, err
 	}
@@ -750,6 +815,9 @@ func scanPrice(sc scanner) (PricePlan, error) {
 	if eff.Valid {
 		p.EffectiveFrom = eff.Time
 		p.HasEffective = true
+	}
+	if rules.Valid && strings.TrimSpace(rules.String) != "" && rules.String != "null" {
+		p.Rules = json.RawMessage(rules.String)
 	}
 	return p, nil
 }
@@ -792,6 +860,201 @@ func nullDecimal(ok bool, d decimal.Decimal) any {
 		return nil
 	}
 	return d.StringFixed(8)
+}
+
+func nullTenant(id int64) any {
+	if id <= 0 {
+		return nil
+	}
+	return id
+}
+
+func nullJSON(raw json.RawMessage) any {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return nil
+	}
+	return trimmed
+}
+
+func nullID(id int64) any {
+	if id <= 0 {
+		return nil
+	}
+	return id
+}
+
+func (s *Store) RatingProfile(ctx context.Context, tenantID int64) (RatingProfile, error) {
+	var p RatingProfile
+	err := s.DB.QueryRowContext(ctx, `
+		SELECT IFNULL(billing_cycle, 'monthly'), IFNULL(settlement_currency, 'CNY'), IFNULL(timezone, 'Asia/Shanghai')
+		FROM tenant WHERE id = ?`, tenantID).Scan(&p.BillingCycle, &p.SettlementCurrency, &p.Timezone)
+	if err != nil {
+		return RatingProfile{}, err
+	}
+	p.SettlementCurrency = strings.ToUpper(strings.TrimSpace(p.SettlementCurrency))
+	if p.SettlementCurrency == "" {
+		p.SettlementCurrency = DefaultCurrency
+	}
+	p.Timezone = strings.TrimSpace(p.Timezone)
+	if p.Timezone == "" {
+		p.Timezone = defaultTimezone
+	}
+	return p, nil
+}
+
+func (s *Store) TenantExists(ctx context.Context, tenantID int64) (bool, error) {
+	var n int
+	err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM tenant WHERE id = ?`, tenantID).Scan(&n)
+	return n > 0, err
+}
+
+func (s *Store) LockSettled(ctx context.Context, tx *sql.Tx, tenantID int64, model string, start, end time.Time) (int64, error) {
+	if _, err := tx.ExecContext(ctx, `
+		INSERT IGNORE INTO rating_accumulator (tenant_id, public_model, period_start, period_end, settled_tokens, version)
+		VALUES (?, ?, ?, ?, 0, 0)`, tenantID, model, start, end); err != nil {
+		return 0, err
+	}
+	var n int64
+	err := tx.QueryRowContext(ctx, `
+		SELECT settled_tokens FROM rating_accumulator
+		WHERE tenant_id = ? AND public_model = ? AND period_start = ?
+		FOR UPDATE`, tenantID, model, start).Scan(&n)
+	return n, err
+}
+
+func (s *Store) ReadSettled(ctx context.Context, tenantID int64, model string, start time.Time) (int64, error) {
+	var n sql.NullInt64
+	err := s.DB.QueryRowContext(ctx, `
+		SELECT settled_tokens FROM rating_accumulator
+		WHERE tenant_id = ? AND public_model = ? AND period_start = ?`, tenantID, model, start).Scan(&n)
+	if err != nil {
+		if isNoRows(err) {
+			return 0, nil
+		}
+		return 0, err
+	}
+	if !n.Valid {
+		return 0, nil
+	}
+	return n.Int64, nil
+}
+
+func (s *Store) AddSettled(ctx context.Context, tx *sql.Tx, tenantID int64, model string, start time.Time, delta int64) error {
+	if delta <= 0 {
+		return nil
+	}
+	res, err := tx.ExecContext(ctx, `
+		UPDATE rating_accumulator
+		SET settled_tokens = settled_tokens + ?, version = version + 1
+		WHERE tenant_id = ? AND public_model = ? AND period_start = ?`,
+		delta, tenantID, model, start)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return fmt.Errorf("rating accumulator missing")
+	}
+	return nil
+}
+
+func (s *Store) LatestRate(ctx context.Context, from, to string, at time.Time) (ExchangeRate, error) {
+	return scanRate(s.DB.QueryRowContext(ctx, `
+		SELECT id, from_ccy, to_ccy, rate, effective_from, source, status, created_at
+		FROM exchange_rate
+		WHERE from_ccy = ? AND to_ccy = ? AND status = ? AND effective_from <= ?
+		ORDER BY effective_from DESC, id DESC
+		LIMIT 1`, from, to, PricePublished, at))
+}
+
+func (s *Store) GetRate(ctx context.Context, id int64) (ExchangeRate, error) {
+	return scanRate(s.DB.QueryRowContext(ctx, `
+		SELECT id, from_ccy, to_ccy, rate, effective_from, source, status, created_at
+		FROM exchange_rate WHERE id = ?`, id))
+}
+
+func (s *Store) ListRates(ctx context.Context) ([]ExchangeRate, error) {
+	rows, err := s.DB.QueryContext(ctx, `
+		SELECT id, from_ccy, to_ccy, rate, effective_from, source, status, created_at
+		FROM exchange_rate ORDER BY effective_from DESC, id DESC LIMIT 200`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]ExchangeRate, 0)
+	for rows.Next() {
+		r, err := scanRate(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) InsertRate(ctx context.Context, r ExchangeRate) (int64, error) {
+	res, err := s.DB.ExecContext(ctx, `
+		INSERT INTO exchange_rate (from_ccy, to_ccy, rate, effective_from, source, status)
+		VALUES (?, ?, ?, ?, ?, ?)`,
+		r.FromCCY, r.ToCCY, r.Rate.StringFixed(8), r.EffectiveFrom, r.Source, PricePublished)
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
+}
+
+func (s *Store) ListRatingDetails(ctx context.Context, tenantID int64, start, end time.Time) ([]json.RawMessage, error) {
+	rows, err := s.DB.QueryContext(ctx, `
+		SELECT MIN(rating_detail)
+		FROM ledger
+		WHERE tenant_id = ? AND type IN (?, ?, ?) AND status = ?
+		  AND created_at >= ? AND created_at < ?
+		  AND rating_detail IS NOT NULL
+		GROUP BY request_id
+		ORDER BY MIN(id) ASC`,
+		tenantID, LedgerCharge, LedgerGiftCharge, LedgerBundleCharge, LedgerConfirmed, start, end)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]json.RawMessage, 0)
+	for rows.Next() {
+		var raw sql.NullString
+		if err := rows.Scan(&raw); err != nil {
+			return nil, err
+		}
+		if raw.Valid && strings.TrimSpace(raw.String) != "" && raw.String != "null" {
+			out = append(out, json.RawMessage(raw.String))
+		}
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) PublishedCandidates(ctx context.Context, tenantID int64, at time.Time) ([]PricePlan, error) {
+	q := priceSelect + `
+		WHERE status = ? AND effective_from IS NOT NULL AND effective_from <= ?
+		  AND (tenant_id IS NULL OR tenant_id = ?)`
+	rows, err := s.DB.QueryContext(ctx, q, PricePublished, at, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]PricePlan, 0)
+	for rows.Next() {
+		p, err := scanPrice(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+func scanRate(sc scanner) (ExchangeRate, error) {
+	var r ExchangeRate
+	err := sc.Scan(&r.ID, &r.FromCCY, &r.ToCCY, decimalScan(&r.Rate), &r.EffectiveFrom, &r.Source, &r.Status, &r.CreatedAt)
+	return r, err
 }
 
 func isDup(err error) bool {

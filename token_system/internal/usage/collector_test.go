@@ -177,6 +177,23 @@ func TestCollectorParentMergesSteps(t *testing.T) {
 	}
 }
 
+func TestCollectorKeepsCacheSubset(t *testing.T) {
+	mem := NewMemoryEmitter()
+	col := NewCollector(mem)
+	col.OnComplete(CompleteInfo{
+		RequestID:  "cache-1",
+		StatusCode: 200,
+		Body:       []byte(`{"usage":{"prompt_tokens":100,"completion_tokens":8,"total_tokens":108,"prompt_tokens_details":{"cached_tokens":30},"completion_tokens_details":{"reasoning_tokens":2}}}`),
+	})
+	ev, ok := mem.Last()
+	if !ok || ev.PromptTokens != 100 || ev.TotalTokens != 108 || ev.UsageIncomplete {
+		t.Fatalf("%+v ok=%v", ev, ok)
+	}
+	if !strings.Contains(string(ev.ExtraUsage), `"cache_read_tokens":30`) || !strings.Contains(string(ev.ExtraUsage), `"reasoning_tokens":2`) {
+		t.Fatalf("extra=%s", ev.ExtraUsage)
+	}
+}
+
 func TestCollectorParentMergesStepsOnFailure(t *testing.T) {
 	mem := NewMemoryEmitter()
 	steps := NewMemorySteps()

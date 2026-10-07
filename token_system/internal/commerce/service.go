@@ -831,6 +831,7 @@ func (s *Service) withRecon(ctx context.Context, b Bill) Bill {
 	}
 	b.Recon = s.ReconcileBill(ctx, b.BillNo)
 	b.ReconciliationStatus = b.Recon.Status
+	s.attachRatings(ctx, &b)
 	return b
 }
 
@@ -886,14 +887,14 @@ func (s *Service) ReconcileBill(ctx context.Context, billNo string) ReconSnapsho
 
 func (s *Service) computeRecon(ctx context.Context, b Bill) ReconSnapshot {
 	ledgerAmt, ledgerTok, _ := s.Billing.Store.SumCharges(ctx, b.TenantID, b.PeriodStart, b.PeriodEnd)
-	usageTok, usageReq, _ := s.Billing.Store.SumUsage(ctx, b.TenantID, b.PeriodStart, b.PeriodEnd)
+	usageTok, usageReq, _ := s.Billing.Store.SumChargeableUsage(ctx, b.TenantID, b.PeriodStart, b.PeriodEnd)
 	amtGap := ledgerAmt.Sub(b.TotalAmount).Abs()
 	tokGap := ledgerTok - usageTok
 	if tokGap < 0 {
 		tokGap = -tokGap
 	}
 	status := ReconMatched
-	if amtGap.GreaterThan(s.gapLimit()) {
+	if amtGap.GreaterThan(s.gapLimit()) || tokGap != 0 {
 		status = ReconMismatched
 	}
 	return ReconSnapshot{
@@ -917,6 +918,18 @@ func (s *Service) AttachRecon(ctx context.Context, b *Bill) {
 	if b.Recon.Status != "" {
 		b.ReconciliationStatus = b.Recon.Status
 	}
+	s.attachRatings(ctx, b)
+}
+
+func (s *Service) attachRatings(ctx context.Context, b *Bill) {
+	if b == nil || s.Billing == nil || s.Billing.Store == nil || b.TenantID <= 0 || b.PeriodStart.IsZero() {
+		return
+	}
+	rows, err := s.Billing.Store.ListRatingDetails(ctx, b.TenantID, b.PeriodStart, b.PeriodEnd)
+	if err != nil {
+		return
+	}
+	b.Ratings = rows
 }
 
 func billNeedsCollection(mode string, total decimal.Decimal) bool {

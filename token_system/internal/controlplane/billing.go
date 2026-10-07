@@ -319,6 +319,53 @@ func (s *Server) deletePrice(c *gin.Context) {
 	c.JSON(http.StatusOK, out)
 }
 
+func (s *Server) quotePrice(c *gin.Context) {
+	cli := s.requireBilling(c)
+	if cli == nil {
+		return
+	}
+	var in billing.QuoteReq
+	if err := c.ShouldBindJSON(&in); err != nil {
+		fail(c, http.StatusBadRequest, "invalid json")
+		return
+	}
+	if id, ok := s.scopeTenantID(c); ok {
+		in.TenantID = id
+	}
+	var out billing.QuoteDTO
+	if err := cli.Post(c.Request.Context(), "/internal/v1/price-plans/quote", in, &out); err != nil {
+		failBilling(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}
+
+func (s *Server) effectivePrices(c *gin.Context) {
+	s.proxyBillingGet(c, "/internal/v1/price-plans/effective", true)
+}
+
+func (s *Server) listFX(c *gin.Context) {
+	s.proxyBillingGet(c, "/internal/v1/exchange-rates", false)
+}
+
+func (s *Server) createFX(c *gin.Context) {
+	cli := s.requireBilling(c)
+	if cli == nil {
+		return
+	}
+	var in billing.FXWrite
+	if err := c.ShouldBindJSON(&in); err != nil {
+		fail(c, http.StatusBadRequest, "invalid json")
+		return
+	}
+	var out billing.ExchangeRateDTO
+	if err := cli.Post(c.Request.Context(), "/internal/v1/exchange-rates", in, &out); err != nil {
+		failBilling(c, err)
+		return
+	}
+	c.JSON(http.StatusCreated, out)
+}
+
 func (s *Server) proxyBillingGet(c *gin.Context, path string, scoped bool) {
 	cli := s.requireBilling(c)
 	if cli == nil {
@@ -363,7 +410,7 @@ func failBilling(c *gin.Context, err error) {
 		fail(c, http.StatusPaymentRequired, err.Error())
 	case errors.Is(err, billing.ErrCreditLimitExceeded):
 		c.JSON(http.StatusForbidden, gin.H{"error": err.Error(), "code": "CREDIT_LIMIT_EXCEEDED"})
-	case errors.Is(err, billing.ErrInvalidAmount), errors.Is(err, billing.ErrInvalidModel), errors.Is(err, billing.ErrNotDraft), errors.Is(err, billing.ErrAlreadyPublished), errors.Is(err, billing.ErrNotPublished), errors.Is(err, billing.ErrNotRetired):
+	case errors.Is(err, billing.ErrInvalidAmount), errors.Is(err, billing.ErrInvalidModel), errors.Is(err, billing.ErrInvalidRules), errors.Is(err, billing.ErrInvalidFX), errors.Is(err, billing.ErrNotDraft), errors.Is(err, billing.ErrAlreadyPublished), errors.Is(err, billing.ErrNotPublished), errors.Is(err, billing.ErrNotRetired):
 		fail(c, http.StatusBadRequest, err.Error())
 	case errors.Is(err, billing.ErrTestTopupDisabled):
 		fail(c, http.StatusGone, err.Error())

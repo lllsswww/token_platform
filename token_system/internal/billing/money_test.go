@@ -20,7 +20,10 @@ func TestComputeChargeCapsAtEstimate(t *testing.T) {
 	if !est.Equal(decimal.RequireFromString("6")) {
 		t.Fatalf("est=%s", est)
 	}
-	got := ComputeCharge(ChargeInput{PromptTokens: 2000, CompletionTokens: 2000}, price, est)
+	got, err := ComputeCharge(ChargeInput{PromptTokens: 2000, CompletionTokens: 2000}, price, FXSnapshot{Rate: decimal.NewFromInt(1)}, 0, est, true)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if !got.Capped || !got.CostReal.Equal(est) {
 		t.Fatalf("%+v", got)
 	}
@@ -35,7 +38,10 @@ func TestComputeChargeUnderEstimate(t *testing.T) {
 		OutputPrice: decimal.RequireFromString("2"),
 	}
 	est := decimal.RequireFromString("10")
-	got := ComputeCharge(ChargeInput{PromptTokens: 1000, CompletionTokens: 1000}, price, est)
+	got, err := ComputeCharge(ChargeInput{PromptTokens: 1000, CompletionTokens: 1000}, price, FXSnapshot{Rate: decimal.NewFromInt(1)}, 0, est, true)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if got.Capped || !got.CostReal.Equal(decimal.RequireFromString("3")) {
 		t.Fatalf("%+v", got)
 	}
@@ -46,7 +52,10 @@ func TestComputeChargeNoFloat(t *testing.T) {
 		InputPrice:  decimal.RequireFromString("0.002"),
 		OutputPrice: decimal.RequireFromString("0.008"),
 	}
-	got := ComputeCharge(ChargeInput{PromptTokens: 333, CompletionTokens: 667}, price, decimal.RequireFromString("1"))
+	got, err := ComputeCharge(ChargeInput{PromptTokens: 333, CompletionTokens: 667}, price, FXSnapshot{Rate: decimal.NewFromInt(1)}, 0, decimal.RequireFromString("1"), true)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if got.CostReal.IsNegative() {
 		t.Fatal(got.CostReal)
 	}

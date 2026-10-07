@@ -24,6 +24,13 @@ func (s *Store) migrateColumns() error {
 		{"order_item", "resource_instance_id", "ALTER TABLE order_item ADD COLUMN resource_instance_id VARCHAR(64) NULL"},
 		{"price_plan", "sku_code", "ALTER TABLE price_plan ADD COLUMN sku_code VARCHAR(64) NULL"},
 		{"price_plan", "unit_price", "ALTER TABLE price_plan ADD COLUMN unit_price DECIMAL(20,8) NULL"},
+		{"price_plan", "rules", "ALTER TABLE price_plan ADD COLUMN rules JSON NULL"},
+		{"price_plan", "tenant_id", "ALTER TABLE price_plan ADD COLUMN tenant_id BIGINT NULL"},
+		{"holds", "price_plan_id", "ALTER TABLE holds ADD COLUMN price_plan_id BIGINT NULL"},
+		{"holds", "exchange_rate_id", "ALTER TABLE holds ADD COLUMN exchange_rate_id BIGINT NULL"},
+		{"ledger", "price_plan_id", "ALTER TABLE ledger ADD COLUMN price_plan_id BIGINT NULL"},
+		{"ledger", "rating_detail", "ALTER TABLE ledger ADD COLUMN rating_detail JSON NULL"},
+		{"tenant", "timezone", "ALTER TABLE tenant ADD COLUMN timezone VARCHAR(64) NOT NULL DEFAULT 'Asia/Shanghai'"},
 		{"token", "allowed_models", "ALTER TABLE token ADD COLUMN allowed_models JSON NULL"},
 		{"token", "ip_allowlist", "ALTER TABLE token ADD COLUMN ip_allowlist JSON NULL"},
 		{"token", "rotated_from_id", "ALTER TABLE token ADD COLUMN rotated_from_id BIGINT NULL"},
@@ -98,7 +105,70 @@ func (s *Store) migrateColumns() error {
 	if err := s.ensureNotifyDestination(); err != nil {
 		return err
 	}
+	if err := s.ensurePricingTables(); err != nil {
+		return err
+	}
 	return s.relaxKBPublicModel()
+}
+
+func (s *Store) ensurePricingTables() error {
+	stmts := []string{
+		`CREATE TABLE IF NOT EXISTS exchange_rate (
+		  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+		  from_ccy VARCHAR(8) NOT NULL,
+		  to_ccy VARCHAR(8) NOT NULL,
+		  rate DECIMAL(20,8) NOT NULL,
+		  effective_from DATETIME(3) NOT NULL,
+		  source VARCHAR(64) NOT NULL DEFAULT '',
+		  status VARCHAR(16) NOT NULL DEFAULT 'published',
+		  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+		  UNIQUE KEY uk_fx_pair_from (from_ccy, to_ccy, effective_from)
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+		`CREATE TABLE IF NOT EXISTS rating_accumulator (
+		  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+		  tenant_id BIGINT NOT NULL,
+		  public_model VARCHAR(128) NOT NULL,
+		  period_start DATETIME(3) NOT NULL,
+		  period_end DATETIME(3) NOT NULL,
+		  settled_tokens BIGINT NOT NULL DEFAULT 0,
+		  version BIGINT NOT NULL DEFAULT 0,
+		  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+		  UNIQUE KEY uk_rating_acc (tenant_id, public_model, period_start)
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+	}
+	for _, stmt := range stmts {
+		if _, err := s.DB.Exec(stmt); err != nil {
+			return fmt.Errorf("migrate pricing table: %w", err)
+		}
+	}
+	hasKey, err := s.hasColumn("price_plan", "tenant_key")
+	if err != nil {
+		return err
+	}
+	if !hasKey {
+		if _, err := s.DB.Exec(`ALTER TABLE price_plan ADD COLUMN tenant_key BIGINT AS (IFNULL(tenant_id, 0)) STORED`); err != nil {
+			return fmt.Errorf("migrate price_plan.tenant_key: %w", err)
+		}
+	}
+	hasNew, err := s.hasIndex("price_plan", "uk_price_plan_model_tenant_version")
+	if err != nil {
+		return err
+	}
+	if !hasNew {
+		if _, err := s.DB.Exec(`ALTER TABLE price_plan ADD UNIQUE KEY uk_price_plan_model_tenant_version (public_model, tenant_key, version)`); err != nil {
+			return fmt.Errorf("migrate price_plan unique: %w", err)
+		}
+	}
+	hasOld, err := s.hasIndex("price_plan", "uk_price_plan_model_version")
+	if err != nil {
+		return err
+	}
+	if hasOld {
+		if _, err := s.DB.Exec(`ALTER TABLE price_plan DROP INDEX uk_price_plan_model_version`); err != nil {
+			return fmt.Errorf("migrate price_plan drop old unique: %w", err)
+		}
+	}
+	return nil
 }
 
 func (s *Store) ensureNotifyDestination() error {

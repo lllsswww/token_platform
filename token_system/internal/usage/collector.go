@@ -120,7 +120,16 @@ func (c *Collector) OnComplete(info CompleteInfo) {
 		}
 		ev.UsageIncomplete = false
 	}
+	ev.AlignTokens()
 	extra := ExtraUsage{ReasoningTokens: got.ReasoningTokens, Steps: steps}
+	if got.CacheReadTokens > 0 {
+		v := got.CacheReadTokens
+		extra.CacheReadTokens = &v
+	}
+	if got.CacheWriteTokens > 0 {
+		v := got.CacheWriteTokens
+		extra.CacheWriteTokens = &v
+	}
 	if n := int64(len(steps)); n > 0 {
 		extra.StepCount = &n
 		var tools int64

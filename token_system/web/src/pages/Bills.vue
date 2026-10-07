@@ -113,8 +113,41 @@
             </table>
           </div>
 
+          <div v-if="ratingRows(detail).length">
+            <h2 class="section-label">批价明细</h2>
+            <p class="muted tiny">金额来自入账时记下的批价，这里不再乘价。</p>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>计费项</th>
+                    <th class="num">数量</th>
+                    <th class="num">单价</th>
+                    <th class="num">阶梯</th>
+                    <th class="num">时段</th>
+                    <th class="num">标价金额</th>
+                    <th class="num">结算</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <template v-for="(r, ri) in ratingRows(detail)" :key="'rt-' + ri">
+                    <tr v-for="(ln, i) in r.lines" :key="'rt-' + ri + '-' + i">
+                      <td>{{ meterLabel(ln.meter) }}</td>
+                      <td class="num mono">{{ ln.quantity }}</td>
+                      <td class="num mono">{{ ln.unit_price }}</td>
+                      <td class="num mono">{{ ln.tier_coef }}</td>
+                      <td class="num mono">{{ ln.time_coef }}</td>
+                      <td class="num money">{{ ln.list_amount }}</td>
+                      <td class="num money">{{ i === 0 ? r.cost_real : '' }}</td>
+                    </tr>
+                  </template>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
           <div v-if="detail.recon" class="recon-box" :class="detail.recon.matched ? 'ok' : 'err'">
-            <div><strong>用量 tokens</strong> {{ detail.recon.usage_tokens }}</div>
+            <div><strong>可结算用量</strong> {{ detail.recon.usage_tokens }}</div>
             <div><strong>流水 tokens</strong> {{ detail.recon.ledger_tokens }}</div>
             <div><strong>流水金额</strong> {{ formatMoney(detail.recon.ledger_amount) }}</div>
             <div><strong>账单金额</strong> {{ formatMoney(detail.recon.bill_amount) }}</div>
@@ -198,6 +231,30 @@ function formatTime(v) {
 
 function needsCollection(row) {
   return row?.billing_mode === 'postpay' && Number(row.total_amount) > 0 && row.status !== 'paid'
+}
+
+function ratingRows(detail) {
+  const rows = []
+  for (const raw of detail?.ratings || []) {
+    let doc = raw
+    if (typeof raw === 'string') {
+      try { doc = JSON.parse(raw) } catch { continue }
+    }
+    if (!doc || !Array.isArray(doc.lines) || !doc.lines.length) continue
+    rows.push(doc)
+  }
+  return rows
+}
+
+function meterLabel(meter) {
+  return {
+    input: '输入',
+    output: '输出',
+    cache_read: '缓存读',
+    cache_write: '缓存写',
+    reasoning: '推理',
+    tool_call: '工具调用',
+  }[meter] || meter || '—'
 }
 function statusLabel(s, row) {
   if (s === 'paid') return row?.billing_mode === 'postpay' ? '已收款' : '已核对'

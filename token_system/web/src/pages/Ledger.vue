@@ -48,22 +48,51 @@
           <tr v-if="!loading && items.length === 0">
             <td colspan="7" class="muted">还没有流水。成功请求会先 HOLD，结算后按赠送 → 套餐 → 现金拆成 GIFT_CHARGE / BUNDLE_CHARGE / CHARGE，再 RELEASE。</td>
           </tr>
-          <tr v-for="item in items" :key="item.id">
-            <td>{{ formatTime(item.created_at) }}</td>
-            <td><span class="badge" :class="typeClass(item.type)">{{ item.type }}</span></td>
-            <td class="num money" :class="amountClass(item.type)">{{ formatMoney(item.amount) }}</td>
-            <td class="muted">{{ item.currency }}</td>
-            <td class="num mono">{{ item.input_tokens }} + {{ item.output_tokens }}</td>
-            <td class="mono">{{ item.price_version || '—' }}</td>
-            <td>
-              <router-link
-                v-if="canUsage && item.request_id"
-                class="usage-link mono"
-                :to="{ path: '/usage', query: { request_id: item.request_id } }"
-              >{{ shortId(item.request_id) }}</router-link>
-              <span v-else class="mono">{{ shortId(item.request_id) }}</span>
-            </td>
-          </tr>
+          <template v-for="item in items" :key="item.id">
+            <tr>
+              <td>{{ formatTime(item.created_at) }}</td>
+              <td><span class="badge" :class="typeClass(item.type)">{{ item.type }}</span></td>
+              <td class="num money" :class="amountClass(item.type)">{{ formatMoney(item.amount) }}</td>
+              <td class="muted">{{ item.currency }}</td>
+              <td class="num mono">{{ item.input_tokens }} + {{ item.output_tokens }}</td>
+              <td class="mono">{{ item.price_version || '—' }}</td>
+              <td>
+                <router-link
+                  v-if="canUsage && item.request_id"
+                  class="usage-link mono"
+                  :to="{ path: '/usage', query: { request_id: item.request_id } }"
+                >{{ shortId(item.request_id) }}</router-link>
+                <span v-else class="mono">{{ shortId(item.request_id) }}</span>
+              </td>
+            </tr>
+            <tr v-if="ratingOf(item)">
+              <td colspan="7">
+                <p class="muted tiny">入账批价 · 结算 {{ ratingOf(item).cost_real }} · 标价 {{ ratingOf(item).list_amount }} {{ ratingOf(item).list_currency }} · 汇率 {{ ratingOf(item).fx_rate }}</p>
+                <table>
+                  <thead>
+                    <tr>
+                      <th>计费项</th>
+                      <th class="num">数量</th>
+                      <th class="num">单价</th>
+                      <th class="num">阶梯</th>
+                      <th class="num">时段</th>
+                      <th class="num">标价金额</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr v-for="(ln, i) in ratingOf(item).lines || []" :key="item.id + '-' + i">
+                      <td>{{ meterLabel(ln.meter) }}</td>
+                      <td class="num mono">{{ ln.quantity }}</td>
+                      <td class="num mono">{{ ln.unit_price }}</td>
+                      <td class="num mono">{{ ln.tier_coef }}</td>
+                      <td class="num mono">{{ ln.time_coef }}</td>
+                      <td class="num money">{{ ln.list_amount }}</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </td>
+            </tr>
+          </template>
         </tbody>
       </table>
     </div>
@@ -156,6 +185,27 @@ function amountClass(type) {
   if (type === 'HOLD') return 'amt-frozen'
   if (type === 'CHARGE' || type === 'GIFT_CHARGE' || type === 'BUNDLE_CHARGE' || type === 'TOPUP' || type === 'REFUND') return 'amt-available'
   return ''
+}
+
+function ratingOf(item) {
+  let raw = item?.rating_detail
+  if (!raw) return null
+  if (typeof raw === 'string') {
+    try { raw = JSON.parse(raw) } catch { return null }
+  }
+  if (!raw || typeof raw !== 'object' || !Array.isArray(raw.lines) || !raw.lines.length) return null
+  return raw
+}
+
+function meterLabel(meter) {
+  return {
+    input: '输入',
+    output: '输出',
+    cache_read: '缓存读',
+    cache_write: '缓存写',
+    reasoning: '推理',
+    tool_call: '工具调用',
+  }[meter] || meter || '—'
 }
 
 function query() {

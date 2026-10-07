@@ -3,6 +3,7 @@ package billing
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -55,53 +56,47 @@ func parseMoney(s string) (decimal.Decimal, error) {
 	return d.RoundBank(exp8), nil
 }
 
-func tokensCost(tokens int64, pricePerK decimal.Decimal) decimal.Decimal {
-	if tokens <= 0 || pricePerK.IsZero() {
-		return zero
-	}
-	return decimal.NewFromInt(tokens).Mul(pricePerK).Div(decimal.NewFromInt(TokenUnit)).RoundBank(exp8)
-}
-
 // PriceSnapshot is the published version used for both Freeze and Charge.
 type PriceSnapshot struct {
+	ID          int64
 	PublicModel string
 	Currency    string
 	InputPrice  decimal.Decimal
 	OutputPrice decimal.Decimal
 	Version     int
+	TenantID    int64
+	Rules       json.RawMessage
 }
 
 // ChargeInput is the usage side of the pure Charge function.
 type ChargeInput struct {
 	PromptTokens     int64
 	CompletionTokens int64
+	CacheReadTokens  int64
+	CacheWriteTokens int64
+	ReasoningTokens  int64
+	ToolCallCount    int64
+	OccurredAt       time.Time
+	Timezone         string
 }
 
 // ChargeResult is separated from DB writes so later rules only change this function.
 type ChargeResult struct {
-	CostReal decimal.Decimal
-	Capped   bool
-	Gap      decimal.Decimal
-}
-
-// ComputeCharge is a pure function: usage × published price, then cap at cost_est.
-func ComputeCharge(usage ChargeInput, price PriceSnapshot, costEst decimal.Decimal) ChargeResult {
-	raw := tokensCost(usage.PromptTokens, price.InputPrice).
-		Add(tokensCost(usage.CompletionTokens, price.OutputPrice))
-	if raw.LessThanOrEqual(costEst) || costEst.IsZero() && raw.IsZero() {
-		return ChargeResult{CostReal: raw}
-	}
-	if costEst.IsZero() && raw.GreaterThan(zero) {
-		return ChargeResult{CostReal: zero, Capped: true, Gap: raw}
-	}
-	if raw.GreaterThan(costEst) {
-		return ChargeResult{CostReal: costEst, Capped: true, Gap: raw.Sub(costEst)}
-	}
-	return ChargeResult{CostReal: raw}
+	CostReal       decimal.Decimal
+	ListAmount     decimal.Decimal
+	Capped         bool
+	Gap            decimal.Decimal
+	Lines          []RatingLine
+	BillableTokens int64
+	FXRate         decimal.Decimal
 }
 
 func EstimateCost(prompt, completion int64, price PriceSnapshot) decimal.Decimal {
-	return tokensCost(prompt, price.InputPrice).Add(tokensCost(completion, price.OutputPrice))
+	got, err := ComputeCharge(ChargeInput{PromptTokens: prompt, CompletionTokens: completion}, price, FXSnapshot{Rate: decimal.NewFromInt(1)}, 0, zero, false)
+	if err != nil {
+		return zero
+	}
+	return got.CostReal
 }
 
 func usageChargeRequestID(kind, requestID string) string {

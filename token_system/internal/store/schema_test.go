@@ -105,6 +105,31 @@ func TestPhase08FundsTables(t *testing.T) {
 	if tableDDL(schemaSQL, "accounts") == "" || tableDDL(schemaSQL, "ledger") == "" || tableDDL(schemaSQL, "price_plan") == "" {
 		t.Fatal("accounts / ledger / price_plan required")
 	}
+	if !strings.Contains(tenant, "timezone") {
+		t.Fatal("tenant must store an IANA timezone for price windows")
+	}
+	plan := tableDDL(schemaSQL, "price_plan")
+	for _, col := range []string{"rules", "tenant_id", "tenant_key"} {
+		if !strings.Contains(plan, col) {
+			t.Fatalf("price_plan missing %s", col)
+		}
+	}
+	if strings.Contains(plan, "uk_price_plan_model_version ") {
+		t.Fatal("price_plan unique key must include tenant_key")
+	}
+	if !strings.Contains(holds, "price_plan_id") || !strings.Contains(holds, "exchange_rate_id") {
+		t.Fatal("holds must record price_plan_id and exchange_rate_id")
+	}
+	ledger := tableDDL(schemaSQL, "ledger")
+	if !strings.Contains(ledger, "price_plan_id") || !strings.Contains(ledger, "rating_detail") {
+		t.Fatal("ledger must record price_plan_id and rating_detail")
+	}
+	if tableDDL(schemaSQL, "exchange_rate") == "" || tableDDL(schemaSQL, "rating_accumulator") == "" {
+		t.Fatal("exchange_rate and rating_accumulator required")
+	}
+	if tableDDL(schemaSQL, "pricing_config") != "" || tableDDL(schemaSQL, "tenant_tier") != "" {
+		t.Fatal("pricing_config and tenant_tier must not be created")
+	}
 	if tableDDL(schemaSQL, "credit_wallet") == "" {
 		t.Fatal("credit_wallet required for gift/bundle deduct")
 	}

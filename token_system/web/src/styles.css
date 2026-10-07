@@ -293,6 +293,15 @@ body::before {
   gap: 0.15rem;
 }
 .portal-pop { left: 0; z-index: 3; }
+.portal-pop::before,
+.who-menu::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 100%;
+  height: 0.45rem;
+}
 .portal-pop a,
 .who-menu a,
 .who-menu button {

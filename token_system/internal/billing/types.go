@@ -1,6 +1,7 @@
 package billing
 
 import (
+	"encoding/json"
 	"errors"
 	"time"
 
@@ -53,6 +54,8 @@ var (
 	ErrNotRetired          = errors.New("only retired price plans can be restored")
 	ErrInvalidAmount       = errors.New("invalid amount")
 	ErrInvalidModel        = errors.New("public_model is required")
+	ErrInvalidRules        = errors.New("invalid price rules")
+	ErrInvalidFX           = errors.New("invalid exchange rate")
 	ErrTestTopupDisabled   = errors.New("test topup is disabled; use recharge")
 )
 
@@ -112,17 +115,19 @@ func (a Account) ToDTO() AccountDTO {
 }
 
 type Hold struct {
-	HoldID    string
-	AccountID int64
-	TenantID  int64
-	RequestID string
-	Model     string
-	CostEst   decimal.Decimal
-	CostReal  decimal.Decimal
-	HasReal   bool
-	Status    string
-	ExpireAt  time.Time
-	CreatedAt time.Time
+	HoldID         string
+	AccountID      int64
+	TenantID       int64
+	RequestID      string
+	Model          string
+	PricePlanID    int64
+	ExchangeRateID int64
+	CostEst        decimal.Decimal
+	CostReal       decimal.Decimal
+	HasReal        bool
+	Status         string
+	ExpireAt       time.Time
+	CreatedAt      time.Time
 }
 
 type HoldDTO struct {
@@ -169,25 +174,29 @@ type Ledger struct {
 	InputTokens  int64
 	OutputTokens int64
 	PriceVersion int
+	PricePlanID  int64
+	RatingDetail json.RawMessage
 	Status       string
 	CreatedAt    time.Time
 }
 
 type LedgerDTO struct {
-	ID           int64  `json:"id"`
-	AccountID    int64  `json:"account_id"`
-	TenantID     int64  `json:"tenant_id"`
-	TenantName   string `json:"tenant_name,omitempty"`
-	RequestID    string `json:"request_id,omitempty"`
-	HoldID       string `json:"hold_id,omitempty"`
-	Type         string `json:"type"`
-	Amount       string `json:"amount"`
-	Currency     string `json:"currency"`
-	InputTokens  int64  `json:"input_tokens"`
-	OutputTokens int64  `json:"output_tokens"`
-	PriceVersion int    `json:"price_version,omitempty"`
-	Status       string `json:"status"`
-	CreatedAt    string `json:"created_at"`
+	ID           int64           `json:"id"`
+	AccountID    int64           `json:"account_id"`
+	TenantID     int64           `json:"tenant_id"`
+	TenantName   string          `json:"tenant_name,omitempty"`
+	RequestID    string          `json:"request_id,omitempty"`
+	HoldID       string          `json:"hold_id,omitempty"`
+	Type         string          `json:"type"`
+	Amount       string          `json:"amount"`
+	Currency     string          `json:"currency"`
+	InputTokens  int64           `json:"input_tokens"`
+	OutputTokens int64           `json:"output_tokens"`
+	PriceVersion int             `json:"price_version,omitempty"`
+	PricePlanID  int64           `json:"price_plan_id,omitempty"`
+	RatingDetail json.RawMessage `json:"rating_detail,omitempty"`
+	Status       string          `json:"status"`
+	CreatedAt    string          `json:"created_at"`
 }
 
 func (l Ledger) ToDTO() LedgerDTO {
@@ -203,6 +212,8 @@ func (l Ledger) ToDTO() LedgerDTO {
 		InputTokens:  l.InputTokens,
 		OutputTokens: l.OutputTokens,
 		PriceVersion: l.PriceVersion,
+		PricePlanID:  l.PricePlanID,
+		RatingDetail: l.RatingDetail,
 		Status:       l.Status,
 		CreatedAt:    l.CreatedAt.Format(time.RFC3339Nano),
 	}
@@ -212,11 +223,13 @@ type PricePlan struct {
 	ID            int64
 	PublicModel   string
 	SKUCode       string
+	TenantID      int64
 	Currency      string
 	InputPrice    decimal.Decimal
 	OutputPrice   decimal.Decimal
 	UnitPrice     decimal.Decimal
 	HasUnit       bool
+	Rules         json.RawMessage
 	Version       int
 	Status        string
 	EffectiveFrom time.Time
@@ -226,18 +239,20 @@ type PricePlan struct {
 }
 
 type PricePlanDTO struct {
-	ID            int64  `json:"id"`
-	PublicModel   string `json:"public_model"`
-	SKUCode       string `json:"sku_code,omitempty"`
-	Currency      string `json:"currency"`
-	InputPrice    string `json:"input_price"`
-	OutputPrice   string `json:"output_price"`
-	UnitPrice     string `json:"unit_price,omitempty"`
-	Version       int    `json:"version"`
-	Status        string `json:"status"`
-	EffectiveFrom string `json:"effective_from,omitempty"`
-	CreatedAt     string `json:"created_at"`
-	UpdatedAt     string `json:"updated_at"`
+	ID            int64           `json:"id"`
+	PublicModel   string          `json:"public_model"`
+	SKUCode       string          `json:"sku_code,omitempty"`
+	TenantID      int64           `json:"tenant_id,omitempty"`
+	Currency      string          `json:"currency"`
+	Rules         json.RawMessage `json:"rules,omitempty"`
+	InputPrice    string          `json:"input_price"`
+	OutputPrice   string          `json:"output_price"`
+	UnitPrice     string          `json:"unit_price,omitempty"`
+	Version       int             `json:"version"`
+	Status        string          `json:"status"`
+	EffectiveFrom string          `json:"effective_from,omitempty"`
+	CreatedAt     string          `json:"created_at"`
+	UpdatedAt     string          `json:"updated_at"`
 }
 
 func (p PricePlan) ToDTO() PricePlanDTO {
@@ -245,7 +260,9 @@ func (p PricePlan) ToDTO() PricePlanDTO {
 		ID:          p.ID,
 		PublicModel: p.PublicModel,
 		SKUCode:     p.SKUCode,
+		TenantID:    p.TenantID,
 		Currency:    p.Currency,
+		Rules:       p.Rules,
 		InputPrice:  moneyString(p.InputPrice),
 		OutputPrice: moneyString(p.OutputPrice),
 		Version:     p.Version,
@@ -264,12 +281,56 @@ func (p PricePlan) ToDTO() PricePlanDTO {
 
 func (p PricePlan) Snapshot() PriceSnapshot {
 	return PriceSnapshot{
+		ID:          p.ID,
 		PublicModel: p.PublicModel,
 		Currency:    p.Currency,
 		InputPrice:  p.InputPrice,
 		OutputPrice: p.OutputPrice,
 		Version:     p.Version,
+		TenantID:    p.TenantID,
+		Rules:       p.Rules,
 	}
+}
+
+type ExchangeRate struct {
+	ID            int64
+	FromCCY       string
+	ToCCY         string
+	Rate          decimal.Decimal
+	EffectiveFrom time.Time
+	Source        string
+	Status        string
+	CreatedAt     time.Time
+}
+
+type ExchangeRateDTO struct {
+	ID            int64  `json:"id"`
+	FromCCY       string `json:"from_ccy"`
+	ToCCY         string `json:"to_ccy"`
+	Rate          string `json:"rate"`
+	EffectiveFrom string `json:"effective_from"`
+	Source        string `json:"source,omitempty"`
+	Status        string `json:"status"`
+	CreatedAt     string `json:"created_at"`
+}
+
+func (e ExchangeRate) ToDTO() ExchangeRateDTO {
+	return ExchangeRateDTO{
+		ID:            e.ID,
+		FromCCY:       e.FromCCY,
+		ToCCY:         e.ToCCY,
+		Rate:          moneyString(e.Rate),
+		EffectiveFrom: e.EffectiveFrom.Format(time.RFC3339Nano),
+		Source:        e.Source,
+		Status:        e.Status,
+		CreatedAt:     e.CreatedAt.Format(time.RFC3339Nano),
+	}
+}
+
+type RatingProfile struct {
+	BillingCycle       string
+	SettlementCurrency string
+	Timezone           string
 }
 
 type Anomaly struct {

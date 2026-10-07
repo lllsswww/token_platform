@@ -1,10 +1,53 @@
 <template>
   <section class="card">
-    <p class="lead tight">Token 标价按 <strong>元 / 百万 tokens</strong> 填写。GPU / 存储 / 网络请切到「资源商品」，从目录选 SKU，单价按该 SKU 的计费单位填写（例如每 GPU·秒、每 GB·月）。已发布价不能改、不能删。产品不卖了请「停售」：Freeze 不再取这份价，历史版本还在，也可以重新开售。</p>
+    <p class="lead tight">Token 标价按 <strong>元 / 百万 tokens</strong> 填写，保存时换成元 / 千 tokens。工具调用按元 / 次。峰谷、阶梯和缓存、推理单价写在规则里。已发布价不能改。门户只看到解析后的生效价，看不到草稿。</p>
     <div v-if="error" class="alert err">{{ error }}</div>
     <div v-if="notice" class="alert ok">{{ notice }}</div>
 
-    <div class="toolbar">
+    <div v-if="portal">
+      <h2 class="section-label">生效价</h2>
+      <p class="muted tiny">有合同价时显示合同，否则显示刊例。草稿不可见。</p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>模型</th>
+              <th class="num">输入 / 百万</th>
+              <th class="num">输出 / 百万</th>
+              <th>来源</th>
+              <th>币种</th>
+              <th>版本</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-if="!effective.length">
+              <td colspan="6" class="muted">还没有已发布的生效价。</td>
+            </tr>
+            <tr v-for="item in effective" :key="'eff-' + item.id">
+              <td class="mono">
+                {{ item.public_model }}
+                <div class="muted tiny" v-if="ruleHint(item)">{{ ruleHint(item) }}</div>
+              </td>
+              <td class="num money">{{ toMillionPrice(item.input_price) }}</td>
+              <td class="num money">{{ toMillionPrice(item.output_price) }}</td>
+              <td>{{ item.tenant_id ? '合同价' : '刊例价' }}</td>
+              <td class="muted">{{ item.currency }}</td>
+              <td class="mono">v{{ item.version }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <template v-else>
+    <div class="kind-switch" role="tablist" aria-label="价格工作台">
+      <button type="button" :class="{ 'is-on': tab === 'list' }" @click="tab = 'list'">刊例价</button>
+      <button type="button" :class="{ 'is-on': tab === 'contract' }" @click="tab = 'contract'">合同价</button>
+      <button type="button" :class="{ 'is-on': tab === 'quote' }" @click="tab = 'quote'">试算</button>
+      <button type="button" :class="{ 'is-on': tab === 'fx' }" @click="openFX">汇率</button>
+    </div>
+
+    <div v-if="tab === 'list' || tab === 'contract'" class="toolbar">
       <button v-if="canPublish" class="btn" type="button" @click="startCreate">新建草稿</button>
       <label class="inline-filter">
         映射模型
@@ -27,12 +70,12 @@
         </datalist>
       </label>
     </div>
-    <p v-if="!mappedModels.length" class="muted tiny">还没有映射模型。先到映射页登记对外名，这里的下拉才会有选项；也可以先手填一个名字。</p>
+    <p v-if="(tab === 'list' || tab === 'contract') && !mappedModels.length" class="muted tiny">还没有映射模型。先到映射页登记对外名，这里的下拉才会有选项；也可以先手填一个名字。</p>
 
-    <form v-if="editing" class="inset-form" @submit.prevent="save">
+    <form v-if="editing && (tab === 'list' || tab === 'contract')" class="inset-form" @submit.prevent="save">
       <div class="kind-switch" role="tablist" aria-label="价格类型">
         <button type="button" :class="{ 'is-on': form.kind === 'token' }" :disabled="!!form.id" @click="setKind('token')">模型 Token</button>
-        <button type="button" :class="{ 'is-on': form.kind === 'resource' }" :disabled="!!form.id" @click="setKind('resource')">资源商品</button>
+        <button type="button" :class="{ 'is-on': form.kind === 'resource' }" :disabled="!!form.id || tab === 'contract'" @click="setKind('resource')">资源商品</button>
       </div>
 
       <div class="grid2">
@@ -84,7 +127,7 @@
             search-placeholder="搜索币种、国家或代码"
             required
           />
-          <p class="muted tiny">账户本阶段默认 CNY，也没有汇率表。选其他币种不会换算。</p>
+          <p class="muted tiny">标价币与租户结算币不同时，按已发布汇率换算。相同则汇率为 1。</p>
         </div>
         <template v-if="form.kind === 'token'">
           <div>
@@ -95,6 +138,29 @@
           <div>
             <label>输出价 / 百万 tokens</label>
             <input v-model="form.output_price" inputmode="decimal" placeholder="例如 4" />
+          </div>
+          <div v-if="tab === 'contract'">
+            <label>合同租户</label>
+            <TenantSelect v-if="canPickTenant" v-model="form.tenant_id" :tenants="tenants" :disabled="!!form.id" required placeholder="选择租户" />
+            <input v-else v-model="form.tenant_id" inputmode="numeric" :disabled="!!form.id" placeholder="租户 ID" required />
+            <p class="muted tiny">合同价整行覆盖刊例价。租户不能自己发布。</p>
+          </div>
+          <div>
+            <label>缓存读 / 百万 tokens</label>
+            <input v-model="form.cache_read" inputmode="decimal" placeholder="留空则按输入价拆出" />
+          </div>
+          <div>
+            <label>缓存写 / 百万 tokens</label>
+            <input v-model="form.cache_write" inputmode="decimal" placeholder="留空则按输入价拆出" />
+          </div>
+          <div>
+            <label>推理 / 百万 tokens</label>
+            <input v-model="form.reasoning" inputmode="decimal" placeholder="留空则按输出价拆出" />
+          </div>
+          <div>
+            <label>工具调用 / 次</label>
+            <input v-model="form.tool_call" inputmode="decimal" placeholder="留空则不单独计价" />
+            <p class="muted tiny">填 0 才是免费。留空表示次数不另收费。</p>
           </div>
         </template>
         <div v-else>
@@ -108,14 +174,57 @@
           <p class="muted tiny">{{ unitHint }}</p>
         </div>
       </div>
+      <div v-if="form.kind === 'token'" class="rule-block">
+        <h2 class="section-label">峰谷</h2>
+        <p class="muted tiny">星期 1 是周一，7 是周日。结束时刻不包含在内。跨午夜拆成两段，重叠的窗口发不出去。</p>
+        <div v-for="(w, i) in form.windows" :key="'w-' + i" class="grid2">
+          <div>
+            <label>星期</label>
+            <input v-model="w.days" placeholder="1-5" />
+          </div>
+          <div>
+            <label>开始</label>
+            <input v-model="w.start" placeholder="08:00" />
+          </div>
+          <div>
+            <label>结束</label>
+            <input v-model="w.end" placeholder="22:00" />
+          </div>
+          <div>
+            <label>系数</label>
+            <input v-model="w.coef" inputmode="decimal" placeholder="1.2" />
+          </div>
+          <div>
+            <button class="btn link" type="button" @click="form.windows.splice(i, 1)">删除时段</button>
+          </div>
+        </div>
+        <button class="btn secondary btn-sm" type="button" @click="form.windows.push({ days: '1-5', start: '08:00', end: '22:00', coef: '1.2' })">加时段</button>
+
+        <h2 class="section-label">累进阶梯</h2>
+        <p class="muted tiny">按本账期已结算 tokens 累进。最后一档上限留空。工具调用不进阶梯。</p>
+        <div v-for="(t, i) in form.tiers" :key="'t-' + i" class="grid2">
+          <div>
+            <label>上限 tokens</label>
+            <input v-model="t.upto" inputmode="numeric" :placeholder="i === form.tiers.length - 1 ? '留空表示无上限' : '1000000'" />
+          </div>
+          <div>
+            <label>系数</label>
+            <input v-model="t.coef" inputmode="decimal" placeholder="1" />
+          </div>
+          <div>
+            <button class="btn link" type="button" @click="form.tiers.splice(i, 1)">删除档位</button>
+          </div>
+        </div>
+        <button class="btn secondary btn-sm" type="button" @click="form.tiers.push({ upto: '', coef: '1' })">加档位</button>
+      </div>
       <div class="actions" style="margin-top: 14px;">
         <button class="btn secondary" type="button" @click="editing = false">取消</button>
         <button class="btn" type="submit" :disabled="saving">保存草稿</button>
       </div>
     </form>
 
-    <h2 class="section-label">当前生效</h2>
-    <div class="table-wrap">
+    <h2 v-if="tab === 'list' || tab === 'contract'" class="section-label">当前生效</h2>
+    <div v-if="tab === 'list' || tab === 'contract'" class="table-wrap">
       <table>
         <thead>
           <tr>
@@ -137,6 +246,8 @@
             <td class="mono">
               {{ item.public_model }}
               <div class="muted tiny" v-if="item.sku_code">{{ skuRowHint(item) }}</div>
+              <div class="muted tiny" v-if="item.tenant_id">合同 · 租户 #{{ item.tenant_id }}{{ tenantName(item.tenant_id) }}</div>
+              <div class="muted tiny" v-if="ruleHint(item)">{{ ruleHint(item) }}</div>
             </td>
             <td class="num money">{{ toMillionPrice(item.input_price) }}</td>
             <td class="num money">{{ toMillionPrice(item.output_price) }}</td>
@@ -163,9 +274,139 @@
         </tbody>
       </table>
     </div>
+
+    <form v-if="tab === 'quote'" class="inset-form" @submit.prevent="runQuote">
+      <p class="muted tiny">试算走同一套批价，不写流水、不推进阶梯、不冻余额。</p>
+      <div class="grid2">
+        <div>
+          <label>对外模型</label>
+          <input v-model="quote.public_model" placeholder="或改填下面的价格 ID" />
+        </div>
+        <div>
+          <label>价格 ID（可空）</label>
+          <input v-model="quote.price_plan_id" inputmode="numeric" placeholder="空则取生效价" />
+        </div>
+        <div v-if="canPickTenant">
+          <label>租户</label>
+          <TenantSelect v-model="quote.tenant_id" :tenants="tenants" clearable empty-label="刊例价" placeholder="刊例价" />
+        </div>
+        <div>
+          <label>假设已结算 tokens</label>
+          <input v-model="quote.period_settled_tokens" inputmode="numeric" />
+        </div>
+        <div>
+          <label>输入 tokens</label>
+          <input v-model="quote.prompt_tokens" inputmode="numeric" />
+        </div>
+        <div>
+          <label>输出 tokens</label>
+          <input v-model="quote.completion_tokens" inputmode="numeric" />
+        </div>
+        <div>
+          <label>缓存读</label>
+          <input v-model="quote.cache_read_tokens" inputmode="numeric" />
+        </div>
+        <div>
+          <label>缓存写</label>
+          <input v-model="quote.cache_write_tokens" inputmode="numeric" />
+        </div>
+        <div>
+          <label>推理 tokens</label>
+          <input v-model="quote.reasoning_tokens" inputmode="numeric" />
+        </div>
+        <div>
+          <label>工具调用次数</label>
+          <input v-model="quote.tool_call_count" inputmode="numeric" />
+        </div>
+        <div>
+          <label>发生时间（可空，按租户时区）</label>
+          <input v-model="quote.occurred_at" type="datetime-local" />
+        </div>
+      </div>
+      <div class="actions" style="margin-top: 14px;">
+        <button class="btn" type="submit" :disabled="quoting">试算</button>
+      </div>
+      <div v-if="quoteResult" class="table-wrap" style="margin-top: 14px;">
+        <p class="muted tiny">结算 {{ quoteResult.cost_real }} {{ quoteResult.currency }} · 标价 {{ quoteResult.list_amount }} {{ quoteResult.list_currency }} · 汇率 {{ quoteResult.fx_rate }}</p>
+        <table>
+          <thead>
+            <tr>
+              <th>计费项</th>
+              <th class="num">数量</th>
+              <th class="num">单价</th>
+              <th class="num">阶梯</th>
+              <th class="num">时段</th>
+              <th class="num">标价金额</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-if="!(quoteResult.lines || []).length">
+              <td colspan="6" class="muted">数量为 0，没有分项。</td>
+            </tr>
+            <tr v-for="(ln, i) in quoteResult.lines || []" :key="'q-' + i">
+              <td>{{ meterLabel(ln.meter) }}</td>
+              <td class="num mono">{{ ln.quantity }}</td>
+              <td class="num mono">{{ ln.unit_price }}</td>
+              <td class="num mono">{{ ln.tier_coef }}</td>
+              <td class="num mono">{{ ln.time_coef }}</td>
+              <td class="num money">{{ ln.list_amount }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </form>
+
+    <div v-if="tab === 'fx'">
+      <p class="muted tiny">汇率只追加。标价币和结算币相同不必建行。</p>
+      <form v-if="canPublish" class="inset-form" @submit.prevent="saveFX">
+        <div class="grid2">
+          <div>
+            <label>从</label>
+            <input v-model="fx.from_ccy" maxlength="8" required />
+          </div>
+          <div>
+            <label>到</label>
+            <input v-model="fx.to_ccy" maxlength="8" required />
+          </div>
+          <div>
+            <label>汇率</label>
+            <input v-model="fx.rate" inputmode="decimal" required />
+          </div>
+          <div>
+            <label>生效时间</label>
+            <input v-model="fx.effective_from" type="datetime-local" required />
+          </div>
+          <div>
+            <label>来源</label>
+            <input v-model="fx.source" maxlength="64" />
+          </div>
+        </div>
+        <div class="actions" style="margin-top: 14px;">
+          <button class="btn" type="submit" :disabled="saving">追加汇率</button>
+        </div>
+      </form>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>从</th><th>到</th><th class="num">汇率</th><th>生效</th><th>来源</th></tr>
+          </thead>
+          <tbody>
+            <tr v-if="!rates.length"><td colspan="5" class="muted">还没有汇率。</td></tr>
+            <tr v-for="row in rates" :key="row.id">
+              <td class="mono">{{ row.from_ccy }}</td>
+              <td class="mono">{{ row.to_ccy }}</td>
+              <td class="num mono">{{ row.rate }}</td>
+              <td>{{ formatTime(row.effective_from) }}</td>
+              <td class="muted">{{ row.source || '—' }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+    </template>
   </section>
 
-  <section ref="versionsCard" class="card versions-fold" :class="{ open: versionsOpen }">
+  <section v-if="!portal && (tab === 'list' || tab === 'contract')" ref="versionsCard" class="card versions-fold" :class="{ open: versionsOpen }">
     <h2 class="section-label versions-heading">
       <button
         type="button"
@@ -207,6 +448,8 @@
             <td class="mono">
               {{ item.public_model }}
               <div class="muted tiny" v-if="item.sku_code">{{ skuRowHint(item) }}</div>
+              <div class="muted tiny" v-if="item.tenant_id">合同 · 租户 #{{ item.tenant_id }}{{ tenantName(item.tenant_id) }}</div>
+              <div class="muted tiny" v-if="ruleHint(item)">{{ ruleHint(item) }}</div>
             </td>
             <td class="num money">{{ toMillionPrice(item.input_price) }}</td>
             <td class="num money">{{ toMillionPrice(item.output_price) }}</td>
@@ -250,7 +493,8 @@
 <script setup>
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { api } from '../api'
-import { hasCap } from '../auth'
+import { hasCap, session } from '../auth'
+import TenantSelect from '../components/TenantSelect.vue'
 import Can from '../components/Can.vue'
 import SearchSelect from '../components/SearchSelect.vue'
 import FlagMark from '../components/FlagMark.vue'
@@ -264,25 +508,60 @@ const modelOptions = computed(() => stringOptions(mappedModels.value))
 
 const items = ref([])
 const current = ref([])
+const effective = ref([])
 const mappedModels = ref([])
 const skus = ref([])
+const tenants = ref([])
+const rates = ref([])
 const error = ref('')
 const notice = ref('')
 const editing = ref(false)
 const saving = ref(false)
+const quoting = ref(false)
 const modelPick = ref('')
 const modelKeyword = ref('')
+const tab = ref('list')
+const quoteResult = ref(null)
+const portal = computed(() => session.data_scope?.type === 'tenant' || !hasCap('price.read'))
 const canPublish = computed(() => hasCap('price.publish'))
+const canPickTenant = computed(() => hasCap('tenant.read') && session.data_scope?.type !== 'tenant')
 const form = reactive({
   id: null,
   kind: 'token',
   public_model: '',
   sku_code: '',
   currency: 'CNY',
+  tenant_id: '',
   input_price: '',
   output_price: '',
   unit_price: '',
   bill_unit: 'gpu_second',
+  cache_read: '',
+  cache_write: '',
+  reasoning: '',
+  tool_call: '',
+  windows: [],
+  tiers: [],
+})
+const quote = reactive({
+  public_model: '',
+  price_plan_id: '',
+  tenant_id: '',
+  period_settled_tokens: '0',
+  prompt_tokens: '',
+  completion_tokens: '',
+  cache_read_tokens: '',
+  cache_write_tokens: '',
+  reasoning_tokens: '',
+  tool_call_count: '',
+  occurred_at: '',
+})
+const fx = reactive({
+  from_ccy: 'USD',
+  to_ccy: 'CNY',
+  rate: '',
+  effective_from: '',
+  source: '',
 })
 
 const resourceSkus = computed(() => skus.value.filter((s) => s.resource_type && s.resource_type !== 'token'))
@@ -386,6 +665,9 @@ function unitForItem(item) {
 }
 
 function matchPrice(it) {
+  const tid = Number(it.tenant_id || 0)
+  if (tab.value === 'contract' && tid <= 0) return false
+  if (tab.value === 'list' && tid > 0) return false
   const pick = modelPick.value.trim().toLowerCase()
   const key = modelKeyword.value.trim().toLowerCase()
   const n = String(it.public_model || '').toLowerCase()
@@ -422,6 +704,10 @@ watch(versionsOpen, (open) => {
   } catch {
     /* 隐私模式写不进本地偏好时，仍按当前页的展开状态工作 */
   }
+})
+
+watch(tab, () => {
+  editing.value = false
 })
 
 watch([modelPick, modelKeyword], ([pick, key]) => {
@@ -470,6 +756,7 @@ function onPickModel() {
 
 function setKind(kind) {
   if (form.id || form.kind === kind) return
+  if (kind === 'resource' && tab.value === 'contract') return
   form.kind = kind
   if (kind === 'token') {
     form.sku_code = ''
@@ -479,7 +766,140 @@ function setKind(kind) {
     form.public_model = ''
     form.input_price = ''
     form.output_price = ''
+    form.tenant_id = ''
+    clearRules()
   }
+}
+
+function clearRules() {
+  form.cache_read = ''
+  form.cache_write = ''
+  form.reasoning = ''
+  form.tool_call = ''
+  form.windows = []
+  form.tiers = []
+}
+
+function parseRules(raw) {
+  if (!raw) return null
+  if (typeof raw === 'string') {
+    try { return JSON.parse(raw) } catch { return null }
+  }
+  return raw
+}
+
+function meterLabel(meter) {
+  return {
+    input: '输入',
+    output: '输出',
+    cache_read: '缓存读',
+    cache_write: '缓存写',
+    reasoning: '推理',
+    tool_call: '工具调用',
+  }[meter] || meter || '—'
+}
+
+function shownCountPrice(stored) {
+  const n = Number(stored)
+  if (!Number.isFinite(n)) return ''
+  return String(stored)
+}
+
+function applyRules(raw) {
+  clearRules()
+  const doc = parseRules(raw)
+  if (!doc) return
+  for (const w of doc.time_windows || []) {
+    form.windows.push({
+      days: w.days || '',
+      start: w.start || '',
+      end: w.end || '',
+      coef: w.coef == null ? '' : String(w.coef),
+    })
+  }
+  for (const t of doc.tiers || []) {
+    form.tiers.push({
+      upto: t.upto_tokens == null ? '' : String(t.upto_tokens),
+      coef: t.coef == null ? '' : String(t.coef),
+    })
+  }
+  const meters = doc.meters || {}
+  if (meters.cache_read) form.cache_read = toMillionPrice(meters.cache_read.price)
+  if (meters.cache_write) form.cache_write = toMillionPrice(meters.cache_write.price)
+  if (meters.reasoning) form.reasoning = toMillionPrice(meters.reasoning.price)
+  if (meters.tool_call) form.tool_call = shownCountPrice(meters.tool_call.price)
+}
+
+function ruleHint(item) {
+  const doc = parseRules(item?.rules)
+  if (!doc) return ''
+  const bits = []
+  if ((doc.time_windows || []).length) bits.push(`峰谷 ${(doc.time_windows || []).length} 段`)
+  if ((doc.tiers || []).length) bits.push(`阶梯 ${(doc.tiers || []).length} 档`)
+  const names = Object.keys(doc.meters || {}).map(meterLabel)
+  if (names.length) bits.push(names.join('、'))
+  return bits.join(' · ')
+}
+
+function tenantName(id) {
+  const hit = tenants.value.find((t) => Number(t.id) === Number(id))
+  return hit?.name ? ` · ${hit.name}` : ''
+}
+
+function buildRules() {
+  const windows = []
+  for (const w of form.windows) {
+    const days = String(w.days || '').trim()
+    const start = String(w.start || '').trim()
+    const end = String(w.end || '').trim()
+    const coef = String(w.coef || '').trim()
+    if (!days && !start && !end && !coef) continue
+    if (!days || !start || !end || !coef) throw new Error('峰谷时段要填星期、起止和系数')
+    windows.push({ days, start, end, coef })
+  }
+  const tiers = []
+  form.tiers.forEach((t, i) => {
+    const upto = String(t.upto || '').trim()
+    const coef = String(t.coef || '').trim()
+    if (!upto && !coef) return
+    if (!coef) throw new Error('阶梯要填系数')
+    const last = i === form.tiers.length - 1
+    if (!upto && !last) throw new Error('只有最后一档可以不填上限')
+    if (upto && !/^\d+$/.test(upto)) throw new Error('阶梯上限要是整数 tokens')
+    tiers.push({ upto_tokens: upto ? Number(upto) : null, coef })
+  })
+  if (tiers.length && tiers[tiers.length - 1].upto_tokens != null) {
+    throw new Error('最后一档上限留空，表示没有上限')
+  }
+  const meters = {}
+  const addToken = (key, raw) => {
+    const s = String(raw || '').trim()
+    if (!s) return
+    meters[key] = { price: fromMillionPrice(s) }
+  }
+  addToken('cache_read', form.cache_read)
+  addToken('cache_write', form.cache_write)
+  addToken('reasoning', form.reasoning)
+  const tool = String(form.tool_call || '').trim()
+  if (tool) {
+    const n = Number(tool)
+    if (!Number.isFinite(n) || n < 0) throw new Error('工具调用单价无效')
+    meters.tool_call = { price: n.toFixed(8), unit: 'count' }
+  }
+  if (!windows.length && !tiers.length && !Object.keys(meters).length) return null
+  const rules = {}
+  if (windows.length) rules.time_windows = windows
+  if (tiers.length) rules.tiers = tiers
+  if (Object.keys(meters).length) rules.meters = meters
+  return rules
+}
+
+function toRFC3339(local) {
+  const s = String(local || '').trim()
+  if (!s) return ''
+  const d = new Date(s)
+  if (Number.isNaN(d.getTime())) return ''
+  return d.toISOString()
 }
 
 function onSkuChange() {
@@ -496,11 +916,14 @@ function fillForm(item, id) {
     public_model: item?.public_model || (kind === 'token' ? modelPick.value : '') || '',
     sku_code: item?.sku_code || '',
     currency: item?.currency || 'CNY',
+    tenant_id: item?.tenant_id ? String(item.tenant_id) : '',
     input_price: item ? toMillionPrice(item.input_price) : '',
     output_price: item ? toMillionPrice(item.output_price) : '',
     unit_price: item?.unit_price ? formatMoney(item.unit_price) : '',
     bill_unit: item ? unitForItem(item) : 'gpu_second',
   })
+  if (kind === 'token') applyRules(item?.rules)
+  else clearRules()
 }
 
 async function loadLookups() {
@@ -568,13 +991,20 @@ async function save() {
     } else if (!form.public_model.trim()) {
       throw new Error('Token 价格请填写对外模型名')
     }
+    const token = form.kind === 'token'
+    if (token && tab.value === 'contract' && !(Number(form.tenant_id) > 0)) {
+      throw new Error('合同价要选择租户')
+    }
+    const rules = token ? buildRules() : null
     const body = {
       public_model: form.kind === 'resource' ? form.sku_code.trim() : form.public_model.trim(),
       sku_code: form.sku_code.trim(),
       currency: form.currency.trim() || 'CNY',
-      input_price: form.kind === 'token' ? fromMillionPrice(form.input_price) : '0',
-      output_price: form.kind === 'token' ? fromMillionPrice(form.output_price) : '0',
+      input_price: token ? fromMillionPrice(form.input_price) : '0',
+      output_price: token ? fromMillionPrice(form.output_price) : '0',
       unit_price: form.kind === 'resource' ? form.unit_price.trim() : '',
+      tenant_id: token && tab.value === 'contract' ? Number(form.tenant_id) : 0,
+      rules,
     }
     if (form.id) await api.updatePrice(form.id, body)
     else await api.createPrice(body)
@@ -642,10 +1072,87 @@ async function restore(item) {
   }
 }
 
+async function openFX() {
+  tab.value = 'fx'
+  error.value = ''
+  try {
+    rates.value = (await api.listFX()).items || []
+  } catch (e) {
+    error.value = e.message
+  }
+}
+
+async function saveFX() {
+  saving.value = true
+  error.value = ''
+  notice.value = ''
+  try {
+    const at = toRFC3339(fx.effective_from)
+    if (!at) throw new Error('请填写汇率生效时间')
+    await api.createFX({
+      from_ccy: fx.from_ccy.trim(),
+      to_ccy: fx.to_ccy.trim(),
+      rate: String(fx.rate).trim(),
+      effective_from: at,
+      source: fx.source.trim(),
+    })
+    fx.rate = ''
+    notice.value = '汇率已追加。历史行不能改。'
+    rates.value = (await api.listFX()).items || []
+  } catch (e) {
+    error.value = e.message
+  } finally {
+    saving.value = false
+  }
+}
+
+function numField(v) {
+  const s = String(v ?? '').trim()
+  if (!s) return 0
+  if (!/^\d+$/.test(s)) throw new Error('用量和已结算 tokens 要填非负整数')
+  return Number(s)
+}
+
+async function runQuote() {
+  quoting.value = true
+  error.value = ''
+  notice.value = ''
+  quoteResult.value = null
+  try {
+    const body = {
+      public_model: quote.public_model.trim(),
+      tenant_id: Number(quote.tenant_id) || 0,
+      price_plan_id: Number(quote.price_plan_id) || 0,
+      prompt_tokens: numField(quote.prompt_tokens),
+      completion_tokens: numField(quote.completion_tokens),
+      cache_read_tokens: numField(quote.cache_read_tokens),
+      cache_write_tokens: numField(quote.cache_write_tokens),
+      reasoning_tokens: numField(quote.reasoning_tokens),
+      tool_call_count: numField(quote.tool_call_count),
+      period_settled_tokens: numField(quote.period_settled_tokens),
+    }
+    const at = toRFC3339(quote.occurred_at)
+    if (at) body.occurred_at = at
+    if (!body.public_model && !body.price_plan_id) throw new Error('试算要填对外模型或价格 ID')
+    quoteResult.value = await api.quotePrice(body)
+  } catch (e) {
+    error.value = e.message
+  } finally {
+    quoting.value = false
+  }
+}
+
 onMounted(async () => {
   try {
+    if (portal.value) {
+      effective.value = (await api.effectivePrices()).items || []
+      return
+    }
     await loadLookups()
     await load()
+    if (canPickTenant.value) {
+      try { tenants.value = (await api.listTenants()).items || [] } catch { tenants.value = [] }
+    }
   } catch (e) {
     error.value = e.message
   }

@@ -598,6 +598,7 @@ func (s *Store) CurrentSKUPrices(ctx context.Context, at time.Time) (map[string]
 		SELECT sku_code, public_model, currency, input_price, output_price, unit_price, version, status
 		FROM price_plan
 		WHERE status = 'published' AND sku_code IS NOT NULL AND sku_code <> ''
+		  AND tenant_id IS NULL
 		  AND effective_from IS NOT NULL AND effective_from <= ?
 		ORDER BY sku_code ASC, effective_from DESC, version DESC`, at)
 	if err != nil {

@@ -1,6 +1,7 @@
 package commerce
 
 import (
+	"encoding/json"
 	"time"
 
 	"github.com/shopspring/decimal"
@@ -360,6 +361,7 @@ type Bill struct {
 	UpdatedAt            time.Time
 	Lines                []BillLine
 	Recon                ReconSnapshot
+	Ratings              []json.RawMessage
 }
 
 type BillLine struct {
@@ -382,30 +384,31 @@ type ReconSnapshot struct {
 }
 
 type BillDTO struct {
-	BillNo               string         `json:"bill_no"`
-	TenantID             int64          `json:"tenant_id"`
-	TenantName           string         `json:"tenant_name,omitempty"`
-	BillingMode          string         `json:"billing_mode,omitempty"`
-	BillingCycle         string         `json:"billing_cycle"`
-	PeriodStart          string         `json:"period_start"`
-	PeriodEnd            string         `json:"period_end"`
-	PeriodLabel          string         `json:"period_label"`
-	Currency             string         `json:"currency"`
-	TokenCost            string         `json:"token_cost"`
-	ComputeCost          string         `json:"compute_cost"`
-	StorageCost          string         `json:"storage_cost"`
-	NetworkCost          string         `json:"network_cost"`
-	TotalAmount          string         `json:"total_amount"`
-	Status               string         `json:"status"`
-	PaidAt               string         `json:"paid_at,omitempty"`
-	ReconciliationStatus string         `json:"reconciliation_status"`
-	InvoiceStatus        string         `json:"invoice_status"`
-	DueAt                string         `json:"due_at,omitempty"`
-	OverdueAt            string         `json:"overdue_at,omitempty"`
-	CreatedAt            string         `json:"created_at"`
-	UpdatedAt            string         `json:"updated_at"`
-	Lines                []BillLineDTO  `json:"lines,omitempty"`
-	Recon                *ReconSnapshot `json:"recon,omitempty"`
+	BillNo               string            `json:"bill_no"`
+	TenantID             int64             `json:"tenant_id"`
+	TenantName           string            `json:"tenant_name,omitempty"`
+	BillingMode          string            `json:"billing_mode,omitempty"`
+	BillingCycle         string            `json:"billing_cycle"`
+	PeriodStart          string            `json:"period_start"`
+	PeriodEnd            string            `json:"period_end"`
+	PeriodLabel          string            `json:"period_label"`
+	Currency             string            `json:"currency"`
+	TokenCost            string            `json:"token_cost"`
+	ComputeCost          string            `json:"compute_cost"`
+	StorageCost          string            `json:"storage_cost"`
+	NetworkCost          string            `json:"network_cost"`
+	TotalAmount          string            `json:"total_amount"`
+	Status               string            `json:"status"`
+	PaidAt               string            `json:"paid_at,omitempty"`
+	ReconciliationStatus string            `json:"reconciliation_status"`
+	InvoiceStatus        string            `json:"invoice_status"`
+	DueAt                string            `json:"due_at,omitempty"`
+	OverdueAt            string            `json:"overdue_at,omitempty"`
+	CreatedAt            string            `json:"created_at"`
+	UpdatedAt            string            `json:"updated_at"`
+	Lines                []BillLineDTO     `json:"lines,omitempty"`
+	Recon                *ReconSnapshot    `json:"recon,omitempty"`
+	Ratings              []json.RawMessage `json:"ratings,omitempty"`
 }
 
 type BillLineDTO struct {
@@ -458,6 +461,9 @@ func (b Bill) ToDTO() BillDTO {
 	if b.Recon.Status != "" {
 		recon := b.Recon
 		dto.Recon = &recon
+	}
+	if len(b.Ratings) > 0 {
+		dto.Ratings = b.Ratings
 	}
 	return dto
 }

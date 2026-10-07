@@ -31,6 +31,7 @@ func (h *HTTPAPI) Mux() *http.ServeMux {
 	mux.HandleFunc("/internal/v1/anomalies", h.anomalies)
 	mux.HandleFunc("/internal/v1/price-plans", h.prices)
 	mux.HandleFunc("/internal/v1/price-plans/", h.priceItem)
+	mux.HandleFunc("/internal/v1/exchange-rates", h.exchangeRates)
 	mux.HandleFunc("/internal/v1/topups", h.topups)
 	mux.HandleFunc("/internal/v1/charges", h.charges)
 	mux.HandleFunc("/internal/v1/credits", h.credits)
@@ -298,6 +299,34 @@ func (h *HTTPAPI) priceItem(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	if parts[0] == "quote" && r.Method == http.MethodPost {
+		var in QuoteReq
+		if err := decodeJSON(r, &in); err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		out, err := h.Svc.Quote(r.Context(), in)
+		if err != nil {
+			writeMappedErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, out)
+		return
+	}
+	if parts[0] == "effective" && r.Method == http.MethodGet {
+		tenantID, _ := strconv.ParseInt(r.URL.Query().Get("tenant_id"), 10, 64)
+		items, err := h.Svc.ResolvedPrices(r.Context(), tenantID)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		out := make([]PricePlanDTO, 0, len(items))
+		for _, it := range items {
+			out = append(out, it.ToDTO())
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"items": out})
+		return
+	}
 	id, err := strconv.ParseInt(parts[0], 10, 64)
 	if err != nil || id <= 0 {
 		writeErr(w, http.StatusBadRequest, "invalid id")
@@ -378,6 +407,36 @@ func (h *HTTPAPI) priceItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.NotFound(w, r)
+}
+
+func (h *HTTPAPI) exchangeRates(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		items, err := h.Svc.Store.ListRates(r.Context())
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		out := make([]ExchangeRateDTO, 0, len(items))
+		for _, it := range items {
+			out = append(out, it.ToDTO())
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"items": out})
+	case http.MethodPost:
+		var in FXWrite
+		if err := decodeJSON(r, &in); err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		row, err := h.Svc.AppendRate(r.Context(), in)
+		if err != nil {
+			writeMappedErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusCreated, row.ToDTO())
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
 }
 
 func queryFilter(r *http.Request) ListFilter {

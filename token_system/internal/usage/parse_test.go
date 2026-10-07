@@ -53,6 +53,39 @@ func TestParseSSEUsageMissing(t *testing.T) {
 	}
 }
 
+func TestParseOpenAICachedTokensStayInsidePrompt(t *testing.T) {
+	body := []byte(`{"usage":{"prompt_tokens":100,"completion_tokens":10,"total_tokens":110,"prompt_tokens_details":{"cached_tokens":40}}}`)
+	got := parseJSONUsage(body)
+	if !got.Found || got.PromptTokens != 100 || got.CompletionTokens != 10 || got.TotalTokens != 110 || got.CacheReadTokens != 40 {
+		t.Fatalf("%+v", got)
+	}
+}
+
+func TestParseAnthropicCacheAddedBackIntoPrompt(t *testing.T) {
+	body := []byte(`{"usage":{"input_tokens":10,"output_tokens":5,"cache_read_input_tokens":50,"cache_creation_input_tokens":20}}`)
+	got := parseJSONUsage(body)
+	if !got.Found || got.PromptTokens != 80 || got.CompletionTokens != 5 || got.TotalTokens != 85 {
+		t.Fatalf("%+v", got)
+	}
+	if got.CacheReadTokens != 50 || got.CacheWriteTokens != 20 {
+		t.Fatalf("cache %+v", got)
+	}
+}
+
+func TestParseTotalOnlyBecomesPrompt(t *testing.T) {
+	got := parseJSONUsage([]byte(`{"usage":{"total_tokens":6}}`))
+	if !got.Found || got.PromptTokens != 6 || got.CompletionTokens != 0 || got.TotalTokens != 6 {
+		t.Fatalf("%+v", got)
+	}
+}
+
+func TestParseEmptyUsageObjectIsMissing(t *testing.T) {
+	got := parseJSONUsage([]byte(`{"usage":{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}}`))
+	if got.Found {
+		t.Fatalf("%+v", got)
+	}
+}
+
 func TestLooksLikeStream(t *testing.T) {
 	if !looksLikeStream("text/event-stream; charset=utf-8", nil) {
 		t.Fatal("content-type")
