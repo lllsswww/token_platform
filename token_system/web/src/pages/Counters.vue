@@ -1,7 +1,7 @@
 <template>
   <section class="card">
     <p class="lead tight">
-      只读 Redis 计数，不是账单。窗口是当前分钟，配额是本自然月已用请求次数。
+      只读 Redis 计数，不是账单。RPM/TPM 看当前分钟，QPS 看当前秒，配额是本自然月已用请求次数。
     </p>
     <div v-if="error" class="alert err">{{ error }}</div>
     <div v-if="data && !data.redis" class="alert err">Redis 未连接，计数器为空。限流/配额在网关上会按故障策略放行或拒绝。</div>
@@ -15,12 +15,24 @@
         <span class="muted">API Key</span>
         <SearchSelect v-model="tokenId" :options="tokenFilterOptions" number clearable empty-label="不指定" placeholder="不指定" search-placeholder="搜索 API Key" compact @change="refresh" />
       </label>
+      <label class="inline-filter">
+        <span class="muted">模型</span>
+        <input v-model="model" placeholder="public_model" @change="refresh" />
+      </label>
+      <label class="inline-filter">
+        <span class="muted">用户</span>
+        <input v-model="userId" type="number" min="1" placeholder="user_id" @change="refresh" />
+      </label>
+      <label class="inline-filter">
+        <span class="muted">接口</span>
+        <input v-model="apiPath" placeholder="/v1/chat/completions" @change="refresh" />
+      </label>
       <button class="btn secondary btn-sm" type="button" :disabled="loading" @click="refresh">刷新</button>
       <span class="muted" v-if="data">窗口 {{ formatWindow(data.window) }} · 账期 {{ data.period }}</span>
     </div>
 
     <div class="stat-grid" v-if="rateCards.length">
-      <article v-for="card in rateCards" :key="card.metric + card.scope + card.scope_id" class="stat-card">
+      <article v-for="card in rateCards" :key="card.metric + card.scope + card.scope_id + (card.public_model || '') + (card.algo || '')" class="stat-card">
         <div class="stat-kicker">{{ metricTitle(card.metric) }}</div>
         <div class="stat-value">
           <span class="mono">{{ card.unlimited ? '不限制' : card.used }}</span>
@@ -62,6 +74,9 @@ const tenants = ref([])
 const tokens = ref([])
 const tenantId = ref(0)
 const tokenId = ref(0)
+const model = ref('')
+const userId = ref('')
+const apiPath = ref('')
 const data = ref(null)
 const error = ref('')
 const loading = ref(false)
@@ -77,15 +92,21 @@ const rateCards = computed(() => data.value?.rates || [])
 const quotaCards = computed(() => data.value?.quotas || [])
 
 function metricTitle(m) {
-  return { rpm: '当前分钟 RPM', tpm: '当前分钟 TPM', concurrency: '进行中并发' }[m] || m
+  return { rpm: '当前分钟 RPM', qps: '当前秒 QPS', tpm: '当前分钟 TPM', concurrency: '进行中并发' }[m] || m
 }
 
 function layerLabel(card) {
   if (card.unlimited) return '未配置规则'
-  if (card.scope === 'global') return '全平台'
-  if (card.scope === 'tenant') return `租户 #${card.scope_id}`
-  if (card.scope === 'token') return `API Key #${card.scope_id}`
-  return ''
+  const modelBit = card.public_model ? ` · ${card.public_model}` : ''
+  const algo = card.algo && card.algo !== 'fixed' ? ` · ${card.algo}` : ''
+  if (card.scope === 'global') return '全平台' + algo
+  if (card.scope === 'tenant') return `租户 #${card.scope_id}` + algo
+  if (card.scope === 'token') return `API Key #${card.scope_id}` + algo
+  if (card.scope === 'tenant_model') return `租户 #${card.scope_id}${modelBit}` + algo
+  if (card.scope === 'token_model') return `API Key #${card.scope_id}${modelBit}` + algo
+  if (card.scope === 'user') return `用户 #${card.scope_id}` + algo
+  if (card.scope === 'api') return `接口 ${card.public_model || ''}` + algo
+  return (card.scope || '') + algo
 }
 
 function pct(used, limit) {
@@ -126,6 +147,9 @@ async function refresh() {
     const q = new URLSearchParams()
     if (tenantId.value) q.set('tenant_id', String(tenantId.value))
     if (tokenId.value) q.set('token_id', String(tokenId.value))
+    if (model.value.trim()) q.set('model', model.value.trim())
+    if (Number(userId.value) > 0) q.set('user_id', String(Number(userId.value)))
+    if (apiPath.value.trim()) q.set('api', apiPath.value.trim())
     data.value = await api.getCounters(q.toString())
   } catch (e) {
     error.value = e.message

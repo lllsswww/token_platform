@@ -15,6 +15,8 @@ const (
 	TargetKey          = "gw_route_target"
 	TenantIDKey        = "gw_tenant_id"
 	TokenIDKey         = "gw_token_id"
+	UserIDKey          = "gw_user_id"
+	DegradedToKey      = "gw_degraded_to"
 	StartAtKey         = "gw_start_at"
 	EstimatedTokensKey = "gw_est_tokens"
 	RateWindowKey      = "gw_rate_window"
@@ -63,6 +65,16 @@ func TokenID(c *gin.Context) int64 {
 	v, _ := c.Get(TokenIDKey)
 	id, _ := v.(int64)
 	return id
+}
+
+func UserID(c *gin.Context) int64 {
+	v, _ := c.Get(UserIDKey)
+	id, _ := v.(int64)
+	return id
+}
+
+func DegradedTo(c *gin.Context) string {
+	return c.GetString(DegradedToKey)
 }
 
 func StartAt(c *gin.Context) time.Time {

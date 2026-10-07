@@ -340,6 +340,7 @@ func (s *Service) CreateOrder(ctx context.Context, in CreateOrderIn) (Order, err
 		TotalAmount: total,
 		Currency:    cur,
 		Status:      OrderCreated,
+		BundleID:    in.BundleID,
 		Items:       items,
 	}
 	if err := s.Store.InsertOrder(ctx, tx, o); err != nil {

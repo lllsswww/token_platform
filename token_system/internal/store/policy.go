@@ -6,16 +6,42 @@ import (
 )
 
 type RateLimitPolicy struct {
-	ID        int64     `json:"id"`
-	Scope     string    `json:"scope"`
-	ScopeID   int64     `json:"scope_id"`
-	ScopeName string    `json:"scope_name,omitempty"`
-	Metric    string    `json:"metric"`
-	Threshold int64     `json:"threshold"`
-	Status    string    `json:"status"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	ID          int64     `json:"id"`
+	Scope       string    `json:"scope"`
+	ScopeID     int64     `json:"scope_id"`
+	ScopeName   string    `json:"scope_name,omitempty"`
+	Metric      string    `json:"metric"`
+	Threshold   int64     `json:"threshold"`
+	PublicModel string    `json:"public_model,omitempty"`
+	Algo        string    `json:"algo"`
+	Action      string    `json:"action"`
+	DegradeTo   string    `json:"degrade_to,omitempty"`
+	Window      int       `json:"window"`
+	MaxWaitMs   int       `json:"max_wait_ms"`
+	Priority    int       `json:"priority"`
+	Status      string    `json:"status"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
 }
+
+const rateLimitListSelect = `
+		SELECT p.id, p.scope, p.scope_id, p.metric, p.threshold, p.status, p.created_at, p.updated_at,
+		       IFNULL(p.public_model, ''), IFNULL(p.algo, 'fixed'), IFNULL(p.action, 'deny'), IFNULL(p.degrade_to, ''),
+		       IFNULL(p.window_sec, 0), IFNULL(p.max_wait_ms, 0), IFNULL(p.priority, 0),
+		       CASE
+		         WHEN p.scope = 'global' THEN '全平台'
+		         WHEN p.scope = 'api' THEN IFNULL(p.public_model, '')
+		         WHEN p.scope = 'tenant' THEN IFNULL(t.name, '')
+		         WHEN p.scope = 'tenant_model' THEN TRIM(CONCAT(IFNULL(t.name, ''), ' · ', IFNULL(p.public_model, '')))
+		         WHEN p.scope = 'token' THEN IFNULL(CONCAT('sk-', k.token_prefix), '')
+		         WHEN p.scope = 'token_model' THEN TRIM(CONCAT(IFNULL(CONCAT('sk-', k.token_prefix), ''), ' · ', IFNULL(p.public_model, '')))
+		         WHEN p.scope = 'user' THEN IFNULL(NULLIF(u.email, ''), IFNULL(u.name, ''))
+		         ELSE ''
+		       END AS scope_name
+		FROM rate_limit_policy p
+		LEFT JOIN tenant t ON p.scope IN ('tenant', 'tenant_model') AND t.id = p.scope_id
+		LEFT JOIN token k ON p.scope IN ('token', 'token_model') AND k.id = p.scope_id
+		LEFT JOIN admin_user u ON p.scope = 'user' AND u.id = p.scope_id`
 
 type QuotaPolicy struct {
 	ID         int64     `json:"id"`
@@ -30,26 +56,16 @@ type QuotaPolicy struct {
 }
 
 func (s *Store) ListRateLimits() ([]RateLimitPolicy, error) {
-	rows, err := s.DB.Query(`
-		SELECT p.id, p.scope, p.scope_id, p.metric, p.threshold, p.status, p.created_at, p.updated_at,
-		       CASE
-		         WHEN p.scope = 'global' THEN '全平台'
-		         WHEN p.scope = 'tenant' THEN IFNULL(t.name, '')
-		         WHEN p.scope = 'token' THEN IFNULL(CONCAT('sk-', k.token_prefix), '')
-		         ELSE ''
-		       END AS scope_name
-		FROM rate_limit_policy p
-		LEFT JOIN tenant t ON p.scope = 'tenant' AND t.id = p.scope_id
-		LEFT JOIN token k ON p.scope = 'token' AND k.id = p.scope_id
-		ORDER BY FIELD(p.scope, 'global', 'tenant', 'token'), p.scope_id, p.metric`)
+	rows, err := s.DB.Query(rateLimitListSelect + `
+		ORDER BY FIELD(p.scope, 'global', 'api', 'tenant', 'tenant_model', 'user', 'token', 'token_model'), p.scope_id, p.public_model, p.metric`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	out := make([]RateLimitPolicy, 0)
 	for rows.Next() {
-		var p RateLimitPolicy
-		if err := rows.Scan(&p.ID, &p.Scope, &p.ScopeID, &p.Metric, &p.Threshold, &p.Status, &p.CreatedAt, &p.UpdatedAt, &p.ScopeName); err != nil {
+		p, err := scanRateLimit(rows)
+		if err != nil {
 			return nil, err
 		}
 		out = append(out, p)
@@ -58,27 +74,17 @@ func (s *Store) ListRateLimits() ([]RateLimitPolicy, error) {
 }
 
 func (s *Store) GetRateLimit(id int64) (RateLimitPolicy, error) {
-	var p RateLimitPolicy
-	err := s.DB.QueryRow(`
-		SELECT p.id, p.scope, p.scope_id, p.metric, p.threshold, p.status, p.created_at, p.updated_at,
-		       CASE
-		         WHEN p.scope = 'global' THEN '全平台'
-		         WHEN p.scope = 'tenant' THEN IFNULL(t.name, '')
-		         WHEN p.scope = 'token' THEN IFNULL(CONCAT('sk-', k.token_prefix), '')
-		         ELSE ''
-		       END AS scope_name
-		FROM rate_limit_policy p
-		LEFT JOIN tenant t ON p.scope = 'tenant' AND t.id = p.scope_id
-		LEFT JOIN token k ON p.scope = 'token' AND k.id = p.scope_id
-		WHERE p.id = ?`, id).Scan(
-		&p.ID, &p.Scope, &p.ScopeID, &p.Metric, &p.Threshold, &p.Status, &p.CreatedAt, &p.UpdatedAt, &p.ScopeName)
-	return p, err
+	return scanRateLimit(s.DB.QueryRow(rateLimitListSelect+` WHERE p.id = ?`, id))
 }
 
 func (s *Store) CreateRateLimit(p RateLimitPolicy) (int64, error) {
 	res, err := s.DB.Exec(`
-		INSERT INTO rate_limit_policy (scope, scope_id, metric, threshold, status)
-		VALUES (?, ?, ?, ?, ?)`, p.Scope, p.ScopeID, p.Metric, p.Threshold, p.Status)
+		INSERT INTO rate_limit_policy (
+			scope, scope_id, metric, threshold, public_model, algo, action, degrade_to,
+			window_sec, max_wait_ms, priority, status
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		p.Scope, p.ScopeID, p.Metric, p.Threshold, p.PublicModel, p.Algo, p.Action, nullString(p.DegradeTo),
+		p.Window, p.MaxWaitMs, p.Priority, p.Status)
 	if err != nil {
 		if isDupErr(err) {
 			return 0, ErrDuplicate
@@ -91,8 +97,11 @@ func (s *Store) CreateRateLimit(p RateLimitPolicy) (int64, error) {
 func (s *Store) UpdateRateLimit(p RateLimitPolicy) error {
 	res, err := s.DB.Exec(`
 		UPDATE rate_limit_policy
-		SET scope = ?, scope_id = ?, metric = ?, threshold = ?, status = ?
-		WHERE id = ?`, p.Scope, p.ScopeID, p.Metric, p.Threshold, p.Status, p.ID)
+		SET scope = ?, scope_id = ?, metric = ?, threshold = ?, public_model = ?, algo = ?, action = ?,
+		    degrade_to = ?, window_sec = ?, max_wait_ms = ?, priority = ?, status = ?
+		WHERE id = ?`,
+		p.Scope, p.ScopeID, p.Metric, p.Threshold, p.PublicModel, p.Algo, p.Action, nullString(p.DegradeTo),
+		p.Window, p.MaxWaitMs, p.Priority, p.Status, p.ID)
 	if err != nil {
 		if isDupErr(err) {
 			return ErrDuplicate
@@ -101,7 +110,13 @@ func (s *Store) UpdateRateLimit(p RateLimitPolicy) error {
 	}
 	n, _ := res.RowsAffected()
 	if n == 0 {
-		return sql.ErrNoRows
+		var exists int
+		if err := s.DB.QueryRow(`SELECT COUNT(*) FROM rate_limit_policy WHERE id = ?`, p.ID).Scan(&exists); err != nil {
+			return err
+		}
+		if exists == 0 {
+			return sql.ErrNoRows
+		}
 	}
 	return nil
 }
@@ -207,7 +222,9 @@ func (s *Store) DeleteQuota(id int64) error {
 
 func (s *Store) ListEnabledRateLimits() ([]RateLimitPolicy, error) {
 	rows, err := s.DB.Query(`
-		SELECT id, scope, scope_id, metric, threshold, status, created_at, updated_at
+		SELECT id, scope, scope_id, metric, threshold, status, created_at, updated_at,
+		       IFNULL(public_model, ''), IFNULL(algo, 'fixed'), IFNULL(action, 'deny'), IFNULL(degrade_to, ''),
+		       IFNULL(window_sec, 0), IFNULL(max_wait_ms, 0), IFNULL(priority, 0), ''
 		FROM rate_limit_policy WHERE status = 'enabled' AND threshold > 0
 		ORDER BY id ASC`)
 	if err != nil {
@@ -216,13 +233,22 @@ func (s *Store) ListEnabledRateLimits() ([]RateLimitPolicy, error) {
 	defer rows.Close()
 	out := make([]RateLimitPolicy, 0)
 	for rows.Next() {
-		var p RateLimitPolicy
-		if err := rows.Scan(&p.ID, &p.Scope, &p.ScopeID, &p.Metric, &p.Threshold, &p.Status, &p.CreatedAt, &p.UpdatedAt); err != nil {
+		p, err := scanRateLimit(rows)
+		if err != nil {
 			return nil, err
 		}
 		out = append(out, p)
 	}
 	return out, rows.Err()
+}
+
+func scanRateLimit(sc scanner) (RateLimitPolicy, error) {
+	var p RateLimitPolicy
+	err := sc.Scan(
+		&p.ID, &p.Scope, &p.ScopeID, &p.Metric, &p.Threshold, &p.Status, &p.CreatedAt, &p.UpdatedAt,
+		&p.PublicModel, &p.Algo, &p.Action, &p.DegradeTo, &p.Window, &p.MaxWaitMs, &p.Priority, &p.ScopeName,
+	)
+	return p, err
 }
 
 func (s *Store) ListEnabledQuotas() ([]QuotaPolicy, error) {

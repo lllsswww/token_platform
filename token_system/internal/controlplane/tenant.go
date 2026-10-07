@@ -248,6 +248,7 @@ func (s *Server) lookupTokenByHash(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"token_id":         rec.TokenID,
 		"tenant_id":        rec.TenantID,
+		"user_id":          rec.UserID,
 		"status":           rec.Status,
 		"expire_at":        rec.ExpireAt,
 		"tenant_status":    rec.TenantStatus,

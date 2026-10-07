@@ -44,6 +44,7 @@ type GrantWalletReq struct {
 	TenantID  int64
 	Kind      string
 	BundleID  int64
+	OrderNo   string
 	Remaining decimal.Decimal
 	Currency  string
 	ExpireAt  time.Time

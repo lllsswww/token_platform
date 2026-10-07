@@ -1,7 +1,9 @@
 package admission
 
 import (
+	"context"
 	"testing"
+	"time"
 
 	"token_system/internal/snapshot"
 )
@@ -147,5 +149,215 @@ func TestReconcileTPMAdjustsDelta(t *testing.T) {
 	up, _ := mem.Get(nil, key)
 	if up != 80 {
 		t.Fatalf("up=%d", up)
+	}
+}
+
+func TestResolveRateKeepsClassicInheritAndAddsModel(t *testing.T) {
+	rules := []snapshot.RateLimitRule{
+		{Scope: ScopeGlobal, Metric: MetricRPM, Threshold: 100},
+		{Scope: ScopeToken, ScopeID: 9, Metric: MetricRPM, Threshold: 5},
+		{Scope: ScopeTokenModel, ScopeID: 9, Metric: MetricRPM, Threshold: 1, PublicModel: "big"},
+		{Scope: ScopeTokenModel, ScopeID: 9, Metric: MetricRPM, Threshold: 1, PublicModel: "other"},
+		{Scope: ScopeAPI, Metric: MetricQPS, Threshold: 3, PublicModel: "/v1/chat/completions"},
+	}
+	got := ResolveRate(rules, Dims{TenantID: 2, TokenID: 9, Model: "big", API: "/v1/chat/completions"}, MetricRPM, CombineInherit)
+	if len(got) != 2 || got[0].Scope != ScopeToken || got[0].Threshold != 5 || got[1].Scope != ScopeTokenModel || got[1].Dim != "big" {
+		t.Fatalf("%+v", got)
+	}
+	qps := ResolveRate(rules, Dims{API: "/v1/chat/completions/"}, MetricQPS, CombineInherit)
+	if len(qps) != 1 || qps[0].Scope != ScopeAPI || qps[0].Threshold != 3 {
+		t.Fatalf("qps %+v", qps)
+	}
+}
+
+func TestQPSRetryAfterIsOneSecond(t *testing.T) {
+	mem := NewMemoryCounter()
+	s := NewStack(mem, FailDeny, CombineInherit, 8)
+	frozen := time.Date(2026, 10, 7, 10, 0, 30, 0, time.UTC)
+	s.Now = func() time.Time { return frozen }
+	snap := &snapshot.Snapshot{
+		RateLimits: []snapshot.RateLimitRule{{Scope: ScopeGlobal, Metric: MetricQPS, Threshold: 1}},
+	}
+	dims := Dims{TenantID: 1, TokenID: 1}
+	d1, err := s.AllowRate(nil, snap, dims)
+	if err != nil || !d1.Allow {
+		t.Fatalf("first %+v %v", d1, err)
+	}
+	d2, err := s.AllowRate(nil, snap, dims)
+	if err != nil || d2.Allow || d2.Metric != MetricQPS || d2.RetryAfter != 1 {
+		t.Fatalf("qps deny %+v %v", d2, err)
+	}
+}
+
+func TestTokenModelOverLimitIs429Path(t *testing.T) {
+	mem := NewMemoryCounter()
+	s := NewStack(mem, FailDeny, CombineInherit, 8)
+	snap := &snapshot.Snapshot{RateLimits: []snapshot.RateLimitRule{{
+		Scope: ScopeTokenModel, ScopeID: 9, Metric: MetricRPM, Threshold: 1, PublicModel: "big",
+	}}}
+	ok, err := s.AllowRate(nil, snap, Dims{TokenID: 9, Model: "big"})
+	if err != nil || !ok.Allow {
+		t.Fatalf("first %+v %v", ok, err)
+	}
+	denied, err := s.AllowRate(nil, snap, Dims{TokenID: 9, Model: "big"})
+	if err != nil || denied.Allow || denied.RetryAfter <= 0 {
+		t.Fatalf("deny %+v %v", denied, err)
+	}
+	other, err := s.AllowRate(nil, snap, Dims{TokenID: 9, Model: "cheap"})
+	if err != nil || !other.Allow {
+		t.Fatalf("other model should pass %+v %v", other, err)
+	}
+}
+
+func TestDegradeReturnsModelWithoutDenying(t *testing.T) {
+	mem := NewMemoryCounter()
+	s := NewStack(mem, FailDeny, CombineInherit, 8)
+	snap := &snapshot.Snapshot{RateLimits: []snapshot.RateLimitRule{
+		{Scope: ScopeGlobal, Metric: MetricRPM, Threshold: 100, Action: ActionDeny},
+		{Scope: ScopeTokenModel, ScopeID: 9, Metric: MetricRPM, Threshold: 1, PublicModel: "big", Action: ActionDegrade, DegradeTo: "cheap", Priority: 2},
+		{Scope: ScopeTokenModel, ScopeID: 9, Metric: MetricQPS, Threshold: 1, PublicModel: "big", Action: ActionDegrade, DegradeTo: "tiny", Priority: 9},
+	}}
+	if _, err := s.AllowRate(nil, snap, Dims{TokenID: 9, Model: "big"}); err != nil {
+		t.Fatal(err)
+	}
+	d, err := s.AllowRate(nil, snap, Dims{TokenID: 9, Model: "big"})
+	if err != nil || !d.Allow || d.DegradeTo != "tiny" {
+		t.Fatalf("higher priority degrade wins %+v %v", d, err)
+	}
+}
+
+func TestDenyBeatsDegrade(t *testing.T) {
+	mem := NewMemoryCounter()
+	s := NewStack(mem, FailDeny, CombineInherit, 8)
+	snap := &snapshot.Snapshot{RateLimits: []snapshot.RateLimitRule{
+		{Scope: ScopeGlobal, Metric: MetricRPM, Threshold: 1, Action: ActionDeny},
+		{Scope: ScopeTokenModel, ScopeID: 9, Metric: MetricRPM, Threshold: 1, PublicModel: "big", Action: ActionDegrade, DegradeTo: "cheap"},
+	}}
+	_, _ = s.AllowRate(nil, snap, Dims{TokenID: 9, Model: "big"})
+	d, err := s.AllowRate(nil, snap, Dims{TokenID: 9, Model: "big"})
+	if err != nil || d.Allow || d.DegradeTo != "" || d.Metric != MetricRPM {
+		t.Fatalf("deny must win %+v %v", d, err)
+	}
+}
+
+func TestConcurrencyDegradeHoldsSlot(t *testing.T) {
+	mem := NewMemoryCounter()
+	s := NewStack(mem, FailDeny, CombineInherit, 8)
+	snap := &snapshot.Snapshot{RateLimits: []snapshot.RateLimitRule{{
+		Scope: ScopeGlobal, Metric: MetricConcurrency, Threshold: 1, Action: ActionDegrade, DegradeTo: "cheap",
+	}}}
+	first, err := s.AllowRate(context.Background(), snap, Dims{TenantID: 1, TokenID: 1, Model: "big"})
+	if err != nil || !first.Allow || first.DegradeTo != "" || len(first.AcquiredConcurrency) != 1 {
+		t.Fatalf("first %+v %v", first, err)
+	}
+	second, err := s.AllowRate(context.Background(), snap, Dims{TenantID: 1, TokenID: 1, Model: "big"})
+	if err != nil || !second.Allow || second.DegradeTo != "cheap" || len(second.AcquiredConcurrency) != 1 {
+		t.Fatalf("degraded in-flight %+v %v", second, err)
+	}
+	n, err := s.Read(context.Background(), second.AcquiredConcurrency[0])
+	if err != nil || n != 2 {
+		t.Fatalf("held=%d err=%v", n, err)
+	}
+	s.ReleaseConcurrency(context.Background(), first.AcquiredConcurrency)
+	s.ReleaseConcurrency(context.Background(), second.AcquiredConcurrency)
+	n, err = s.Read(context.Background(), second.AcquiredConcurrency[0])
+	if err != nil || n != 0 {
+		t.Fatalf("released=%d err=%v", n, err)
+	}
+}
+
+func TestBucketRetryRoundsUp(t *testing.T) {
+	if got := bucketRetryAfter(1, 0, 1500, 1); got != 2 {
+		t.Fatalf("partial second retry=%d", got)
+	}
+	if got := bucketRetryAfter(1, 0, 1000, 1); got != 1 {
+		t.Fatalf("full second retry=%d", got)
+	}
+}
+
+func TestTokenBucketLevelRefillsWhileIdle(t *testing.T) {
+	mem := NewMemoryCounter()
+	now := time.Date(2026, 10, 7, 10, 0, 0, 0, time.UTC)
+	mem.now = func() time.Time { return now }
+	s := NewStack(mem, FailDeny, CombineInherit, 8)
+	s.Now = func() time.Time { return now }
+	snap := &snapshot.Snapshot{RateLimits: []snapshot.RateLimitRule{{
+		Scope: ScopeGlobal, Metric: MetricQPS, Threshold: 1, Algo: AlgoTokenBucket, Window: 1,
+	}}}
+	if d, err := s.AllowRate(nil, snap, Dims{TenantID: 1}); err != nil || !d.Allow {
+		t.Fatalf("allow %+v %v", d, err)
+	}
+	chk := checkFromRule(&snap.RateLimits[0], "")
+	key := chk.StorageKey(now, "")
+	used, err := s.ReadLevel(nil, key, AlgoTokenBucket)
+	if err != nil || used != 1 {
+		t.Fatalf("used=%d err=%v", used, err)
+	}
+	now = now.Add(time.Second)
+	used, err = s.ReadLevel(nil, key, AlgoTokenBucket)
+	if err != nil || used != 0 {
+		t.Fatalf("refilled used=%d err=%v", used, err)
+	}
+}
+
+func TestQueueTimeoutStillDenies(t *testing.T) {
+	mem := NewMemoryCounter()
+	s := NewStack(mem, FailDeny, CombineInherit, 8)
+	now := time.Date(2026, 10, 7, 10, 0, 0, 0, time.UTC)
+	s.Now = func() time.Time { return now }
+	s.Sleep = func(d time.Duration) { now = now.Add(d) }
+	snap := &snapshot.Snapshot{RateLimits: []snapshot.RateLimitRule{{
+		Scope: ScopeGlobal, Metric: MetricConcurrency, Threshold: 1, Action: ActionQueue, MaxWaitMs: 40,
+	}}}
+	first, err := s.AllowRate(context.Background(), snap, Dims{TenantID: 1, TokenID: 1})
+	if err != nil || !first.Allow || len(first.AcquiredConcurrency) != 1 {
+		t.Fatalf("hold %+v %v", first, err)
+	}
+	second, err := s.AllowRate(context.Background(), snap, Dims{TenantID: 1, TokenID: 1})
+	if err != nil || second.Allow || second.RetryAfter <= 0 {
+		t.Fatalf("queue timeout %+v %v", second, err)
+	}
+}
+
+func TestQueueWaitsForTokenBucketRefill(t *testing.T) {
+	mem := NewMemoryCounter()
+	s := NewStack(mem, FailDeny, CombineInherit, 8)
+	now := time.Date(2026, 10, 7, 10, 0, 0, 0, time.UTC)
+	s.Now = func() time.Time { return now }
+	s.Sleep = func(d time.Duration) { now = now.Add(d) }
+	snap := &snapshot.Snapshot{RateLimits: []snapshot.RateLimitRule{{
+		Scope: ScopeGlobal, Metric: MetricQPS, Threshold: 1, Algo: AlgoTokenBucket, Window: 1, Action: ActionQueue, MaxWaitMs: 1500,
+	}}}
+	first, err := s.AllowRate(nil, snap, Dims{TenantID: 1, TokenID: 1})
+	if err != nil || !first.Allow {
+		t.Fatalf("first %+v %v", first, err)
+	}
+	second, err := s.AllowRate(nil, snap, Dims{TenantID: 1, TokenID: 1})
+	if err != nil || !second.Allow {
+		t.Fatalf("bucket should refill while queued %+v %v", second, err)
+	}
+}
+
+func TestSlidingWindowExpires(t *testing.T) {
+	mem := NewMemoryCounter()
+	s := NewStack(mem, FailDeny, CombineInherit, 8)
+	now := time.Date(2026, 10, 7, 10, 0, 0, 0, time.UTC)
+	s.Now = func() time.Time { return now }
+	snap := &snapshot.Snapshot{RateLimits: []snapshot.RateLimitRule{{
+		Scope: ScopeUser, ScopeID: 7, Metric: MetricQPS, Threshold: 1, Algo: AlgoSliding, Window: 1,
+	}}}
+	dims := Dims{UserID: 7}
+	if d, err := s.AllowRate(nil, snap, dims); err != nil || !d.Allow {
+		t.Fatalf("first %+v %v", d, err)
+	}
+	if d, err := s.AllowRate(nil, snap, dims); err != nil || d.Allow {
+		t.Fatalf("second %+v %v", d, err)
+	}
+	now = now.Add(time.Second)
+	if d, err := s.AllowRate(nil, snap, Dims{UserID: 8}); err != nil || !d.Allow {
+		t.Fatalf("other user %+v %v", d, err)
+	}
+	if d, err := s.AllowRate(nil, snap, dims); err != nil || !d.Allow {
+		t.Fatalf("after window %+v %v", d, err)
 	}
 }

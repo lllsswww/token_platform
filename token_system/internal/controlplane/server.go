@@ -729,12 +729,7 @@ func (s *Server) getSnapshot(c *gin.Context) {
 		})
 	}
 	for _, p := range rates {
-		snap.RateLimits = append(snap.RateLimits, snapshot.RateLimitRule{
-			Scope:     p.Scope,
-			ScopeID:   p.ScopeID,
-			Metric:    p.Metric,
-			Threshold: p.Threshold,
-		})
+		snap.RateLimits = append(snap.RateLimits, rateSnapshotRule(p))
 	}
 	for _, p := range quotas {
 		snap.Quotas = append(snap.Quotas, snapshot.QuotaRule{

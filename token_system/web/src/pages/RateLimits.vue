@@ -2,6 +2,7 @@
   <section class="card">
     <p class="lead tight">
       瞬时峰值用限流拦住。阈值全部来自配置，未配置即不限制。
+      QPS 按秒计，RPM 按分钟计。超限可以拒绝、短排队，或降级到另一条已映射的模型。
       当前合并方式：<strong>{{ combineLabel }}</strong>。
     </p>
     <div v-if="error" class="alert err">{{ error }}</div>
@@ -14,31 +15,87 @@
     </div>
 
     <form v-if="editing" class="inset-form" @submit.prevent="save">
-      <div class="hint-row">规则按「维度 + 指标」唯一。同一租户不要重复建两条 RPM。</div>
+      <div class="hint-row">同一维度、指标和模型（或接口）只能有一条规则。Key×Model、用户、接口与全平台规则同时生效。</div>
       <div class="grid2">
         <div>
           <label>维度</label>
           <select v-model="form.scope" :disabled="!!form.id" @change="onScopeChange">
             <option v-if="canGlobal" value="global">全平台默认</option>
+            <option v-if="canGlobal" value="api">接口</option>
             <option value="tenant">租户</option>
+            <option value="tenant_model">租户 × 模型</option>
+            <option value="user">用户</option>
             <option value="token">API Key</option>
+            <option value="token_model">Key × 模型</option>
           </select>
         </div>
         <div>
           <label>指标</label>
-          <select v-model="form.metric">
+          <select v-model="form.metric" @change="onMetricChange">
             <option value="rpm">RPM · 每分钟请求数</option>
+            <option value="qps">QPS · 每秒请求数</option>
             <option value="tpm">TPM · 每分钟 Token 数（按 max_tokens 预估）</option>
             <option value="concurrency">并发 · 同时进行中的请求</option>
           </select>
         </div>
-        <div v-if="form.scope === 'tenant'">
+        <div v-if="form.scope === 'tenant' || form.scope === 'tenant_model'">
           <label>租户</label>
           <TenantSelect v-model="form.scope_id" :tenants="tenants" required number placeholder="请选择租户" />
         </div>
-        <div v-if="form.scope === 'token'">
+        <div v-if="form.scope === 'token' || form.scope === 'token_model'">
           <label>API Key</label>
           <SearchSelect v-model="form.scope_id" :options="tokenSelectOptions" required number placeholder="请选择 API Key" search-placeholder="搜索 API Key" />
+        </div>
+        <div v-if="form.scope === 'user'">
+          <label>用户</label>
+          <SearchSelect v-model="form.scope_id" :options="userSelectOptions" required number placeholder="请选择用户" search-placeholder="搜索用户" />
+        </div>
+        <div v-if="needsModel">
+          <label>模型</label>
+          <input v-model="form.public_model" required list="rate-model-options" placeholder="例如 gpt-4o" />
+          <datalist id="rate-model-options">
+            <option v-for="name in modelNames" :key="name" :value="name" />
+          </datalist>
+        </div>
+        <div v-if="form.scope === 'api'">
+          <label>接口</label>
+          <select v-model="form.api_path" required>
+            <option value="/v1/chat/completions">/v1/chat/completions</option>
+            <option value="/v1/completions">/v1/completions</option>
+            <option value="/v1/embeddings">/v1/embeddings</option>
+          </select>
+        </div>
+        <div>
+          <label>算法</label>
+          <select v-model="form.algo" :disabled="form.metric === 'concurrency'">
+            <option value="fixed">固定窗口</option>
+            <option value="sliding">滑动窗口</option>
+            <option value="token_bucket">令牌桶</option>
+          </select>
+        </div>
+        <div v-if="form.metric !== 'concurrency'">
+          <label>窗口（秒）</label>
+          <input v-model.number="form.window" type="number" min="1" max="3600" :placeholder="String(defaultWindow(form.metric))" />
+        </div>
+        <div>
+          <label>超限动作</label>
+          <select v-model="form.action">
+            <option value="deny">拒绝 · 429</option>
+            <option value="queue">短排队</option>
+            <option value="degrade">降级到其他模型</option>
+          </select>
+        </div>
+        <div v-if="form.action === 'queue'">
+          <label>最长等待（毫秒，≤ 2000）</label>
+          <input v-model.number="form.max_wait_ms" type="number" min="1" max="2000" required placeholder="200" />
+        </div>
+        <div v-if="form.action === 'degrade'">
+          <label>降级目标模型</label>
+          <input v-model="form.degrade_to" required list="rate-model-options" placeholder="低成本 public_model" />
+        </div>
+        <div v-if="form.action === 'degrade'">
+          <label>优先级（数字大的优先）</label>
+          <input v-model.number="form.priority" type="number" placeholder="0" />
         </div>
         <div>
           <label>阈值（正整数）</label>
@@ -66,19 +123,25 @@
           <tr>
             <th>对象</th>
             <th>指标</th>
+            <th>算法</th>
+            <th>动作</th>
             <th>阈值</th>
+            <th>降级目标</th>
             <th>状态</th>
             <th v-if="canWrite">操作</th>
           </tr>
         </thead>
         <tbody>
           <tr v-if="group.items.length === 0">
-            <td :colspan="canWrite ? 5 : 4" class="muted">暂无规则，这一档不限制</td>
+            <td :colspan="canWrite ? 8 : 7" class="muted">暂无规则，这一档不限制</td>
           </tr>
           <tr v-for="item in group.items" :key="item.id">
             <td>{{ item.scope_name || scopeLabel(item) }}</td>
             <td>{{ metricLabel(item.metric) }}</td>
+            <td>{{ algoLabel(item) }}</td>
+            <td>{{ actionLabel(item.action) }}</td>
             <td class="mono">{{ item.threshold }}</td>
+            <td class="mono">{{ item.action === 'degrade' ? (item.degrade_to || '—') : '—' }}</td>
             <td><span class="badge" :class="item.status === 'enabled' ? 'on' : 'off'">{{ item.status === 'enabled' ? '启用' : '停用' }}</span></td>
             <td v-if="canWrite">
               <template v-if="canEditRow(item)">
@@ -106,6 +169,9 @@ import { tokenOptions } from '../select-options'
 const items = ref([])
 const tenants = ref([])
 const tokens = ref([])
+const members = ref([])
+const users = ref([])
+const modelNames = ref([])
 const error = ref('')
 const notice = ref('')
 const editing = ref(false)
@@ -115,31 +181,81 @@ const canWrite = computed(() => hasCap('ratelimit.write'))
 const canGlobal = computed(() => session.data_scope?.type !== 'tenant')
 const combineLabel = computed(() => combine.value === 'stricter' ? '更严的那档同时生效' : 'Key 覆盖租户，租户覆盖全局')
 const tokenSelectOptions = computed(() => tokenOptions(tokens.value))
+const userSelectOptions = computed(() => {
+  if (users.value.length) {
+    return users.value.map((u) => ({
+      value: u.id,
+      label: u.email || u.name || String(u.id),
+      search: `${u.id} ${u.name || ''} ${u.email || ''}`,
+    }))
+  }
+  return members.value.map((m) => ({
+    value: m.user_id,
+    label: m.email || m.display_name || String(m.user_id),
+    search: `${m.user_id} ${m.email || ''} ${m.display_name || ''}`,
+  }))
+})
 const form = reactive(emptyForm())
+const needsModel = computed(() => form.scope === 'tenant_model' || form.scope === 'token_model')
 
 function emptyForm() {
-  return { id: null, scope: canGlobal.value ? 'global' : 'tenant', scope_id: 0, metric: 'rpm', threshold: 60, status: 'enabled' }
+  return {
+    id: null,
+    scope: canGlobal.value ? 'global' : 'tenant',
+    scope_id: 0,
+    metric: 'rpm',
+    threshold: 60,
+    status: 'enabled',
+    public_model: '',
+    api_path: '/v1/chat/completions',
+    algo: 'fixed',
+    action: 'deny',
+    degrade_to: '',
+    window: 60,
+    max_wait_ms: 200,
+    priority: 0,
+  }
+}
+
+function defaultWindow(metric) {
+  return metric === 'qps' ? 1 : 60
 }
 
 function metricLabel(m) {
-  return { rpm: 'RPM', tpm: 'TPM', concurrency: '并发' }[m] || m
+  return { rpm: 'RPM', qps: 'QPS', tpm: 'TPM', concurrency: '并发' }[m] || m
+}
+
+function algoLabel(item) {
+  if (item.metric === 'concurrency') return '计数'
+  const name = { fixed: '固定窗口', sliding: '滑动窗口', token_bucket: '令牌桶' }[item.algo] || item.algo || '固定窗口'
+  return item.window ? `${name} · ${item.window}s` : name
+}
+
+function actionLabel(action) {
+  return { deny: '拒绝', queue: '短排队', degrade: '降级' }[action] || '拒绝'
 }
 
 function scopeLabel(item) {
   if (item.scope === 'global') return '全平台'
+  if (item.scope === 'api') return item.public_model || '接口'
+  if (item.public_model) return `#${item.scope_id} · ${item.public_model}`
   return `#${item.scope_id}`
 }
 
 function canEditRow(item) {
   if (!canWrite.value) return false
-  if (item.scope === 'global' && !canGlobal.value) return false
+  if ((item.scope === 'global' || item.scope === 'api') && !canGlobal.value) return false
   return true
 }
 
 const groups = computed(() => [
   { scope: 'global', title: '全平台默认', blurb: '所有 Key 都会走到这一档，除非被租户或 Key 覆盖。', items: items.value.filter((i) => i.scope === 'global') },
+  { scope: 'api', title: '接口', blurb: '按请求路径计数，例如 /v1/chat/completions。', items: items.value.filter((i) => i.scope === 'api') },
   { scope: 'tenant', title: '租户覆盖', blurb: '只作用于该租户下的请求。', items: items.value.filter((i) => i.scope === 'tenant') },
-  { scope: 'token', title: 'Key 覆盖', blurb: '最细一档，只作用于这一把 Key。', items: items.value.filter((i) => i.scope === 'token') },
+  { scope: 'tenant_model', title: '租户 × 模型', blurb: '只作用于该租户调用某一个对外模型。', items: items.value.filter((i) => i.scope === 'tenant_model') },
+  { scope: 'user', title: '用户', blurb: '按 Key 所属用户计数。', items: items.value.filter((i) => i.scope === 'user') },
+  { scope: 'token', title: 'Key 覆盖', blurb: '只作用于这一把 Key。', items: items.value.filter((i) => i.scope === 'token') },
+  { scope: 'token_model', title: 'Key × 模型', blurb: '只作用于这一把 Key 调用某一个对外模型。', items: items.value.filter((i) => i.scope === 'token_model') },
 ])
 
 async function loadLookups() {
@@ -148,6 +264,23 @@ async function loadLookups() {
   }
   if (hasCap('token.read')) {
     try { tokens.value = (await api.listTokens('active')).items || [] } catch { tokens.value = [] }
+  }
+  if (hasCap('member.read')) {
+    try { members.value = (await api.listMembers()).items || [] } catch { members.value = [] }
+  }
+  if (hasCap('iam.read') && canGlobal.value) {
+    try { users.value = (await api.listUsers()).items || [] } catch { users.value = [] }
+  }
+  if (hasCap('route.read')) {
+    try {
+      const rows = (await api.listRoutes()).items || []
+      const names = new Set()
+      for (const row of rows) {
+        const name = String(row.public_model || '').trim()
+        if (name) names.add(name)
+      }
+      modelNames.value = [...names].sort()
+    } catch { modelNames.value = [] }
   }
 }
 
@@ -163,8 +296,16 @@ async function load() {
 
 function onScopeChange() {
   form.scope_id = 0
-  if (form.scope === 'tenant' && tenants.value[0]) form.scope_id = tenants.value[0].id
-  if (form.scope === 'token' && tokens.value[0]) form.scope_id = tokens.value[0].id
+  form.public_model = ''
+  if ((form.scope === 'tenant' || form.scope === 'tenant_model') && tenants.value[0]) form.scope_id = tenants.value[0].id
+  if ((form.scope === 'token' || form.scope === 'token_model') && tokens.value[0]) form.scope_id = tokens.value[0].id
+  const people = userSelectOptions.value
+  if (form.scope === 'user' && people[0]) form.scope_id = people[0].value
+}
+
+function onMetricChange() {
+  if (form.metric === 'concurrency') form.algo = 'fixed'
+  if (!form.window || form.window === 1 || form.window === 60) form.window = defaultWindow(form.metric)
 }
 
 function startCreate() {
@@ -183,8 +324,20 @@ function startEdit(item) {
     metric: item.metric,
     threshold: item.threshold,
     status: item.status,
+    public_model: item.scope === 'api' ? '' : (item.public_model || ''),
+    api_path: item.scope === 'api' ? (item.public_model || '/v1/chat/completions') : '/v1/chat/completions',
+    algo: item.metric === 'concurrency' ? 'fixed' : (item.algo || 'fixed'),
+    action: item.action || 'deny',
+    degrade_to: item.degrade_to || '',
+    window: item.window || defaultWindow(item.metric),
+    max_wait_ms: item.max_wait_ms || 200,
+    priority: item.priority ?? 0,
   })
   editing.value = true
+}
+
+function scopeNeedsID(scope) {
+  return scope !== 'global' && scope !== 'api'
 }
 
 async function save() {
@@ -194,10 +347,17 @@ async function save() {
   try {
     const body = {
       scope: form.scope,
-      scope_id: form.scope === 'global' ? 0 : Number(form.scope_id),
+      scope_id: scopeNeedsID(form.scope) ? Number(form.scope_id) : 0,
       metric: form.metric,
       threshold: Number(form.threshold),
       status: form.status,
+      public_model: form.scope === 'api' ? form.api_path : (needsModel.value ? String(form.public_model || '').trim() : ''),
+      algo: form.metric === 'concurrency' ? 'fixed' : form.algo,
+      action: form.action,
+      degrade_to: form.action === 'degrade' ? String(form.degrade_to || '').trim() : '',
+      window: form.metric === 'concurrency' ? 0 : Number(form.window || 0),
+      max_wait_ms: form.action === 'queue' ? Number(form.max_wait_ms) : 0,
+      priority: Number(form.priority || 0),
     }
     if (form.id) await api.updateRateLimit(form.id, body)
     else await api.createRateLimit(body)

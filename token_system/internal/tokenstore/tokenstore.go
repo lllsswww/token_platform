@@ -12,6 +12,7 @@ var ErrNotFound = errors.New("token not found")
 type Record struct {
 	TokenID        int64      `json:"token_id"`
 	TenantID       int64      `json:"tenant_id"`
+	UserID         int64      `json:"user_id,omitempty"`
 	Status         string     `json:"status"`
 	ExpireAt       *time.Time `json:"expire_at,omitempty"`
 	TenantStatus   string     `json:"tenant_status"`

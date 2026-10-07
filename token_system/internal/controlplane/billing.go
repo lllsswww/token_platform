@@ -164,6 +164,9 @@ func (s *Server) grantCredit(c *gin.Context) {
 	if s.denyIfOutsideScope(c, tid) {
 		return
 	}
+	in["kind"] = "gift"
+	delete(in, "order_no")
+	delete(in, "bundle_id")
 	var out gin.H
 	if err := cli.Post(c.Request.Context(), "/internal/v1/credits", in, &out); err != nil {
 		failBilling(c, err)

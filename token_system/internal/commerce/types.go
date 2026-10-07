@@ -133,6 +133,7 @@ type Order struct {
 	ClosedAt    time.Time
 	HasClosed   bool
 	CloseReason string
+	BundleID    int64
 	CreatedAt   time.Time
 	UpdatedAt   time.Time
 	Items       []OrderItem
@@ -162,6 +163,7 @@ type OrderDTO struct {
 	CompletedAt string         `json:"completed_at,omitempty"`
 	ClosedAt    string         `json:"closed_at,omitempty"`
 	CloseReason string         `json:"close_reason,omitempty"`
+	BundleID    int64          `json:"bundle_id,omitempty"`
 	CreatedAt   string         `json:"created_at"`
 	UpdatedAt   string         `json:"updated_at"`
 	Items       []OrderItemDTO `json:"items,omitempty"`
@@ -196,6 +198,7 @@ func (o Order) ToDTO() OrderDTO {
 		Currency:    o.Currency,
 		Status:      o.Status,
 		CloseReason: o.CloseReason,
+		BundleID:    o.BundleID,
 		CreatedAt:   o.CreatedAt.Format(time.RFC3339Nano),
 		UpdatedAt:   o.UpdatedAt.Format(time.RFC3339Nano),
 		Items:       make([]OrderItemDTO, 0, len(o.Items)),

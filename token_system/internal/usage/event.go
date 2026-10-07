@@ -46,6 +46,7 @@ type ExtraUsage struct {
 	NetworkUsage     any         `json:"network_usage"`
 	BillingMode      *string     `json:"billing_mode"`
 	Steps            []UsageStep `json:"steps,omitempty"`
+	DegradedTo       *string     `json:"degraded_to,omitempty"`
 }
 
 // UsageStep is one internal AI-layer model call attached to the parent request.

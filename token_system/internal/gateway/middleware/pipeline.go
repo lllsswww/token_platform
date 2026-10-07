@@ -21,6 +21,7 @@ import (
 	"token_system/internal/httperr"
 	"token_system/internal/observe"
 	"token_system/internal/routing"
+	"token_system/internal/snapshot"
 	"token_system/internal/tokenstore"
 
 	"github.com/redis/go-redis/v9"
@@ -203,6 +204,9 @@ func RateLimit(h *holder.Holder, stack *admission.Stack) gin.HandlerFunc {
 		dims := admission.Dims{
 			TenantID: gwctx.TenantID(c),
 			TokenID:  gwctx.TokenID(c),
+			UserID:   gwctx.UserID(c),
+			Model:    modelFromBody(raw),
+			API:      c.Request.URL.Path,
 			Tokens:   estimateTokens(raw, stack.TPMFallback),
 		}
 		d, err := stack.AllowRate(c.Request.Context(), h.Get(), dims)
@@ -211,12 +215,23 @@ func RateLimit(h *holder.Holder, stack *admission.Stack) gin.HandlerFunc {
 			return
 		}
 		if !d.Allow {
-			httperr.RateLimited(c, rid, d.RetryAfter)
+			ra := d.RetryAfter
+			if ra <= 0 {
+				ra = 1
+			}
+			httperr.RateLimited(c, rid, ra)
 			return
+		}
+		if to := strings.TrimSpace(d.DegradeTo); to != "" {
+			c.Set(gwctx.DegradedToKey, to)
 		}
 		gwctx.Mark(c, "ratelimit")
 		c.Set(gwctx.EstimatedTokensKey, dims.Tokens)
-		c.Set(gwctx.RateWindowKey, admission.WindowMinute(time.Now()))
+		win := d.Window
+		if win == "" {
+			win = admission.WindowMinute(time.Now())
+		}
+		c.Set(gwctx.RateWindowKey, win)
 		if len(d.AcquiredConcurrency) > 0 {
 			keys := d.AcquiredConcurrency
 			defer stack.ReleaseConcurrency(context.Background(), keys)
@@ -397,6 +412,17 @@ func startHoldHeartbeat(ctx context.Context, rdb *redis.Client, holdID string, e
 	return func() { close(done) }
 }
 
+func modelFromBody(raw []byte) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var req chatRequest
+	if err := json.Unmarshal(raw, &req); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(req.Model)
+}
+
 func estimateTokens(raw []byte, fallback int64) int64 {
 	if fallback <= 0 {
 		fallback = 256
@@ -460,10 +486,29 @@ func ValidateWith(h *holder.Holder, checker validate.Checker) gin.HandlerFunc {
 	}
 }
 
+func degradeTargetOK(snap *snapshot.Snapshot, model string, tenantID, tokenID int64) bool {
+	if snap == nil || model == "" {
+		return false
+	}
+	if len(snap.Enabled(model)) == 0 || snap.IsOffline(model) {
+		return false
+	}
+	return snap.ModelAuthorized(tenantID, tokenID, model)
+}
+
 func Route(h *holder.Holder, picker routepicker.Picker) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		gwctx.SetGate(c, "route")
-		target, err := picker.Pick(c.Request.Context(), h.Get(), gwctx.PublicModel(c))
+		// Degrade picks another public model here. The picker only reads that model's mapping.
+		model := gwctx.PublicModel(c)
+		if alt := strings.TrimSpace(gwctx.DegradedTo(c)); alt != "" {
+			model = alt
+			if !degradeTargetOK(h.Get(), model, gwctx.TenantID(c), gwctx.TokenID(c)) {
+				httperr.RateLimited(c, gwctx.RequestID(c), 1)
+				return
+			}
+		}
+		target, err := picker.Pick(c.Request.Context(), h.Get(), model)
 		if err != nil {
 			if routing.IsNoHealthy(err) {
 				httperr.ServiceUnavailable(c, gwctx.RequestID(c))

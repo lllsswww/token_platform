@@ -125,10 +125,14 @@ func (s *Store) ListRecharges(ctx context.Context, f ListFilter) ([]Recharge, in
 }
 
 func (s *Store) InsertOrder(ctx context.Context, tx *sql.Tx, o Order) error {
+	var bundle any
+	if o.BundleID > 0 {
+		bundle = o.BundleID
+	}
 	_, err := tx.ExecContext(ctx, `
-		INSERT INTO `+"`order`"+` (order_no, tenant_id, order_type, total_amount, currency, status)
-		VALUES (?, ?, ?, ?, ?, ?)`,
-		o.OrderNo, o.TenantID, o.OrderType, o.TotalAmount.StringFixed(8), o.Currency, o.Status)
+		INSERT INTO `+"`order`"+` (order_no, tenant_id, order_type, total_amount, currency, status, bundle_id)
+		VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		o.OrderNo, o.TenantID, o.OrderType, o.TotalAmount.StringFixed(8), o.Currency, o.Status, bundle)
 	if err != nil {
 		return err
 	}
@@ -641,7 +645,7 @@ const rechargeSelect = `
 
 const orderSelect = `
 	SELECT o.order_no, o.tenant_id, IFNULL(t.name, ''), o.order_type, o.total_amount, o.currency, o.status,
-	       o.paid_at, o.completed_at, o.closed_at, IFNULL(o.close_reason, ''), o.created_at, o.updated_at
+	       o.paid_at, o.completed_at, o.closed_at, IFNULL(o.close_reason, ''), IFNULL(o.bundle_id, 0), o.created_at, o.updated_at
 	FROM ` + "`order`" + ` o
 	LEFT JOIN tenant t ON t.id = o.tenant_id`
 
@@ -685,7 +689,7 @@ func scanOrder(sc scanner) (Order, error) {
 	var paid, completed, closed sql.NullTime
 	var amt string
 	err := sc.Scan(&o.OrderNo, &o.TenantID, &o.TenantName, &o.OrderType, &amt, &o.Currency, &o.Status,
-		&paid, &completed, &closed, &o.CloseReason, &o.CreatedAt, &o.UpdatedAt)
+		&paid, &completed, &closed, &o.CloseReason, &o.BundleID, &o.CreatedAt, &o.UpdatedAt)
 	if err != nil {
 		return Order{}, err
 	}

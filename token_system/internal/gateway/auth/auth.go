@@ -128,6 +128,7 @@ func MiddlewareOpts(tokens tokenstore.Store, touch tokenstore.Toucher, opts Opti
 
 		c.Set(gwctx.TenantIDKey, rec.TenantID)
 		c.Set(gwctx.TokenIDKey, rec.TokenID)
+		c.Set(gwctx.UserIDKey, rec.UserID)
 		c.Set(gwctx.TokenPrefixKey, prefix)
 		c.Set(gwctx.TokenPendingKey, rec.Status == tokenstore.StatusPending)
 		gwctx.Mark(c, "auth")

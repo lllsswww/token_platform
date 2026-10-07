@@ -130,11 +130,18 @@ func TestPhase08FundsTables(t *testing.T) {
 	if tableDDL(schemaSQL, "pricing_config") != "" || tableDDL(schemaSQL, "tenant_tier") != "" {
 		t.Fatal("pricing_config and tenant_tier must not be created")
 	}
-	if tableDDL(schemaSQL, "credit_wallet") == "" {
+	wallet := tableDDL(schemaSQL, "credit_wallet")
+	if wallet == "" {
 		t.Fatal("credit_wallet required for gift/bundle deduct")
 	}
-	if strings.Contains(strings.ToLower(tableDDL(schemaSQL, "credit_wallet")), "tenant.balance") {
+	if strings.Contains(strings.ToLower(wallet), "tenant.balance") {
 		t.Fatal("must not copy remaining onto tenant.balance")
+	}
+	if !strings.Contains(wallet, "order_no") || !strings.Contains(wallet, "bundle_id") || !strings.Contains(wallet, "uk_credit_wallet_order") {
+		t.Fatal("credit_wallet must link the bundle and the order that funded it")
+	}
+	if !strings.Contains(tableDDL(schemaSQL, "`order`"), "bundle_id") {
+		t.Fatal("order must record which bundle was purchased")
 	}
 	sku := tableDDL(schemaSQL, "resource_sku")
 	if !strings.Contains(sku, "bill_unit") {
@@ -451,6 +458,28 @@ func TestPhase21NotifyTables(t *testing.T) {
 	}
 	if strings.Contains(tableDDL(schemaSQL, "admin_audit"), "notify_inbox") {
 		t.Fatal("inbox must not be embedded in the audit table")
+	}
+}
+
+func TestPhase24RateLimitPolicy(t *testing.T) {
+	body := tableDDL(schemaSQL, "rate_limit_policy")
+	if body == "" {
+		t.Fatal("rate_limit_policy missing")
+	}
+	for _, col := range []string{"public_model", "algo", "action", "degrade_to", "window_sec", "max_wait_ms", "priority"} {
+		if !strings.Contains(body, col) {
+			t.Fatalf("rate_limit_policy missing %s", col)
+		}
+	}
+	if !strings.Contains(body, "uk_rate_limit_scope_metric_model") {
+		t.Fatal("unique key must include public_model")
+	}
+	if strings.Contains(body, "uk_rate_limit_scope_metric (") {
+		t.Fatal("old unique key should be replaced")
+	}
+	tok := tableDDL(schemaSQL, "token")
+	if strings.Contains(tok, "rpm") || strings.Contains(tok, "tpm") {
+		t.Fatal("token rpm/tpm columns stay unused")
 	}
 }
 

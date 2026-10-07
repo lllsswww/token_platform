@@ -66,6 +66,7 @@ func main() {
 			TenantID:  in.TenantID,
 			Kind:      in.Kind,
 			BundleID:  in.BundleID,
+			OrderNo:   in.OrderNo,
 			Remaining: in.Remaining,
 			Currency:  in.Currency,
 			ExpireAt:  in.ExpireAt,

@@ -16,11 +16,18 @@ import (
 )
 
 type rateLimitWrite struct {
-	Scope     string `json:"scope"`
-	ScopeID   int64  `json:"scope_id"`
-	Metric    string `json:"metric"`
-	Threshold int64  `json:"threshold"`
-	Status    string `json:"status"`
+	Scope       string `json:"scope"`
+	ScopeID     int64  `json:"scope_id"`
+	Metric      string `json:"metric"`
+	Threshold   int64  `json:"threshold"`
+	Status      string `json:"status"`
+	PublicModel string `json:"public_model"`
+	Algo        string `json:"algo"`
+	Action      string `json:"action"`
+	DegradeTo   string `json:"degrade_to"`
+	Window      int    `json:"window"`
+	MaxWaitMs   int    `json:"max_wait_ms"`
+	Priority    int    `json:"priority"`
 }
 
 type quotaWrite struct {
@@ -49,8 +56,9 @@ func (s *Server) listRateLimits(c *gin.Context) {
 	if scopeID, scoped := s.scopeTenantID(c); scoped {
 		filtered := make([]store.RateLimitPolicy, 0)
 		tokenIDs := s.tokenIDsOfTenant(scopeID)
+		userIDs := s.userIDsOfTenant(scopeID)
 		for _, p := range items {
-			if s.rateLimitVisible(p, scopeID, tokenIDs) {
+			if s.rateLimitVisible(p, scopeID, tokenIDs, userIDs) {
 				filtered = append(filtered, p)
 			}
 		}
@@ -76,7 +84,7 @@ func (s *Server) createRateLimit(c *gin.Context) {
 	id, err := s.Store.CreateRateLimit(p)
 	if err != nil {
 		if errors.Is(err, store.ErrDuplicate) {
-			fail(c, http.StatusConflict, "same scope and metric already exists")
+			fail(c, http.StatusConflict, "same scope, metric and model already exists")
 			return
 		}
 		fail(c, http.StatusInternalServerError, err.Error())
@@ -119,7 +127,7 @@ func (s *Server) updateRateLimit(c *gin.Context) {
 	}
 	if err := s.Store.UpdateRateLimit(p); err != nil {
 		if errors.Is(err, store.ErrDuplicate) {
-			fail(c, http.StatusConflict, "same scope and metric already exists")
+			fail(c, http.StatusConflict, "same scope, metric and model already exists")
 			return
 		}
 		notFoundOr500(c, err)
@@ -285,7 +293,27 @@ func (s *Server) getCounters(c *gin.Context) {
 			}
 		}
 	}
-	dims := admission.Dims{TenantID: tenantID, TokenID: tokenID}
+	userID, _ := strconv.ParseInt(c.Query("user_id"), 10, 64)
+	if userID > 0 {
+		if scopeID, scoped := s.scopeTenantID(c); scoped {
+			ok, err := s.Store.UserInTenant(userID, scopeID)
+			if err != nil {
+				fail(c, http.StatusInternalServerError, err.Error())
+				return
+			}
+			if !ok {
+				fail(c, http.StatusForbidden, "outside data scope")
+				return
+			}
+		}
+	}
+	dims := admission.Dims{
+		TenantID: tenantID,
+		TokenID:  tokenID,
+		UserID:   userID,
+		Model:    strings.TrimSpace(c.Query("model")),
+		API:      strings.TrimSpace(c.Query("api")),
+	}
 	now := time.Now()
 	window := admission.WindowMinute(now)
 	period := admission.PeriodMonth(now)
@@ -311,12 +339,14 @@ func (s *Server) getCounters(c *gin.Context) {
 	}
 
 	type metricView struct {
-		Metric    string `json:"metric"`
-		Scope     string `json:"scope"`
-		ScopeID   int64  `json:"scope_id"`
-		Used      int64  `json:"used"`
-		Threshold int64  `json:"threshold"`
-		Unlimited bool   `json:"unlimited"`
+		Metric      string `json:"metric"`
+		Scope       string `json:"scope"`
+		ScopeID     int64  `json:"scope_id"`
+		PublicModel string `json:"public_model,omitempty"`
+		Algo        string `json:"algo,omitempty"`
+		Used        int64  `json:"used"`
+		Threshold   int64  `json:"threshold"`
+		Unlimited   bool   `json:"unlimited"`
 	}
 	outRates := make([]metricView, 0)
 	for _, metric := range admission.RateMetrics {
@@ -326,17 +356,16 @@ func (s *Server) getCounters(c *gin.Context) {
 			continue
 		}
 		for _, chk := range checks {
-			key := admission.RateKey(chk.Scope, chk.ScopeID, metric, window)
-			if metric == admission.MetricConcurrency {
-				key = admission.ConcurrencyKey(chk.Scope, chk.ScopeID)
-			}
-			used, _ := counter.Read(ctx, key)
+			key := chk.StorageKey(now, window)
+			used, _ := counter.ReadLevel(ctx, key, chk.Algo)
 			outRates = append(outRates, metricView{
-				Metric:    metric,
-				Scope:     chk.Scope,
-				ScopeID:   chk.ScopeID,
-				Used:      used,
-				Threshold: chk.Threshold,
+				Metric:      metric,
+				Scope:       chk.Scope,
+				ScopeID:     chk.ScopeID,
+				PublicModel: chk.Dim,
+				Algo:        admission.NormalizeAlgo(chk.Algo),
+				Used:        used,
+				Threshold:   chk.Threshold,
 			})
 		}
 	}
@@ -382,9 +411,25 @@ func (s *Server) getCounters(c *gin.Context) {
 func enabledRateSnapshot(items []store.RateLimitPolicy) []snapshot.RateLimitRule {
 	out := make([]snapshot.RateLimitRule, 0, len(items))
 	for _, p := range items {
-		out = append(out, snapshot.RateLimitRule{Scope: p.Scope, ScopeID: p.ScopeID, Metric: p.Metric, Threshold: p.Threshold})
+		out = append(out, rateSnapshotRule(p))
 	}
 	return out
+}
+
+func rateSnapshotRule(p store.RateLimitPolicy) snapshot.RateLimitRule {
+	return snapshot.RateLimitRule{
+		Scope:       p.Scope,
+		ScopeID:     p.ScopeID,
+		Metric:      p.Metric,
+		Threshold:   p.Threshold,
+		PublicModel: p.PublicModel,
+		Algo:        p.Algo,
+		Action:      p.Action,
+		DegradeTo:   p.DegradeTo,
+		Window:      p.Window,
+		MaxWaitMs:   p.MaxWaitMs,
+		Priority:    p.Priority,
+	}
 }
 
 func enabledQuotaSnapshot(items []store.QuotaPolicy) []snapshot.QuotaRule {
@@ -399,33 +444,96 @@ func (s *Server) normalizeRateLimit(in rateLimitWrite) (store.RateLimitPolicy, e
 	scope := strings.ToLower(strings.TrimSpace(in.Scope))
 	metric := strings.ToLower(strings.TrimSpace(in.Metric))
 	switch scope {
-	case admission.ScopeGlobal, admission.ScopeTenant, admission.ScopeToken:
+	case admission.ScopeGlobal, admission.ScopeTenant, admission.ScopeToken,
+		admission.ScopeTenantModel, admission.ScopeTokenModel, admission.ScopeUser, admission.ScopeAPI:
 	default:
-		return store.RateLimitPolicy{}, errors.New("scope must be global, tenant or token")
+		return store.RateLimitPolicy{}, errors.New("scope must be global, tenant, token, tenant_model, token_model, user or api")
 	}
 	switch metric {
-	case admission.MetricRPM, admission.MetricTPM, admission.MetricConcurrency:
+	case admission.MetricRPM, admission.MetricTPM, admission.MetricConcurrency, admission.MetricQPS:
 	default:
-		return store.RateLimitPolicy{}, errors.New("metric must be rpm, tpm or concurrency")
+		return store.RateLimitPolicy{}, errors.New("metric must be rpm, tpm, concurrency or qps")
 	}
 	if in.Threshold <= 0 {
 		return store.RateLimitPolicy{}, errors.New("threshold must be a positive integer")
 	}
+	algo := admission.NormalizeAlgo(in.Algo)
+	if metric == admission.MetricConcurrency {
+		algo = admission.AlgoFixed
+	}
+	action := admission.NormalizeAction(in.Action)
+	if strings.TrimSpace(in.Algo) != "" && admission.NormalizeAlgo(in.Algo) == admission.AlgoFixed && !strings.EqualFold(strings.TrimSpace(in.Algo), admission.AlgoFixed) {
+		return store.RateLimitPolicy{}, errors.New("algo must be fixed, sliding or token_bucket")
+	}
+	if strings.TrimSpace(in.Action) != "" && admission.NormalizeAction(in.Action) == admission.ActionDeny && !strings.EqualFold(strings.TrimSpace(in.Action), admission.ActionDeny) {
+		return store.RateLimitPolicy{}, errors.New("action must be deny, queue or degrade")
+	}
 	scopeID := in.ScopeID
-	if scope == admission.ScopeGlobal {
+	model := strings.TrimSpace(in.PublicModel)
+	switch scope {
+	case admission.ScopeGlobal, admission.ScopeAPI:
 		scopeID = 0
-	} else if scopeID <= 0 {
-		return store.RateLimitPolicy{}, errors.New("scope_id is required")
+	default:
+		if scopeID <= 0 {
+			return store.RateLimitPolicy{}, errors.New("scope_id is required")
+		}
+	}
+	switch scope {
+	case admission.ScopeTenantModel, admission.ScopeTokenModel:
+		if model == "" || len(model) > 128 {
+			return store.RateLimitPolicy{}, errors.New("public_model is required")
+		}
+	case admission.ScopeAPI:
+		model = strings.TrimRight(model, "/")
+		if model == "" || !strings.HasPrefix(model, "/") || len(model) > 128 || strings.ContainsAny(model, " \t") {
+			return store.RateLimitPolicy{}, errors.New("api path is required")
+		}
+	default:
+		model = ""
+	}
+	degradeTo := ""
+	maxWait := 0
+	switch action {
+	case admission.ActionDegrade:
+		degradeTo = strings.TrimSpace(in.DegradeTo)
+		if degradeTo == "" || len(degradeTo) > 128 {
+			return store.RateLimitPolicy{}, errors.New("degrade_to is required")
+		}
+		if model != "" && degradeTo == model {
+			return store.RateLimitPolicy{}, errors.New("degrade_to must be a different model")
+		}
+	case admission.ActionQueue:
+		maxWait = in.MaxWaitMs
+		if maxWait <= 0 {
+			maxWait = 200
+		}
+		if maxWait > 2000 {
+			return store.RateLimitPolicy{}, errors.New("max_wait_ms must be between 1 and 2000")
+		}
+	}
+	window := 0
+	if metric != admission.MetricConcurrency {
+		if in.Window < 0 || in.Window > 3600 {
+			return store.RateLimitPolicy{}, errors.New("window must be between 1 and 3600 seconds")
+		}
+		window = admission.NormalizeWindow(metric, in.Window)
 	}
 	if err := s.ensureScopeExists(scope, scopeID); err != nil {
 		return store.RateLimitPolicy{}, err
 	}
 	return store.RateLimitPolicy{
-		Scope:     scope,
-		ScopeID:   scopeID,
-		Metric:    metric,
-		Threshold: in.Threshold,
-		Status:    normalizeEnabled(in.Status),
+		Scope:       scope,
+		ScopeID:     scopeID,
+		Metric:      metric,
+		Threshold:   in.Threshold,
+		PublicModel: model,
+		Algo:        algo,
+		Action:      action,
+		DegradeTo:   degradeTo,
+		Window:      window,
+		MaxWaitMs:   maxWait,
+		Priority:    in.Priority,
+		Status:      normalizeEnabled(in.Status),
 	}, nil
 }
 
@@ -463,18 +571,24 @@ func (s *Server) normalizeQuota(in quotaWrite) (store.QuotaPolicy, error) {
 
 func (s *Server) ensureScopeExists(scope string, id int64) error {
 	switch scope {
-	case admission.ScopeGlobal:
+	case admission.ScopeGlobal, admission.ScopeAPI:
 		return nil
-	case admission.ScopeTenant:
+	case admission.ScopeTenant, admission.ScopeTenantModel:
 		_, err := s.Store.GetTenant(id)
 		if err != nil {
 			return errors.New("tenant not found")
 		}
 		return nil
-	case admission.ScopeToken:
+	case admission.ScopeToken, admission.ScopeTokenModel:
 		_, err := s.Store.GetToken(id)
 		if err != nil {
 			return errors.New("token not found")
+		}
+		return nil
+	case admission.ScopeUser:
+		_, err := s.Store.GetAdminUser(id)
+		if err != nil {
+			return errors.New("user not found")
 		}
 		return nil
 	default:
@@ -487,9 +601,21 @@ func (s *Server) denyPolicyWrite(c *gin.Context, scope string, scopeID int64) bo
 	if !scoped {
 		return false
 	}
-	if scope == admission.ScopeGlobal {
+	if scope == admission.ScopeGlobal || scope == admission.ScopeAPI {
 		fail(c, http.StatusForbidden, "outside data scope")
 		return true
+	}
+	if scope == admission.ScopeUser {
+		ok, err := s.Store.UserInTenant(scopeID, scopeTenant)
+		if err != nil {
+			fail(c, http.StatusBadRequest, err.Error())
+			return true
+		}
+		if !ok {
+			fail(c, http.StatusForbidden, "outside data scope")
+			return true
+		}
+		return false
 	}
 	tenantID, err := s.policyTenantID(scope, scopeID)
 	if err != nil {
@@ -505,9 +631,9 @@ func (s *Server) denyPolicyWrite(c *gin.Context, scope string, scopeID int64) bo
 
 func (s *Server) policyTenantID(scope string, scopeID int64) (int64, error) {
 	switch scope {
-	case admission.ScopeTenant:
+	case admission.ScopeTenant, admission.ScopeTenantModel:
 		return scopeID, nil
-	case admission.ScopeToken:
+	case admission.ScopeToken, admission.ScopeTokenModel:
 		tok, err := s.Store.GetToken(scopeID)
 		if err != nil {
 			return 0, errors.New("token not found")
@@ -518,18 +644,33 @@ func (s *Server) policyTenantID(scope string, scopeID int64) (int64, error) {
 	}
 }
 
-func (s *Server) rateLimitVisible(p store.RateLimitPolicy, tenantID int64, tokenIDs map[int64]struct{}) bool {
+func (s *Server) rateLimitVisible(p store.RateLimitPolicy, tenantID int64, tokenIDs, userIDs map[int64]struct{}) bool {
 	switch p.Scope {
-	case admission.ScopeGlobal:
+	case admission.ScopeGlobal, admission.ScopeAPI:
 		return true
-	case admission.ScopeTenant:
+	case admission.ScopeTenant, admission.ScopeTenantModel:
 		return p.ScopeID == tenantID
-	case admission.ScopeToken:
+	case admission.ScopeToken, admission.ScopeTokenModel:
 		_, ok := tokenIDs[p.ScopeID]
+		return ok
+	case admission.ScopeUser:
+		_, ok := userIDs[p.ScopeID]
 		return ok
 	default:
 		return false
 	}
+}
+
+func (s *Server) userIDsOfTenant(tenantID int64) map[int64]struct{} {
+	out := map[int64]struct{}{}
+	items, err := s.Store.ListMembers(tenantID)
+	if err != nil {
+		return out
+	}
+	for _, m := range items {
+		out[m.UserID] = struct{}{}
+	}
+	return out
 }
 
 func (s *Server) quotaVisible(p store.QuotaPolicy, tenantID int64, tokenIDs map[int64]struct{}) bool {

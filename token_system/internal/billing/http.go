@@ -515,6 +515,7 @@ func (h *HTTPAPI) credits(w http.ResponseWriter, r *http.Request) {
 			TenantID  int64  `json:"tenant_id"`
 			Kind      string `json:"kind"`
 			BundleID  int64  `json:"bundle_id"`
+			OrderNo   string `json:"order_no"`
 			Remaining string `json:"remaining"`
 			Currency  string `json:"currency"`
 			ExpireAt  string `json:"expire_at"`
@@ -540,6 +541,7 @@ func (h *HTTPAPI) credits(w http.ResponseWriter, r *http.Request) {
 			TenantID:  in.TenantID,
 			Kind:      in.Kind,
 			BundleID:  in.BundleID,
+			OrderNo:   in.OrderNo,
 			Remaining: amt,
 			Currency:  in.Currency,
 			ExpireAt:  exp,

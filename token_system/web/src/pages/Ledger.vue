@@ -1,6 +1,6 @@
 <template>
   <section class="card">
-    <p class="lead tight">冻结、扣费、释放、充值、退款。金额等宽。充值是 TOPUP，退款是 REFUND，不要把退款写成负 TOPUP。</p>
+    <p class="lead tight">冻结、扣费、释放、充值、退款。同一 request_id 下 GIFT_CHARGE、BUNDLE_CHARGE、CHARGE 分别是赠送、套餐和现金。金额等宽。充值是 TOPUP，退款是 REFUND。</p>
     <div v-if="error" class="alert err">{{ error }}</div>
 
     <form class="filter-board" @submit.prevent="applyFilters">

@@ -260,7 +260,9 @@ func (s *Service) execute(ctx context.Context, job Job, plan []PlanItem, byCode 
 	if err := s.settlePrepaid(ctx, job, plan); err != nil {
 		return fail(err)
 	}
-	s.grantBundleCredits(ctx, job)
+	if err := s.grantBundleCredits(ctx, job, plan); err != nil {
+		return fail(err)
+	}
 
 	job.Status = JobActive
 	job.FinishedAt = s.now()
@@ -460,34 +462,91 @@ func (s *Service) settlePrepaid(ctx context.Context, job Job, plan []PlanItem) e
 	return nil
 }
 
-func (s *Service) grantBundleCredits(ctx context.Context, job Job) {
+func (s *Service) grantBundleCredits(ctx context.Context, job Job, plan []PlanItem) error {
 	if s == nil || s.Credits == nil || job.TenantID <= 0 {
-		return
+		return nil
 	}
-	var items []PlanItem
-	if len(job.PlanJSON) > 0 {
-		_ = json.Unmarshal(job.PlanJSON, &items)
-	}
-	amt := decimal.Zero
-	for _, it := range items {
-		if it.ResourceType != TypeToken || it.BillingMode != BillMetered {
-			continue
-		}
-		if it.Amount.GreaterThan(decimal.Zero) {
-			amt = amt.Add(it.Amount)
-		}
-	}
+	amt := bundleTokenCredit(plan)
 	if amt.LessThanOrEqual(decimal.Zero) {
-		return
+		return nil
 	}
-	expire := s.now().AddDate(0, 1, 0)
-	_ = s.Credits.GrantWallet(ctx, GrantWalletReq{
+	bundleID, currency, err := s.orderCreditMeta(ctx, job.OrderID)
+	if err != nil {
+		return err
+	}
+	months := 1
+	if bundleID > 0 && s.Store != nil {
+		b, berr := s.Store.GetBundle(ctx, bundleID)
+		if berr != nil && !errors.Is(berr, sql.ErrNoRows) {
+			return berr
+		}
+		if berr == nil && b.HasDuration && b.DurationMonths > 0 {
+			months = b.DurationMonths
+		}
+	}
+	return s.Credits.GrantWallet(ctx, GrantWalletReq{
 		TenantID:  job.TenantID,
 		Kind:      "bundle",
+		BundleID:  bundleID,
+		OrderNo:   job.OrderID,
 		Remaining: amt,
-		Currency:  "CNY",
-		ExpireAt:  expire,
+		Currency:  currency,
+		ExpireAt:  s.now().AddDate(0, months, 0),
 	})
+}
+
+func (s *Service) orderCreditMeta(ctx context.Context, orderNo string) (int64, string, error) {
+	if s == nil || s.Store == nil || s.Store.DB == nil || strings.TrimSpace(orderNo) == "" {
+		return 0, "", nil
+	}
+	var bundleID sql.NullInt64
+	var currency sql.NullString
+	err := s.Store.DB.QueryRowContext(ctx, "SELECT bundle_id, currency FROM `order` WHERE order_no = ?", orderNo).Scan(&bundleID, &currency)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, "", nil
+	}
+	if err != nil {
+		return 0, "", err
+	}
+	id := int64(0)
+	if bundleID.Valid {
+		id = bundleID.Int64
+	}
+	cur := ""
+	if currency.Valid {
+		cur = currency.String
+	}
+	return id, cur, nil
+}
+
+// bundleTokenCredit is the prepaid token amount on an order, in settlement money.
+// Only subscription lines with an order item are included: those are the lines
+// settlePrepaid has already collected in cash. Amount is not serialized on the
+// provisioning plan, so a retry must read AmountStr.
+func bundleTokenCredit(items []PlanItem) decimal.Decimal {
+	amt := decimal.Zero
+	for _, it := range items {
+		if it.ResourceType != TypeToken || it.BillingMode != BillSubscription || it.OrderItemID <= 0 {
+			continue
+		}
+		amt = amt.Add(planLineAmount(it))
+	}
+	return amt
+}
+
+func planLineAmount(it PlanItem) decimal.Decimal {
+	if it.Amount.GreaterThan(decimal.Zero) {
+		return it.Amount
+	}
+	raw := strings.TrimSpace(it.AmountStr)
+	if raw == "" {
+		return decimal.Zero
+	}
+	d, err := decimal.NewFromString(raw)
+	if err != nil || d.LessThanOrEqual(decimal.Zero) {
+		return decimal.Zero
+	}
+	return d
 }
 
 func boundIDs(srcCode string, idBySKU map[string]string, maps []Mapping) []string {

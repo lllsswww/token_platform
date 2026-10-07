@@ -91,6 +91,25 @@ func TestCashOnlyDeductor(t *testing.T) {
 	}
 }
 
+func TestCashTakeDoesNotBookUnpaidCash(t *testing.T) {
+	need := decimal.RequireFromString("7")
+	got, err := cashTake(AccountSuspended, decimal.RequireFromString("10"), need, false)
+	if err != nil || !got.IsZero() {
+		t.Fatalf("suspended got %s err %v", got, err)
+	}
+	got, err = cashTake(AccountActive, decimal.RequireFromString("2"), need, false)
+	if err != nil || !got.Equal(decimal.RequireFromString("2")) {
+		t.Fatalf("partial got %s err %v", got, err)
+	}
+	if _, err := cashTake(AccountActive, decimal.RequireFromString("2"), need, true); !errors.Is(err, ErrInsufficientBalance) {
+		t.Fatalf("strict err %v", err)
+	}
+	got, err = cashTake(AccountActive, decimal.RequireFromString("7"), need, true)
+	if err != nil || !got.Equal(need) {
+		t.Fatalf("full got %s err %v", got, err)
+	}
+}
+
 func TestAllocateWalletsGiftThenBundleThenCash(t *testing.T) {
 	gift := openWallet{ID: 1, Kind: WalletGift, Remaining: decimal.RequireFromString("2")}
 	bundle := openWallet{ID: 2, Kind: WalletBundle, Remaining: decimal.RequireFromString("3")}

@@ -58,6 +58,17 @@ func NormalizeDomain(raw string) (string, error) {
 	return d, nil
 }
 
+func (s *Store) UserInTenant(userID, tenantID int64) (bool, error) {
+	var n int
+	err := s.DB.QueryRow(`
+		SELECT COUNT(*) FROM user_tenant_binding
+		WHERE user_id = ? AND tenant_id = ? AND status <> 'disabled'`, userID, tenantID).Scan(&n)
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
 func (s *Store) ListMembers(tenantID int64) ([]MemberRow, error) {
 	rows, err := s.DB.Query(`
 		SELECT u.id, IFNULL(u.email, ''), IFNULL(u.display_name, ''), b.role_code, b.status, b.created_at

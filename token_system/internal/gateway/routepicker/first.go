@@ -8,6 +8,8 @@ import (
 )
 
 // Picker chooses one target from the enabled mapping list.
+// It must not branch on model names. Callers pass the public model to map,
+// including a degrade target chosen before Pick.
 type Picker interface {
 	Pick(ctx context.Context, snap *snapshot.Snapshot, publicModel string) (snapshot.RouteTarget, error)
 }

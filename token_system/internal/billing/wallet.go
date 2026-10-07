@@ -21,6 +21,7 @@ type CreditWallet struct {
 	TenantID  int64           `json:"tenant_id"`
 	Kind      string          `json:"kind"`
 	BundleID  int64           `json:"bundle_id,omitempty"`
+	OrderNo   string          `json:"order_no,omitempty"`
 	Remaining decimal.Decimal `json:"-"`
 	Currency  string          `json:"currency"`
 	ExpireAt  time.Time       `json:"expire_at"`
@@ -34,6 +35,7 @@ type CreditWalletDTO struct {
 	TenantID  int64  `json:"tenant_id"`
 	Kind      string `json:"kind"`
 	BundleID  int64  `json:"bundle_id,omitempty"`
+	OrderNo   string `json:"order_no,omitempty"`
 	Remaining string `json:"remaining"`
 	Currency  string `json:"currency"`
 	ExpireAt  string `json:"expire_at"`
@@ -50,6 +52,7 @@ func (w CreditWallet) ToDTO() CreditWalletDTO {
 		TenantID:  w.TenantID,
 		Kind:      w.Kind,
 		BundleID:  bundleID,
+		OrderNo:   w.OrderNo,
 		Remaining: moneyString(w.Remaining),
 		Currency:  w.Currency,
 		ExpireAt:  w.ExpireAt.Format(time.RFC3339Nano),
@@ -97,7 +100,14 @@ func (d GiftBundleCash) Split(ctx context.Context, tx *sql.Tx, tenantID int64, a
 	if tx == nil || tenantID <= 0 {
 		return DeductPlan{Cash: amount}, nil
 	}
-	wallets, err := listOpenWallets(ctx, tx, tenantID, now)
+	var currency string
+	if err := tx.QueryRowContext(ctx, `SELECT currency FROM accounts WHERE tenant_id = ?`, tenantID).Scan(&currency); err != nil {
+		if isNoRows(err) {
+			return DeductPlan{Cash: amount}, nil
+		}
+		return DeductPlan{}, err
+	}
+	wallets, err := listOpenWallets(ctx, tx, tenantID, currency, now)
 	if err != nil {
 		return DeductPlan{}, err
 	}
@@ -107,8 +117,8 @@ func (d GiftBundleCash) Split(ctx context.Context, tx *sql.Tx, tenantID int64, a
 		res, err := tx.ExecContext(ctx, `
 			UPDATE credit_wallet
 			SET remaining = remaining - ?, version = version + 1
-			WHERE id = ? AND status = ? AND remaining >= ?`,
-			take.Amount.StringFixed(8), take.ID, WalletActive, take.Amount.StringFixed(8))
+			WHERE id = ? AND status = ? AND remaining >= ? AND expire_at > ?`,
+			take.Amount.StringFixed(8), take.ID, WalletActive, take.Amount.StringFixed(8), now)
 		if err != nil {
 			return DeductPlan{}, err
 		}
@@ -125,14 +135,14 @@ func (d GiftBundleCash) Split(ctx context.Context, tx *sql.Tx, tenantID int64, a
 	return plan, nil
 }
 
-func listOpenWallets(ctx context.Context, tx *sql.Tx, tenantID int64, now time.Time) ([]openWallet, error) {
+func listOpenWallets(ctx context.Context, tx *sql.Tx, tenantID int64, currency string, now time.Time) ([]openWallet, error) {
 	rows, err := tx.QueryContext(ctx, `
 		SELECT id, kind, remaining
 		FROM credit_wallet
-		WHERE tenant_id = ? AND status = ? AND remaining > 0 AND expire_at > ?
+		WHERE tenant_id = ? AND status = ? AND currency = ? AND remaining > 0 AND expire_at > ?
 		ORDER BY CASE kind WHEN 'gift' THEN 0 WHEN 'bundle' THEN 1 ELSE 2 END,
 		         expire_at ASC, id ASC
-		FOR UPDATE`, tenantID, WalletActive, now)
+		FOR UPDATE`, tenantID, WalletActive, strings.ToUpper(strings.TrimSpace(currency)), now)
 	if err != nil {
 		return nil, err
 	}
@@ -154,6 +164,7 @@ type GrantWalletReq struct {
 	TenantID  int64
 	Kind      string
 	BundleID  int64
+	OrderNo   string
 	Remaining decimal.Decimal
 	Currency  string
 	ExpireAt  time.Time
@@ -173,29 +184,68 @@ func (s *Service) GrantWallet(ctx context.Context, in GrantWalletReq) (CreditWal
 	if in.Remaining.LessThanOrEqual(zero) {
 		return CreditWallet{}, ErrInvalidAmount
 	}
-	if in.ExpireAt.IsZero() {
-		return CreditWallet{}, fmt.Errorf("expire_at is required; unused credit does not carry over")
+	orderNo := strings.TrimSpace(in.OrderNo)
+	if orderNo != "" {
+		if existing, err := s.Store.GetWalletByOrder(ctx, orderNo); err == nil {
+			if err := sameOrderWallet(existing, in.TenantID, kind); err != nil {
+				return CreditWallet{}, err
+			}
+			return existing, nil
+		} else if !isNoRows(err) {
+			return CreditWallet{}, err
+		}
+	}
+	if in.ExpireAt.IsZero() || !in.ExpireAt.After(s.now()) {
+		return CreditWallet{}, fmt.Errorf("%w: expire_at must be in the future; unused credit does not carry over", ErrInvalidAmount)
+	}
+	acct, err := s.Store.EnsureAccount(ctx, in.TenantID)
+	if err != nil {
+		return CreditWallet{}, err
 	}
 	cur := strings.ToUpper(strings.TrimSpace(in.Currency))
 	if cur == "" {
-		cur = DefaultCurrency
+		cur = acct.Currency
 	}
-	if _, err := s.Store.EnsureAccount(ctx, in.TenantID); err != nil {
-		return CreditWallet{}, err
+	if !strings.EqualFold(cur, acct.Currency) {
+		return CreditWallet{}, fmt.Errorf("%w: currency must match the account", ErrInvalidAmount)
 	}
 	var bundle any
 	if in.BundleID > 0 {
 		bundle = in.BundleID
 	}
+	var order any
+	if orderNo != "" {
+		order = orderNo
+	}
 	res, err := s.Store.DB.ExecContext(ctx, `
-		INSERT INTO credit_wallet (tenant_id, kind, bundle_id, remaining, currency, expire_at, status)
-		VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		in.TenantID, kind, bundle, in.Remaining.StringFixed(8), cur, in.ExpireAt, WalletActive)
+		INSERT INTO credit_wallet (tenant_id, kind, bundle_id, order_no, remaining, currency, expire_at, status)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		in.TenantID, kind, bundle, order, in.Remaining.StringFixed(8), cur, in.ExpireAt, WalletActive)
 	if err != nil {
+		if orderNo != "" && isDup(err) {
+			existing, gerr := s.Store.GetWalletByOrder(ctx, orderNo)
+			if gerr != nil {
+				return CreditWallet{}, gerr
+			}
+			if err := sameOrderWallet(existing, in.TenantID, kind); err != nil {
+				return CreditWallet{}, err
+			}
+			return existing, nil
+		}
 		return CreditWallet{}, err
 	}
 	id, _ := res.LastInsertId()
 	return s.Store.GetWallet(ctx, id)
+}
+
+func sameOrderWallet(existing CreditWallet, tenantID int64, kind string) error {
+	if existing.TenantID != tenantID {
+		return fmt.Errorf("order_no already belongs to another tenant")
+	}
+	if existing.Kind != kind {
+		return fmt.Errorf("order_no already used by a %s wallet", existing.Kind)
+	}
+	return nil
 }
 
 func (s *Service) ExpireWallets(ctx context.Context, now time.Time) (int64, error) {
@@ -216,6 +266,10 @@ func (s *Service) ExpireWallets(ctx context.Context, now time.Time) (int64, erro
 
 func (s *Store) GetWallet(ctx context.Context, id int64) (CreditWallet, error) {
 	return scanWallet(s.DB.QueryRowContext(ctx, walletSelect+` WHERE id = ?`, id))
+}
+
+func (s *Store) GetWalletByOrder(ctx context.Context, orderNo string) (CreditWallet, error) {
+	return scanWallet(s.DB.QueryRowContext(ctx, walletSelect+` WHERE order_no = ?`, strings.TrimSpace(orderNo)))
 }
 
 func (s *Store) ListWallets(ctx context.Context, tenantID int64) ([]CreditWallet, error) {
@@ -243,13 +297,13 @@ func (s *Store) ListWallets(ctx context.Context, tenantID int64) ([]CreditWallet
 }
 
 const walletSelect = `
-	SELECT id, tenant_id, kind, IFNULL(bundle_id, 0), remaining, currency, expire_at, status, version, created_at
+	SELECT id, tenant_id, kind, IFNULL(bundle_id, 0), IFNULL(order_no, ''), remaining, currency, expire_at, status, version, created_at
 	FROM credit_wallet`
 
 func scanWallet(row interface{ Scan(dest ...any) error }) (CreditWallet, error) {
 	var w CreditWallet
 	var rem string
-	if err := row.Scan(&w.ID, &w.TenantID, &w.Kind, &w.BundleID, &rem, &w.Currency, &w.ExpireAt, &w.Status, &w.Version, &w.CreatedAt); err != nil {
+	if err := row.Scan(&w.ID, &w.TenantID, &w.Kind, &w.BundleID, &w.OrderNo, &rem, &w.Currency, &w.ExpireAt, &w.Status, &w.Version, &w.CreatedAt); err != nil {
 		return CreditWallet{}, err
 	}
 	w.Remaining = dec(rem)

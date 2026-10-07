@@ -40,6 +40,7 @@ type Token struct {
 type TokenLookup struct {
 	TokenID        int64
 	TenantID       int64
+	UserID         int64
 	Status         string
 	ExpireAt       *time.Time
 	TenantStatus   string
@@ -301,12 +302,12 @@ func (s *Store) LookupByHash(hash string) (TokenLookup, error) {
 	var cidrs sql.NullString
 	var peer sql.NullString
 	err := s.DB.QueryRow(`
-		SELECT t.id, t.tenant_id, t.status, t.expire_at, n.status, IFNULL(n.status_reason, ''), t.ip_allowlist, t.rotate_expire_at, t.token_prefix,
+		SELECT t.id, t.tenant_id, IFNULL(t.user_id, 0), t.status, t.expire_at, n.status, IFNULL(n.status_reason, ''), t.ip_allowlist, t.rotate_expire_at, t.token_prefix,
 		       (SELECT p.token_hash FROM token p WHERE p.rotated_from_id = t.id OR t.rotated_from_id = p.id ORDER BY p.id DESC LIMIT 1)
 		FROM token t
 		JOIN tenant n ON n.id = t.tenant_id
 		WHERE t.token_hash = ?`, hash).Scan(
-		&rec.TokenID, &rec.TenantID, &rec.Status, &expire, &rec.TenantStatus, &rec.TenantReason, &cidrs, &rotateExp, &rec.TokenPrefix, &peer)
+		&rec.TokenID, &rec.TenantID, &rec.UserID, &rec.Status, &expire, &rec.TenantStatus, &rec.TenantReason, &cidrs, &rotateExp, &rec.TokenPrefix, &peer)
 	if err != nil {
 		return TokenLookup{}, err
 	}

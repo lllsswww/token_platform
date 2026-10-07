@@ -696,43 +696,22 @@ func (s *Service) DirectCharge(ctx context.Context, in DirectChargeReq) error {
 			return err
 		}
 	}
-	cashNeed := plan.Cash
-	if cashNeed.GreaterThan(zero) {
-		res, err := tx.ExecContext(ctx, `
-			UPDATE accounts
-			SET available_credit = available_credit - ?, version = version + 1
-			WHERE account_id = ? AND status = ? AND available_credit - frozen_credit >= ?`,
-			cashNeed.StringFixed(8), acct.AccountID, AccountActive, cashNeed.StringFixed(8))
+	if plan.Cash.GreaterThan(zero) {
+		booked, err := deductCash(ctx, tx, acct.AccountID, plan.Cash, in.Strict)
 		if err != nil {
 			return err
 		}
-		n, _ := res.RowsAffected()
-		if n == 0 {
-			if in.Strict {
-				return ErrInsufficientBalance
-			}
-			spendable := acct.AvailableCredit.Sub(acct.FrozenCredit)
-			if spendable.LessThanOrEqual(zero) {
-				plan.Cash = zero
-			} else if spendable.LessThan(cashNeed) {
-				plan.Cash = spendable
-				if _, err := tx.ExecContext(ctx, `
-					UPDATE accounts SET available_credit = available_credit - ?, version = version + 1
-					WHERE account_id = ?`, plan.Cash.StringFixed(8), acct.AccountID); err != nil {
-					return err
-				}
-			}
-			gap := in.Amount.Sub(plan.Total())
-			if gap.GreaterThan(zero) {
-				_, _ = tx.ExecContext(ctx, `
-					INSERT IGNORE INTO billing_anomaly (request_id, hold_id, tenant_id, cost_est, cost_real, gap, status)
-					VALUES (?, ?, ?, ?, ?, ?, ?)`,
-					in.RequestID, in.RequestID, in.TenantID,
-					plan.Total().StringFixed(8), in.Amount.StringFixed(8), gap.StringFixed(8), AnomalyPending)
-			}
-			if plan.Total().LessThanOrEqual(zero) {
-				return tx.Commit()
-			}
+		plan.Cash = booked
+		gap := in.Amount.Sub(plan.Total())
+		if gap.GreaterThan(zero) {
+			_, _ = tx.ExecContext(ctx, `
+				INSERT IGNORE INTO billing_anomaly (request_id, hold_id, tenant_id, cost_est, cost_real, gap, status)
+				VALUES (?, ?, ?, ?, ?, ?, ?)`,
+				in.RequestID, in.RequestID, in.TenantID,
+				plan.Total().StringFixed(8), in.Amount.StringFixed(8), gap.StringFixed(8), AnomalyPending)
+		}
+		if plan.Total().LessThanOrEqual(zero) {
+			return tx.Commit()
 		}
 	}
 	if err := insertSplitLedgers(ctx, tx, acct.AccountID, in.TenantID, in.RequestID, "", acct.Currency, 0, 0, in.PriceVersion, plan, chargeMeta{}); err != nil {
@@ -745,6 +724,56 @@ type TopUpReq struct {
 	TenantID int64
 	Amount   decimal.Decimal
 	RefNo    string
+}
+
+// cashTake is the cash portion that can actually leave available_credit.
+// A stale spendable snapshot must not book a CHARGE the account did not pay.
+func cashTake(status string, spendable, need decimal.Decimal, strict bool) (decimal.Decimal, error) {
+	if need.LessThanOrEqual(zero) {
+		return zero, nil
+	}
+	if spendable.LessThan(zero) {
+		spendable = zero
+	}
+	if status == AccountActive && spendable.GreaterThanOrEqual(need) {
+		return need, nil
+	}
+	if strict {
+		return zero, ErrInsufficientBalance
+	}
+	if status != AccountActive || spendable.LessThanOrEqual(zero) {
+		return zero, nil
+	}
+	return spendable, nil
+}
+
+func deductCash(ctx context.Context, tx *sql.Tx, accountID int64, need decimal.Decimal, strict bool) (decimal.Decimal, error) {
+	var status, available, frozen string
+	if err := tx.QueryRowContext(ctx, `
+		SELECT status, available_credit, frozen_credit
+		FROM accounts WHERE account_id = ? FOR UPDATE`, accountID).Scan(&status, &available, &frozen); err != nil {
+		return zero, err
+	}
+	take, err := cashTake(status, dec(available).Sub(dec(frozen)), need, strict)
+	if err != nil || take.LessThanOrEqual(zero) {
+		return take, err
+	}
+	res, err := tx.ExecContext(ctx, `
+		UPDATE accounts
+		SET available_credit = available_credit - ?, version = version + 1
+		WHERE account_id = ? AND status = ? AND available_credit - frozen_credit >= ?`,
+		take.StringFixed(8), accountID, AccountActive, take.StringFixed(8))
+	if err != nil {
+		return zero, err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		if strict {
+			return zero, ErrInsufficientBalance
+		}
+		return zero, nil
+	}
+	return take, nil
 }
 
 func (s *Service) TopUp(ctx context.Context, in TopUpReq) error {

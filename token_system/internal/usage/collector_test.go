@@ -194,6 +194,26 @@ func TestCollectorKeepsCacheSubset(t *testing.T) {
 	}
 }
 
+func TestCollectorRecordsDegradedModel(t *testing.T) {
+	mem := NewMemoryEmitter()
+	col := NewCollector(mem)
+	col.OnComplete(CompleteInfo{
+		RequestID:  "deg-1",
+		StatusCode: 200,
+		Model:      "big-model",
+		ChannelID:  9,
+		DegradedTo: "cheap-model",
+		Body:       []byte(`{"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`),
+	})
+	ev, ok := mem.Last()
+	if !ok || ev.Model != "big-model" || ev.ChannelID != 9 {
+		t.Fatalf("%+v ok=%v", ev, ok)
+	}
+	if !strings.Contains(string(ev.ExtraUsage), `"degraded_to":"cheap-model"`) {
+		t.Fatalf("extra=%s", ev.ExtraUsage)
+	}
+}
+
 func TestCollectorParentMergesStepsOnFailure(t *testing.T) {
 	mem := NewMemoryEmitter()
 	steps := NewMemorySteps()

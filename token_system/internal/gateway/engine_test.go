@@ -1198,3 +1198,255 @@ func TestContentReplaceForwardsRewrittenBody(t *testing.T) {
 		t.Fatalf("upstream body=%s", got)
 	}
 }
+
+func TestKeyModelLimitDoesNotBlockOtherModel(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"ok","usage":{"total_tokens":1}}`))
+	}))
+	defer up.Close()
+	h := holder.New()
+	h.Swap(snapshot.Snapshot{
+		Version: "rl24",
+		Routes: map[string][]snapshot.RouteTarget{
+			"alpha": {{ChannelID: 1, UpstreamModel: "alpha", BaseURL: up.URL + "/v1", Credential: "x"}},
+			"beta":  {{ChannelID: 2, UpstreamModel: "beta", BaseURL: up.URL + "/v1", Credential: "x"}},
+		},
+		RateLimits: []snapshot.RateLimitRule{{
+			Scope: "token_model", ScopeID: 1, Metric: "rpm", Threshold: 1, PublicModel: "alpha",
+		}},
+	})
+	mem := tokenstore.NewMemory()
+	mem.Put(tokenhash.SumHex(testKey), tokenstore.Record{
+		TokenID: 1, TenantID: 2, UserID: 7, Status: tokenstore.StatusActive, TenantStatus: tokenstore.TenantActive,
+	})
+	stack := admission.NewStack(admission.NewMemoryCounter(), "deny", "inherit", 8)
+	r := NewEngine(h, routepicker.FirstEnabled{}, forward.New(5*time.Second), mem, mem, stack)
+
+	w1 := authedPost(r, "/v1/chat/completions", `{"model":"alpha","messages":[]}`, testKey)
+	if w1.Code != http.StatusOK {
+		t.Fatalf("first status=%d body=%s", w1.Code, w1.Body.String())
+	}
+	w2 := authedPost(r, "/v1/chat/completions", `{"model":"alpha","messages":[]}`, testKey)
+	if w2.Code != http.StatusTooManyRequests || w2.Header().Get("Retry-After") == "" {
+		t.Fatalf("alpha status=%d retry=%s body=%s", w2.Code, w2.Header().Get("Retry-After"), w2.Body.String())
+	}
+	w3 := authedPost(r, "/v1/chat/completions", `{"model":"beta","messages":[]}`, testKey)
+	if w3.Code != http.StatusOK {
+		t.Fatalf("beta status=%d body=%s", w3.Code, w3.Body.String())
+	}
+}
+
+func TestQPSRetryAfterIsOneSecond(t *testing.T) {
+	h := holder.New()
+	h.Swap(snapshot.Snapshot{
+		Version: "qps",
+		RateLimits: []snapshot.RateLimitRule{{
+			Scope: "global", Metric: "qps", Threshold: 1,
+		}},
+	})
+	mem := tokenstore.NewMemory()
+	mem.Put(tokenhash.SumHex(testKey), tokenstore.Record{
+		TokenID: 1, TenantID: 2, Status: tokenstore.StatusActive, TenantStatus: tokenstore.TenantActive,
+	})
+	stack := admission.NewStack(admission.NewMemoryCounter(), "deny", "inherit", 8)
+	frozen := time.Date(2026, 10, 7, 10, 0, 30, 0, time.UTC)
+	stack.Now = func() time.Time { return frozen }
+	r := NewEngine(h, routepicker.FirstEnabled{}, forward.New(5*time.Second), mem, mem, stack)
+	w1 := authedPost(r, "/v1/chat/completions", `{"model":"missing","messages":[]}`, testKey)
+	if w1.Code != http.StatusNotFound {
+		t.Fatalf("first status=%d body=%s", w1.Code, w1.Body.String())
+	}
+	w2 := authedPost(r, "/v1/chat/completions", `{"model":"missing","messages":[]}`, testKey)
+	if w2.Code != http.StatusTooManyRequests || w2.Header().Get("Retry-After") != "1" || !strings.Contains(w2.Body.String(), httperr.CodeRateLimited) {
+		t.Fatalf("qps status=%d retry=%s body=%s", w2.Code, w2.Header().Get("Retry-After"), w2.Body.String())
+	}
+}
+
+func TestDegradeForwardsCheapModelAndKeepsRequestedUsage(t *testing.T) {
+	var got string
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		got = string(b)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"ok","usage":{"prompt_tokens":2,"completion_tokens":3,"total_tokens":5}}`))
+	}))
+	defer up.Close()
+	h := holder.New()
+	h.Swap(snapshot.Snapshot{
+		Version: "deg",
+		Routes: map[string][]snapshot.RouteTarget{
+			"big-model":   {{ChannelID: 3, UpstreamModel: "big-inner", BaseURL: up.URL + "/v1", Credential: "x"}},
+			"cheap-model": {{ChannelID: 9, UpstreamModel: "cheap-inner", BaseURL: up.URL + "/v1", Credential: "x"}},
+		},
+		RateLimits: []snapshot.RateLimitRule{{
+			Scope: "token_model", ScopeID: 1, Metric: "rpm", Threshold: 1,
+			PublicModel: "big-model", Action: "degrade", DegradeTo: "cheap-model",
+		}},
+	})
+	mem := tokenstore.NewMemory()
+	mem.Put(tokenhash.SumHex(testKey), tokenstore.Record{
+		TokenID: 1, TenantID: 2, UserID: 7, Status: tokenstore.StatusActive, TenantStatus: tokenstore.TenantActive,
+	})
+	stack := admission.NewStack(admission.NewMemoryCounter(), "deny", "inherit", 8)
+	emitter := usage.NewMemoryEmitter()
+	fwd := forward.New(5 * time.Second)
+	fwd.OnComplete = usage.NewCollector(emitter).OnComplete
+	r := NewEngine(h, routepicker.FirstEnabled{}, fwd, mem, mem, stack)
+
+	w1 := authedPost(r, "/v1/chat/completions", `{"model":"big-model","messages":[]}`, testKey)
+	if w1.Code != http.StatusOK || w1.Header().Get("X-Target-Channel") != "3" || !strings.Contains(got, "big-inner") {
+		t.Fatalf("first status=%d channel=%s body=%s upstream=%s", w1.Code, w1.Header().Get("X-Target-Channel"), w1.Body.String(), got)
+	}
+	w2 := authedPost(r, "/v1/chat/completions", `{"model":"big-model","messages":[]}`, testKey)
+	if w2.Code != http.StatusOK || w2.Header().Get("X-Target-Channel") != "9" || !strings.Contains(got, "cheap-inner") {
+		t.Fatalf("degraded status=%d channel=%s body=%s upstream=%s", w2.Code, w2.Header().Get("X-Target-Channel"), w2.Body.String(), got)
+	}
+	if emitter.Len() != 2 {
+		t.Fatalf("events=%d", emitter.Len())
+	}
+	ev, _ := emitter.Last()
+	if ev.Model != "big-model" || ev.ChannelID != 9 || !strings.Contains(string(ev.ExtraUsage), `"degraded_to":"cheap-model"`) {
+		t.Fatalf("usage %+v extra=%s", ev, ev.ExtraUsage)
+	}
+}
+
+func TestDegradeWithoutMappingStays429(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"ok"}`))
+	}))
+	defer up.Close()
+	h := holder.New()
+	h.Swap(snapshot.Snapshot{
+		Version: "deg-miss",
+		Routes: map[string][]snapshot.RouteTarget{
+			"big-model": {{ChannelID: 3, UpstreamModel: "big-inner", BaseURL: up.URL + "/v1", Credential: "x"}},
+		},
+		RateLimits: []snapshot.RateLimitRule{{
+			Scope: "token_model", ScopeID: 1, Metric: "rpm", Threshold: 1,
+			PublicModel: "big-model", Action: "degrade", DegradeTo: "missing-cheap",
+		}},
+	})
+	mem := tokenstore.NewMemory()
+	mem.Put(tokenhash.SumHex(testKey), tokenstore.Record{
+		TokenID: 1, TenantID: 2, Status: tokenstore.StatusActive, TenantStatus: tokenstore.TenantActive,
+	})
+	stack := admission.NewStack(admission.NewMemoryCounter(), "deny", "inherit", 8)
+	r := NewEngine(h, routepicker.FirstEnabled{}, forward.New(5*time.Second), mem, mem, stack)
+	_ = authedPost(r, "/v1/chat/completions", `{"model":"big-model","messages":[]}`, testKey)
+	w2 := authedPost(r, "/v1/chat/completions", `{"model":"big-model","messages":[]}`, testKey)
+	if w2.Code != http.StatusTooManyRequests || !strings.Contains(w2.Body.String(), httperr.CodeRateLimited) {
+		t.Fatalf("unmapped degrade must stay 429, status=%d body=%s", w2.Code, w2.Body.String())
+	}
+}
+
+func TestDegradeRespectsTargetAuthorization(t *testing.T) {
+	var got string
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		got = string(b)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"ok"}`))
+	}))
+	defer up.Close()
+	h := holder.New()
+	h.Swap(snapshot.Snapshot{
+		Version: "deg-auth",
+		Routes: map[string][]snapshot.RouteTarget{
+			"big-model":   {{ChannelID: 3, UpstreamModel: "big-inner", BaseURL: up.URL + "/v1", Credential: "x"}},
+			"cheap-model": {{ChannelID: 9, UpstreamModel: "cheap-inner", BaseURL: up.URL + "/v1", Credential: "x"}},
+		},
+		TenantScopes: []snapshot.TenantScope{{TenantID: 2, Models: []string{"big-model"}}},
+		RateLimits: []snapshot.RateLimitRule{{
+			Scope: "token_model", ScopeID: 1, Metric: "rpm", Threshold: 1,
+			PublicModel: "big-model", Action: "degrade", DegradeTo: "cheap-model",
+		}},
+	})
+	mem := tokenstore.NewMemory()
+	mem.Put(tokenhash.SumHex(testKey), tokenstore.Record{
+		TokenID: 1, TenantID: 2, Status: tokenstore.StatusActive, TenantStatus: tokenstore.TenantActive,
+	})
+	stack := admission.NewStack(admission.NewMemoryCounter(), "deny", "inherit", 8)
+	r := NewEngine(h, routepicker.FirstEnabled{}, forward.New(5*time.Second), mem, mem, stack)
+	w1 := authedPost(r, "/v1/chat/completions", `{"model":"big-model","messages":[]}`, testKey)
+	if w1.Code != http.StatusOK || !strings.Contains(got, "big-inner") {
+		t.Fatalf("first status=%d body=%s upstream=%s", w1.Code, w1.Body.String(), got)
+	}
+	w2 := authedPost(r, "/v1/chat/completions", `{"model":"big-model","messages":[]}`, testKey)
+	if w2.Code != http.StatusTooManyRequests || strings.Contains(got, "cheap-inner") {
+		t.Fatalf("unauthorized degrade status=%d upstream=%s body=%s", w2.Code, got, w2.Body.String())
+	}
+}
+
+func TestDegradeAppliesTargetSafetyRule(t *testing.T) {
+	hits := 0
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"ok"}`))
+	}))
+	defer up.Close()
+	h := holder.New()
+	h.Swap(snapshot.Snapshot{
+		Version: "deg-safe",
+		Routes: map[string][]snapshot.RouteTarget{
+			"big-model":   {{ChannelID: 3, UpstreamModel: "big-inner", BaseURL: up.URL + "/v1", Credential: "x"}},
+			"cheap-model": {{ChannelID: 9, UpstreamModel: "cheap-inner", BaseURL: up.URL + "/v1", Credential: "x"}},
+		},
+		SafetyWords: []snapshot.SafetyWord{{ListID: 1, Word: "违禁"}},
+		SafetyRules: []snapshot.SafetyRule{{
+			ID: 1, Scope: "model", PublicModel: "cheap-model", Kind: "keyword", Action: "block",
+			Extra: json.RawMessage(`{"wordlist_id":1}`),
+		}},
+		RateLimits: []snapshot.RateLimitRule{{
+			Scope: "token_model", ScopeID: 1, Metric: "rpm", Threshold: 1,
+			PublicModel: "big-model", Action: "degrade", DegradeTo: "cheap-model",
+		}},
+	})
+	mem := tokenstore.NewMemory()
+	mem.Put(tokenhash.SumHex(testKey), tokenstore.Record{
+		TokenID: 1, TenantID: 2, Status: tokenstore.StatusActive, TenantStatus: tokenstore.TenantActive,
+	})
+	stack := admission.NewStack(admission.NewMemoryCounter(), "deny", "inherit", 8)
+	r := NewEngine(h, routepicker.FirstEnabled{}, forward.New(5*time.Second), mem, mem, stack)
+	body := `{"model":"big-model","messages":[{"role":"user","content":"含违禁"}]}`
+	w1 := authedPost(r, "/v1/chat/completions", body, testKey)
+	if w1.Code != http.StatusOK || hits != 1 {
+		t.Fatalf("requested model is not covered by the cheap rule, status=%d hits=%d body=%s", w1.Code, hits, w1.Body.String())
+	}
+	w2 := authedPost(r, "/v1/chat/completions", body, testKey)
+	if w2.Code != http.StatusForbidden || !strings.Contains(w2.Body.String(), httperr.CodeContentBlocked) || hits != 1 {
+		t.Fatalf("degraded request must hit the target rule, status=%d hits=%d body=%s", w2.Code, hits, w2.Body.String())
+	}
+}
+
+func TestAPIAndUserRateLimitDoNotShareCounters(t *testing.T) {
+	h := holder.New()
+	h.Swap(snapshot.Snapshot{
+		Version: "dim",
+		RateLimits: []snapshot.RateLimitRule{
+			{Scope: "api", Metric: "rpm", Threshold: 1, PublicModel: "/v1/chat/completions"},
+			{Scope: "user", ScopeID: 7, Metric: "rpm", Threshold: 5},
+		},
+	})
+	mem := tokenstore.NewMemory()
+	mem.Put(tokenhash.SumHex(testKey), tokenstore.Record{
+		TokenID: 1, TenantID: 2, UserID: 7, Status: tokenstore.StatusActive, TenantStatus: tokenstore.TenantActive,
+	})
+	stack := admission.NewStack(admission.NewMemoryCounter(), "deny", "inherit", 8)
+	r := NewEngine(h, routepicker.FirstEnabled{}, forward.New(5*time.Second), mem, mem, stack)
+
+	w1 := authedPost(r, "/v1/chat/completions", `{"model":"missing","messages":[]}`, testKey)
+	if w1.Code != http.StatusNotFound {
+		t.Fatalf("first status=%d body=%s", w1.Code, w1.Body.String())
+	}
+	wEmb := authedPost(r, "/v1/embeddings", `{"model":"missing","input":"hi"}`, testKey)
+	if wEmb.Code == http.StatusTooManyRequests {
+		t.Fatalf("embeddings must not share the chat api bucket: %d %s", wEmb.Code, wEmb.Body.String())
+	}
+	w2 := authedPost(r, "/v1/chat/completions", `{"model":"missing","messages":[]}`, testKey)
+	if w2.Code != http.StatusTooManyRequests || w2.Header().Get("Retry-After") == "" {
+		t.Fatalf("second chat status=%d retry=%s body=%s", w2.Code, w2.Header().Get("Retry-After"), w2.Body.String())
+	}
+}

@@ -8,7 +8,7 @@
     <article class="hero-card">
       <div class="stat-kicker">套餐剩余</div>
       <div class="hero-money">{{ formatMoney(bundleSum) }}</div>
-      <p class="muted tiny">FIFO 消耗。扣完再冻现金。</p>
+      <p class="muted tiny">未过期、未用尽，先到期先用。Freeze 不把套餐算进可售额度。</p>
     </article>
     <article class="hero-card">
       <div class="stat-kicker">有效额度条数</div>
@@ -57,20 +57,22 @@
             <th>类型</th>
             <th class="num">剩余</th>
             <th>币种</th>
+            <th>关联</th>
             <th>到期</th>
             <th>状态</th>
           </tr>
         </thead>
         <tbody>
           <tr v-if="!items.length">
-            <td colspan="5" class="muted">还没有赠送或套餐额度。有额度时 CHARGE 先耗赠送。</td>
+            <td colspan="6" class="muted">还没有赠送或套餐额度。有额度时 CHARGE 先耗赠送。</td>
           </tr>
           <tr v-for="item in items" :key="item.id">
             <td>{{ kindLabel(item.kind) }}</td>
             <td class="num money">{{ formatMoney(item.remaining) }}</td>
             <td class="muted">{{ item.currency }}</td>
+            <td class="muted tiny">{{ linkLabel(item) }}</td>
             <td class="muted tiny">{{ formatTime(item.expire_at) }}</td>
-            <td><span class="badge" :class="item.status === 'active' ? 'on' : 'off'">{{ item.status === 'active' ? '有效' : '已过期' }}</span></td>
+            <td><span class="badge" :class="statusClass(item)">{{ statusLabel(item) }}</span></td>
           </tr>
         </tbody>
       </table>
@@ -97,10 +99,35 @@ const form = reactive({ tenant_id: '', remaining: '', expire_at: '' })
 
 const giftSum = computed(() => sumKind('gift'))
 const bundleSum = computed(() => sumKind('bundle'))
-const activeCount = computed(() => items.value.filter((x) => x.status === 'active').length)
+const activeCount = computed(() => items.value.filter((x) => usable(x)).length)
 
+function usable(x) {
+  if (!x || x.status !== 'active') return false
+  const n = Number(x.remaining)
+  if (!Number.isFinite(n) || n <= 0) return false
+  const t = new Date(x.expire_at).getTime()
+  return !Number.isNaN(t) && t > Date.now()
+}
 function sumKind(kind) {
-  return items.value.filter((x) => x.kind === kind && x.status === 'active').reduce((n, x) => n + Number(x.remaining || 0), 0)
+  return items.value.filter((x) => x.kind === kind && usable(x)).reduce((n, x) => n + Number(x.remaining || 0), 0)
+}
+function linkLabel(item) {
+  const parts = []
+  if (item.bundle_id) parts.push('套餐 #' + item.bundle_id)
+  if (item.order_no) parts.push(item.order_no)
+  return parts.length ? parts.join(' · ') : '—'
+}
+function expired(item) {
+  const t = new Date(item.expire_at).getTime()
+  return item.status !== 'active' || Number.isNaN(t) || t <= Date.now()
+}
+function statusLabel(item) {
+  if (expired(item)) return '已过期'
+  if (Number(item.remaining) <= 0) return '已用尽'
+  return '有效'
+}
+function statusClass(item) {
+  return statusLabel(item) === '有效' ? 'on' : 'off'
 }
 function kindLabel(k) {
   return k === 'bundle' ? '套餐包' : '赠送'
@@ -137,6 +164,10 @@ async function save() {
   notice.value = ''
   try {
     const expire = new Date(form.expire_at)
+    if (Number.isNaN(expire.getTime()) || expire.getTime() <= Date.now()) {
+      error.value = '到期时间必须晚于现在'
+      return
+    }
     await api.grantCredit({
       tenant_id: Number(form.tenant_id || session.data_scope?.tenant_id),
       kind: 'gift',

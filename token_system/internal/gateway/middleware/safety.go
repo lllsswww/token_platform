@@ -26,21 +26,24 @@ func ContentInput(h *holder.Holder, guard *safety.Guard) gin.HandlerFunc {
 		gwctx.SetGate(c, "safety")
 		rid := gwctx.RequestID(c)
 		raw := peekBody(c)
-		res := guard.CheckInput(c.Request.Context(), h.Get(), safety.Input{
-			RequestID: rid,
-			TenantID:  gwctx.TenantID(c),
-			Model:     gwctx.PublicModel(c),
-			Path:      c.Request.URL.Path,
-			Body:      raw,
-		})
-		if !res.OK() {
-			abortSafety(c, rid, res.Code, res.Msg)
-			return
-		}
-		if len(res.Body) > 0 {
-			c.Set(gwctx.RawBodyKey, res.Body)
-			c.Request.Body = io.NopCloser(bytes.NewReader(res.Body))
-			c.Request.ContentLength = int64(len(res.Body))
+		for _, model := range safetyModels(c) {
+			res := guard.CheckInput(c.Request.Context(), h.Get(), safety.Input{
+				RequestID: rid,
+				TenantID:  gwctx.TenantID(c),
+				Model:     model,
+				Path:      c.Request.URL.Path,
+				Body:      raw,
+			})
+			if !res.OK() {
+				abortSafety(c, rid, res.Code, res.Msg)
+				return
+			}
+			if len(res.Body) > 0 {
+				raw = res.Body
+				c.Set(gwctx.RawBodyKey, res.Body)
+				c.Request.Body = io.NopCloser(bytes.NewReader(res.Body))
+				c.Request.ContentLength = int64(len(res.Body))
+			}
 		}
 		gwctx.Mark(c, "safety")
 		c.Next()
@@ -53,7 +56,14 @@ func ContentOutput(h *holder.Holder, guard *safety.Guard) gin.HandlerFunc {
 	}
 	return func(c *gin.Context) {
 		snap := h.Get()
-		if !guard.NeedOutput(snap, gwctx.TenantID(c), gwctx.PublicModel(c), c.Request.URL.Path) {
+		need := false
+		for _, model := range safetyModels(c) {
+			if guard.NeedOutput(snap, gwctx.TenantID(c), model, c.Request.URL.Path) {
+				need = true
+				break
+			}
+		}
+		if !need {
 			c.Next()
 			return
 		}
@@ -82,22 +92,28 @@ func ContentOutput(h *holder.Holder, guard *safety.Guard) gin.HandlerFunc {
 			return
 		}
 		body := wrap.buf.Bytes()
-		res := guard.CheckOutput(c.Request.Context(), h.Get(), safety.Output{
-			RequestID:   gwctx.RequestID(c),
-			TenantID:    gwctx.TenantID(c),
-			Model:       gwctx.PublicModel(c),
-			Path:        c.Request.URL.Path,
-			ContentType: wrap.Header().Get("Content-Type"),
-			Body:        body,
-			Flushed:     orig.Written(),
-		})
-		if !res.OK() {
-			orig.Header().Del("Content-Length")
-			httperr.OutputBlocked(c, gwctx.RequestID(c), res.Msg)
-			return
+		rewritten := false
+		for _, model := range safetyModels(c) {
+			res := guard.CheckOutput(c.Request.Context(), h.Get(), safety.Output{
+				RequestID:   gwctx.RequestID(c),
+				TenantID:    gwctx.TenantID(c),
+				Model:       model,
+				Path:        c.Request.URL.Path,
+				ContentType: wrap.Header().Get("Content-Type"),
+				Body:        body,
+				Flushed:     orig.Written(),
+			})
+			if !res.OK() {
+				orig.Header().Del("Content-Length")
+				httperr.OutputBlocked(c, gwctx.RequestID(c), res.Msg)
+				return
+			}
+			if len(res.Body) > 0 {
+				body = res.Body
+				rewritten = true
+			}
 		}
-		if len(res.Body) > 0 {
-			body = res.Body
+		if rewritten {
 			wrap.Header().Set("Content-Length", strconv.Itoa(len(body)))
 		}
 		status := wrap.status
@@ -153,25 +169,31 @@ func (w *safetyWriter) Write(b []byte) (int, error) {
 		return w.buf.Write(b)
 	}
 	w.accum = append(w.accum, b...)
-	block, rewriter := w.guard.ScanOutputChunk(
-		w.c.Request.Context(),
-		w.holder.Get(),
-		gwctx.TenantID(w.c),
-		gwctx.PublicModel(w.c),
-		w.c.Request.URL.Path,
-		gwctx.RequestID(w.c),
-		w.accum,
-	)
-	if block {
-		w.blocked = true
-		if w.flushed {
-			return 0, errOutputBlocked
+	var rewriters []func(string) string
+	for _, model := range safetyModels(w.c) {
+		block, rewriter := w.guard.ScanOutputChunk(
+			w.c.Request.Context(),
+			w.holder.Get(),
+			gwctx.TenantID(w.c),
+			model,
+			w.c.Request.URL.Path,
+			gwctx.RequestID(w.c),
+			w.accum,
+		)
+		if block {
+			w.blocked = true
+			if w.flushed {
+				return 0, errOutputBlocked
+			}
+			return len(b), errOutputBlocked
 		}
-		return len(b), errOutputBlocked
+		if rewriter != nil {
+			rewriters = append(rewriters, rewriter)
+		}
 	}
 	out := b
-	if rewriter != nil {
-		out = safety.RewriteSSEChunk(b, rewriter)
+	for _, rewriter := range rewriters {
+		out = safety.RewriteSSEChunk(out, rewriter)
 	}
 	if !w.header {
 		w.ResponseWriter.WriteHeader(w.status)
@@ -216,6 +238,15 @@ func (w *safetyWriter) Size() int {
 		return w.ResponseWriter.Size()
 	}
 	return w.buf.Len()
+}
+
+func safetyModels(c *gin.Context) []string {
+	model := strings.TrimSpace(gwctx.PublicModel(c))
+	models := []string{model}
+	if alt := strings.TrimSpace(gwctx.DegradedTo(c)); alt != "" && alt != model {
+		models = append(models, alt)
+	}
+	return models
 }
 
 func (w *safetyWriter) Flush() {

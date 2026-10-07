@@ -27,6 +27,9 @@ type CompleteInfo struct {
 	Stream          bool
 	EstimatedTokens int64
 	RateWindow      string
+	DegradedTo      string
+	UserID          int64
+	API             string
 	CreatedAt       time.Time
 	InternalStep    bool
 	ParentRequestID string
@@ -122,6 +125,9 @@ func (c *Collector) OnComplete(info CompleteInfo) {
 	}
 	ev.AlignTokens()
 	extra := ExtraUsage{ReasoningTokens: got.ReasoningTokens, Steps: steps}
+	if degraded := strings.TrimSpace(info.DegradedTo); degraded != "" {
+		extra.DegradedTo = &degraded
+	}
 	if got.CacheReadTokens > 0 {
 		v := got.CacheReadTokens
 		extra.CacheReadTokens = &v
@@ -176,6 +182,9 @@ func (c *Collector) reconcileTPM(info CompleteInfo, actual int64) {
 	c.Stack.ReconcileTPM(context.Background(), snap, admission.Dims{
 		TenantID: info.TenantID,
 		TokenID:  info.TokenID,
+		UserID:   info.UserID,
+		Model:    info.Model,
+		API:      info.API,
 		Tokens:   actual,
 	}, info.EstimatedTokens, actual, info.RateWindow)
 }

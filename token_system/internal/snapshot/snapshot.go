@@ -59,12 +59,21 @@ type ResolvedValidate struct {
 	AllowMultimodal bool
 }
 
-// RateLimitRule is an enabled threshold. ScopeID is 0 for global.
+// RateLimitRule is an enabled threshold pushed into the gateway snapshot.
+// ScopeID is 0 for global and api. PublicModel is the model or API path.
+// Empty Algo means fixed window. Empty Action means deny.
 type RateLimitRule struct {
-	Scope     string `json:"scope"`
-	ScopeID   int64  `json:"scope_id"`
-	Metric    string `json:"metric"`
-	Threshold int64  `json:"threshold"`
+	Scope       string `json:"scope"`
+	ScopeID     int64  `json:"scope_id"`
+	Metric      string `json:"metric"`
+	Threshold   int64  `json:"threshold"`
+	PublicModel string `json:"public_model,omitempty"`
+	Algo        string `json:"algo,omitempty"`
+	Action      string `json:"action,omitempty"`
+	DegradeTo   string `json:"degrade_to,omitempty"`
+	Window      int    `json:"window,omitempty"`
+	MaxWaitMs   int    `json:"max_wait_ms,omitempty"`
+	Priority    int    `json:"priority,omitempty"`
 }
 
 // QuotaRule is an enabled monthly request-count cap. 0 / missing = unlimited.

@@ -85,6 +85,7 @@ func main() {
 			"tenant_id": in.TenantID,
 			"kind":      in.Kind,
 			"bundle_id": in.BundleID,
+			"order_no":  in.OrderNo,
 			"remaining": in.Remaining.StringFixed(8),
 			"currency":  in.Currency,
 			"expire_at": in.ExpireAt.Format(time.RFC3339Nano),

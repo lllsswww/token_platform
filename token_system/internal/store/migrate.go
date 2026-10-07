@@ -59,6 +59,15 @@ func (s *Store) migrateColumns() error {
 		{"resource_sku", "audience", "ALTER TABLE resource_sku ADD COLUMN audience VARCHAR(16) NOT NULL DEFAULT 'all'"},
 		{"notify_event", "title", "ALTER TABLE notify_event ADD COLUMN title VARCHAR(191) NULL"},
 		{"notify_event", "summary", "ALTER TABLE notify_event ADD COLUMN summary VARCHAR(240) NULL"},
+		{"credit_wallet", "order_no", "ALTER TABLE credit_wallet ADD COLUMN order_no VARCHAR(64) NULL"},
+		{"order", "bundle_id", "ALTER TABLE `order` ADD COLUMN bundle_id BIGINT NULL"},
+		{"rate_limit_policy", "public_model", "ALTER TABLE rate_limit_policy ADD COLUMN public_model VARCHAR(128) NOT NULL DEFAULT ''"},
+		{"rate_limit_policy", "algo", "ALTER TABLE rate_limit_policy ADD COLUMN algo VARCHAR(16) NOT NULL DEFAULT 'fixed'"},
+		{"rate_limit_policy", "action", "ALTER TABLE rate_limit_policy ADD COLUMN action VARCHAR(16) NOT NULL DEFAULT 'deny'"},
+		{"rate_limit_policy", "degrade_to", "ALTER TABLE rate_limit_policy ADD COLUMN degrade_to VARCHAR(128) NULL"},
+		{"rate_limit_policy", "window_sec", "ALTER TABLE rate_limit_policy ADD COLUMN window_sec INT NOT NULL DEFAULT 60"},
+		{"rate_limit_policy", "max_wait_ms", "ALTER TABLE rate_limit_policy ADD COLUMN max_wait_ms INT NOT NULL DEFAULT 0"},
+		{"rate_limit_policy", "priority", "ALTER TABLE rate_limit_policy ADD COLUMN priority INT NOT NULL DEFAULT 0"},
 	}
 	for _, a := range adds {
 		ok, err := s.hasColumn(a.table, a.column)
@@ -76,6 +85,9 @@ func (s *Store) migrateColumns() error {
 		return err
 	}
 	if err := s.ensureCreditWalletTable(); err != nil {
+		return err
+	}
+	if err := s.ensureCreditWalletOrderKey(); err != nil {
 		return err
 	}
 	if err := s.migrateDisabledTenants(); err != nil {
@@ -108,7 +120,51 @@ func (s *Store) migrateColumns() error {
 	if err := s.ensurePricingTables(); err != nil {
 		return err
 	}
+	if err := s.ensureRateLimitShape(); err != nil {
+		return err
+	}
 	return s.relaxKBPublicModel()
+}
+
+func (s *Store) ensureRateLimitShape() error {
+	ok, err := s.hasColumn("rate_limit_policy", "public_model")
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return nil
+	}
+	var narrow int
+	if err := s.DB.QueryRow(`
+		SELECT COUNT(*) FROM information_schema.COLUMNS
+		WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'rate_limit_policy'
+		  AND COLUMN_NAME = 'scope' AND CHARACTER_MAXIMUM_LENGTH < 32`).Scan(&narrow); err != nil {
+		return err
+	}
+	if narrow > 0 {
+		if _, err := s.DB.Exec(`ALTER TABLE rate_limit_policy MODIFY COLUMN scope VARCHAR(32) NOT NULL`); err != nil {
+			return fmt.Errorf("migrate rate_limit_policy.scope: %w", err)
+		}
+	}
+	hasNew, err := s.hasIndex("rate_limit_policy", "uk_rate_limit_scope_metric_model")
+	if err != nil {
+		return err
+	}
+	if !hasNew {
+		if _, err := s.DB.Exec(`ALTER TABLE rate_limit_policy ADD UNIQUE KEY uk_rate_limit_scope_metric_model (scope, scope_id, metric, public_model)`); err != nil {
+			return fmt.Errorf("migrate rate_limit unique: %w", err)
+		}
+	}
+	hasOld, err := s.hasIndex("rate_limit_policy", "uk_rate_limit_scope_metric")
+	if err != nil {
+		return err
+	}
+	if hasOld {
+		if _, err := s.DB.Exec(`ALTER TABLE rate_limit_policy DROP INDEX uk_rate_limit_scope_metric`); err != nil {
+			return fmt.Errorf("migrate rate_limit drop old unique: %w", err)
+		}
+	}
+	return nil
 }
 
 func (s *Store) ensurePricingTables() error {
@@ -421,6 +477,7 @@ func (s *Store) ensureCreditWalletTable() error {
 		  tenant_id BIGINT NOT NULL,
 		  kind VARCHAR(16) NOT NULL,
 		  bundle_id BIGINT NULL,
+		  order_no VARCHAR(64) NULL,
 		  remaining DECIMAL(20,8) NOT NULL DEFAULT 0,
 		  currency VARCHAR(8) NOT NULL DEFAULT 'CNY',
 		  expire_at DATETIME(3) NOT NULL,
@@ -428,10 +485,27 @@ func (s *Store) ensureCreditWalletTable() error {
 		  version BIGINT NOT NULL DEFAULT 0,
 		  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
 		  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
-		  INDEX idx_credit_wallet_tenant (tenant_id, status, expire_at)
+		  INDEX idx_credit_wallet_tenant (tenant_id, status, expire_at),
+		  UNIQUE KEY uk_credit_wallet_order (order_no)
 		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`)
 	if err != nil {
 		return fmt.Errorf("migrate credit_wallet: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) ensureCreditWalletOrderKey() error {
+	ok, err := s.hasColumn("credit_wallet", "order_no")
+	if err != nil || !ok {
+		return err
+	}
+	has, err := s.hasIndex("credit_wallet", "uk_credit_wallet_order")
+	if err != nil || has {
+		return err
+	}
+	_, err = s.DB.Exec(`ALTER TABLE credit_wallet ADD UNIQUE KEY uk_credit_wallet_order (order_no)`)
+	if err != nil {
+		return fmt.Errorf("migrate credit_wallet.order_no: %w", err)
 	}
 	return nil
 }

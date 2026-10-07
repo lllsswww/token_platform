@@ -154,17 +154,26 @@ CREATE TABLE IF NOT EXISTS user_tenant_binding (
   CONSTRAINT fk_utb_tenant FOREIGN KEY (tenant_id) REFERENCES tenant (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
--- Phase 04: thresholds only. scope_id=0 means global. Quota limit_value is monthly request count, not money.
+-- Phase 04 thresholds plus phase 24 scopes, algorithms, and degrade targets.
+-- scope_id=0 means global or api. public_model is the model or API path.
+-- Token.rpm / token.tpm are not columns and are not enforced.
 CREATE TABLE IF NOT EXISTS rate_limit_policy (
   id BIGINT PRIMARY KEY AUTO_INCREMENT,
-  scope VARCHAR(16) NOT NULL,
+  scope VARCHAR(32) NOT NULL,
   scope_id BIGINT NOT NULL DEFAULT 0,
   metric VARCHAR(16) NOT NULL,
   threshold INT NOT NULL,
+  public_model VARCHAR(128) NOT NULL DEFAULT '',
+  algo VARCHAR(16) NOT NULL DEFAULT 'fixed',
+  action VARCHAR(16) NOT NULL DEFAULT 'deny',
+  degrade_to VARCHAR(128) NULL,
+  window_sec INT NOT NULL DEFAULT 60,
+  max_wait_ms INT NOT NULL DEFAULT 0,
+  priority INT NOT NULL DEFAULT 0,
   status VARCHAR(16) NOT NULL DEFAULT 'enabled',
   created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
-  UNIQUE KEY uk_rate_limit_scope_metric (scope, scope_id, metric)
+  UNIQUE KEY uk_rate_limit_scope_metric_model (scope, scope_id, metric, public_model)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE IF NOT EXISTS quota_policy (
@@ -338,6 +347,7 @@ CREATE TABLE IF NOT EXISTS credit_wallet (
   tenant_id BIGINT NOT NULL,
   kind VARCHAR(16) NOT NULL,
   bundle_id BIGINT NULL,
+  order_no VARCHAR(64) NULL,
   remaining DECIMAL(20,8) NOT NULL DEFAULT 0,
   currency VARCHAR(8) NOT NULL DEFAULT 'CNY',
   expire_at DATETIME(3) NOT NULL,
@@ -346,6 +356,7 @@ CREATE TABLE IF NOT EXISTS credit_wallet (
   created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
   INDEX idx_credit_wallet_tenant (tenant_id, status, expire_at),
+  UNIQUE KEY uk_credit_wallet_order (order_no),
   CONSTRAINT fk_credit_wallet_tenant FOREIGN KEY (tenant_id) REFERENCES tenant (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
@@ -443,6 +454,7 @@ CREATE TABLE IF NOT EXISTS `order` (
   completed_at DATETIME(3) NULL,
   closed_at DATETIME(3) NULL,
   close_reason VARCHAR(128) NULL,
+  bundle_id BIGINT NULL,
   created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
   INDEX idx_order_tenant (tenant_id, created_at),
