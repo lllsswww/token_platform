@@ -117,6 +117,7 @@ func main() {
 		book = routing.NewMemoryBook()
 		log.Printf("routing health: in-memory (instances will not share probe/breaker state)")
 	}
+	fwd.Stats = book
 	picker := routing.NewPicker(book, cfg.RouteSelector, cfg.HealthFailThreshold, routing.BreakerPolicy{
 		FailRate:      cfg.BreakerFailRate,
 		MinRequests:   cfg.BreakerMinRequests,

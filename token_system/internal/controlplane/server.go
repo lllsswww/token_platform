@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"math"
 	"net/http"
 	"path/filepath"
 	"strconv"
@@ -385,11 +386,13 @@ type channelWrite struct {
 }
 
 type routeWrite struct {
-	PublicModel   string `json:"public_model"`
-	ChannelID     int64  `json:"channel_id"`
-	UpstreamModel string `json:"upstream_model"`
-	Status        string `json:"status"`
-	Weight        int    `json:"weight"`
+	PublicModel   string   `json:"public_model"`
+	ChannelID     int64    `json:"channel_id"`
+	UpstreamModel string   `json:"upstream_model"`
+	Status        string   `json:"status"`
+	Weight        int      `json:"weight"`
+	TenantID      *int64   `json:"tenant_id"`
+	CostCoef      *float64 `json:"cost_coef"`
 }
 
 func (s *Server) toChannelDTO(ch store.Channel) channelDTO {
@@ -577,12 +580,17 @@ func (s *Server) createRoute(c *gin.Context) {
 		notFoundOr500(c, err)
 		return
 	}
+	if s.rejectBadTenant(c, in) {
+		return
+	}
 	id, err := s.Store.CreateRoute(store.ModelRoute{
 		PublicModel:   strings.TrimSpace(in.PublicModel),
 		ChannelID:     in.ChannelID,
 		UpstreamModel: strings.TrimSpace(in.UpstreamModel),
 		Status:        normalizeStatus(in.Status),
 		Weight:        in.Weight,
+		TenantID:      routeTenantID(in),
+		CostCoef:      routeCostCoef(in),
 	})
 	if err != nil {
 		if strings.Contains(err.Error(), "already maps") {
@@ -635,6 +643,9 @@ func (s *Server) updateRoute(c *gin.Context) {
 		notFoundOr500(c, err)
 		return
 	}
+	if s.rejectBadTenant(c, in) {
+		return
+	}
 	err := s.Store.UpdateRoute(store.ModelRoute{
 		ID:            id,
 		PublicModel:   strings.TrimSpace(in.PublicModel),
@@ -642,6 +653,8 @@ func (s *Server) updateRoute(c *gin.Context) {
 		UpstreamModel: strings.TrimSpace(in.UpstreamModel),
 		Status:        normalizeStatus(in.Status),
 		Weight:        in.Weight,
+		TenantID:      routeTenantID(in),
+		CostCoef:      routeCostCoef(in),
 	})
 	if err != nil {
 		if strings.Contains(err.Error(), "already maps") {
@@ -708,6 +721,8 @@ func (s *Server) getSnapshot(c *gin.Context) {
 			Weight:        row.Weight,
 			TimeoutMs:     row.TimeoutMs,
 			BreakerPolicy: row.BreakerPolicy,
+			TenantID:      row.TenantID,
+			CostCoef:      row.CostCoef,
 		})
 	}
 	chs, err := s.Store.ListChannels()
@@ -763,6 +778,14 @@ func (s *Server) getSnapshot(c *gin.Context) {
 		return
 	}
 	snap.OfflineModels = offline
+	tenantOffline, err := s.Store.LoadTenantOfflineModels()
+	if err != nil {
+		fail(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	for _, row := range tenantOffline {
+		snap.OfflineTenants = append(snap.OfflineTenants, snapshot.OfflineTenant{TenantID: row.TenantID, Models: row.Models})
+	}
 	vpolicies, err := s.Store.ListEnabledValidatePolicies()
 	if err != nil {
 		fail(c, http.StatusInternalServerError, err.Error())
@@ -890,7 +913,57 @@ func validateRoute(in routeWrite) error {
 	if in.Weight < 0 || in.Weight > 1000 {
 		return errors.New("weight must be between 1 and 1000")
 	}
+	if in.TenantID != nil && *in.TenantID < 0 {
+		return errors.New("tenant_id must be empty or a tenant id")
+	}
+	if in.CostCoef != nil && (*in.CostCoef < 0 || math.IsNaN(*in.CostCoef) || math.IsInf(*in.CostCoef, 0)) {
+		return errors.New("cost_coef must be empty or >= 0")
+	}
 	return nil
+}
+
+func routeTenantID(in routeWrite) int64 {
+	if in.TenantID == nil || *in.TenantID <= 0 {
+		return 0
+	}
+	return *in.TenantID
+}
+
+func routeCostCoef(in routeWrite) *float64 {
+	if in.CostCoef == nil {
+		return nil
+	}
+	v := *in.CostCoef
+	return &v
+}
+
+var errTenantNotFound = errors.New("tenant not found")
+
+func (s *Server) ensureRouteTenant(in routeWrite) error {
+	id := routeTenantID(in)
+	if id <= 0 || s == nil || s.Store == nil {
+		return nil
+	}
+	if _, err := s.Store.GetTenant(id); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return errTenantNotFound
+		}
+		return err
+	}
+	return nil
+}
+
+func (s *Server) rejectBadTenant(c *gin.Context, in routeWrite) bool {
+	err := s.ensureRouteTenant(in)
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, errTenantNotFound) {
+		fail(c, http.StatusBadRequest, err.Error())
+		return true
+	}
+	fail(c, http.StatusInternalServerError, err.Error())
+	return true
 }
 
 func normalizeStatus(s string) string {

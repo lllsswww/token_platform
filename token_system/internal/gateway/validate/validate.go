@@ -56,15 +56,15 @@ func (DefaultChecker) Check(snap *snapshot.Snapshot, in Request) Result {
 		return Result{Model: model, Code: httperr.CodeInvalidRequest, Msg: "unsupported protocol path"}
 	}
 
-	enabled := snap.Enabled(model)
-	offline := snap.IsOffline(model)
-	if len(enabled) == 0 && !offline {
+	visible := snap.Visible(model, in.TenantID)
+	offline := snap.OfflineFor(model, in.TenantID)
+	if len(visible) == 0 && !offline {
 		return Result{Model: model, Code: httperr.CodeModelNotFound}
 	}
 	if !in.Internal && snap != nil && !snap.ModelAuthorized(in.TenantID, in.TokenID, model) {
 		return Result{Model: model, Code: httperr.CodeModelNotAuthorized}
 	}
-	if offline || len(enabled) == 0 {
+	if len(visible) == 0 {
 		return Result{Model: model, Code: httperr.CodeModelOffline}
 	}
 

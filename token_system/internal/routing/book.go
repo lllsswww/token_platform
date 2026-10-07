@@ -46,4 +46,16 @@ type Book interface {
 	TryHalfOpen(ctx context.Context, channelID int64, max int, openFor time.Duration) bool
 	RecordResult(ctx context.Context, channelID int64, success bool, pol BreakerPolicy)
 	NextRR(ctx context.Context, model string) int64
+	Enter(ctx context.Context, channelID int64)
+	Leave(ctx context.Context, channelID int64, latencyMs int64)
+	// ReserveLeast increments the lowest in-flight candidate before returning its index.
+	// The caller must Leave that channel when the request finishes.
+	ReserveLeast(ctx context.Context, channelIDs []int64) (int, bool)
+	Inflight(ctx context.Context, channelID int64) int64
+	RecordLatency(ctx context.Context, channelID int64, latencyMs int64)
+	// SeedLatency records a probe sample only when no request sample exists yet.
+	SeedLatency(ctx context.Context, channelID int64, latencyMs int64)
+	LatencyMS(ctx context.Context, channelID int64) (int64, bool)
+	NoteHit(ctx context.Context, selector string, channelID int64)
+	HitCounts(ctx context.Context) map[string]map[int64]int64
 }

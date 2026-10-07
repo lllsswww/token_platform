@@ -6,8 +6,15 @@ import (
 )
 
 const (
-	SelectorWeightedRR = "weighted_rr"
+	SelectorWeightedRR    = "weighted_rr"
+	SelectorLeastConn     = "least_conn"
+	SelectorLowestLatency = "lowest_latency"
+	SelectorCost          = "cost"
 )
+
+func SelectorNames() []string {
+	return []string{SelectorWeightedRR, SelectorLeastConn, SelectorLowestLatency, SelectorCost}
+}
 
 type BreakerPolicy struct {
 	FailRate      float64 `json:"fail_rate"`
@@ -71,8 +78,14 @@ func ParseBreakerPolicy(raw json.RawMessage, fallback BreakerPolicy) BreakerPoli
 
 func NormalizeSelector(name string) string {
 	switch strings.ToLower(strings.TrimSpace(name)) {
-	case SelectorWeightedRR, "weighted", "wr":
+	case SelectorWeightedRR, "weighted", "wr", "wrr":
 		return SelectorWeightedRR
+	case SelectorLeastConn, "least-conn", "leastconn", "lc":
+		return SelectorLeastConn
+	case SelectorLowestLatency, "lowest-latency", "latency", "ewma":
+		return SelectorLowestLatency
+	case SelectorCost, "lowest_cost", "lowest-cost":
+		return SelectorCost
 	default:
 		return SelectorWeightedRR
 	}

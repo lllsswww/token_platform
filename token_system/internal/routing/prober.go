@@ -169,6 +169,9 @@ func probeOne(ctx context.Context, client *http.Client, book Book, id int64, bas
 		p.OK = true
 		p.ConsecutiveFails = 0
 		_ = book.SetProbe(ctx, p)
+		if book != nil {
+			book.SeedLatency(ctx, id, p.LatencyMs)
+		}
 		return
 	}
 	p.Error = fmt.Sprintf("http %d", resp.StatusCode)

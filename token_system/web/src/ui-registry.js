@@ -1,8 +1,8 @@
 export const registry = [
   {
     path: '/home',
-    name: '总览',
-    blurb: '按能力码列出你能进的模块。点侧栏「总览」随时回来。',
+    name: '仪表盘',
+    blurb: '管理端看健康、接入和待办；客户端看余额、用量和 Key。',
     caps: [],
     menu: false,
   },

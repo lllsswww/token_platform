@@ -41,6 +41,8 @@ type ModelRoute struct {
 	Status        string    `json:"status"`
 	Weight        int       `json:"weight"`
 	Priority      int       `json:"priority,omitempty"`
+	TenantID      int64     `json:"tenant_id,omitempty"`
+	CostCoef      *float64  `json:"cost_coef,omitempty"`
 	CreatedAt     time.Time `json:"created_at"`
 	UpdatedAt     time.Time `json:"updated_at"`
 }
@@ -58,6 +60,8 @@ type SnapshotRow struct {
 	TimeoutMs     int
 	HealthPath    string
 	BreakerPolicy json.RawMessage
+	TenantID      int64
+	CostCoef      *float64
 }
 
 func Open(dsn string) (*Store, error) {
@@ -232,7 +236,7 @@ func (s *Store) DeleteChannel(id int64) error {
 func (s *Store) ListRoutes() ([]ModelRoute, error) {
 	rows, err := s.DB.Query(`
 		SELECT r.id, r.public_model, r.channel_id, c.name, c.status, r.upstream_model, r.status,
-		       r.weight, IFNULL(r.priority, 0), r.created_at, r.updated_at
+		       r.weight, IFNULL(r.priority, 0), IFNULL(r.tenant_id, 0), r.cost_coef, r.created_at, r.updated_at
 		FROM model_route r
 		JOIN channel c ON c.id = r.channel_id
 		ORDER BY r.public_model ASC, r.id ASC`)
@@ -254,24 +258,27 @@ func (s *Store) ListRoutes() ([]ModelRoute, error) {
 func (s *Store) GetRoute(id int64) (ModelRoute, error) {
 	row := s.DB.QueryRow(`
 		SELECT r.id, r.public_model, r.channel_id, c.name, c.status, r.upstream_model, r.status,
-		       r.weight, IFNULL(r.priority, 0), r.created_at, r.updated_at
+		       r.weight, IFNULL(r.priority, 0), IFNULL(r.tenant_id, 0), r.cost_coef, r.created_at, r.updated_at
 		FROM model_route r
 		JOIN channel c ON c.id = r.channel_id
 		WHERE r.id = ?`, id)
 	return scanRoute(row)
 }
 
-func (s *Store) CountRouteByModelChannel(publicModel string, channelID, exceptID int64) (int, error) {
+func (s *Store) CountRouteByModelChannel(publicModel string, channelID, tenantID, exceptID int64) (int, error) {
 	var n int
+	if tenantID < 0 {
+		tenantID = 0
+	}
 	err := s.DB.QueryRow(`
 		SELECT COUNT(*) FROM model_route
-		WHERE public_model = ? AND channel_id = ? AND id <> ?`,
-		publicModel, channelID, exceptID).Scan(&n)
+		WHERE public_model = ? AND channel_id = ? AND IFNULL(tenant_id, 0) = ? AND id <> ?`,
+		publicModel, channelID, tenantID, exceptID).Scan(&n)
 	return n, err
 }
 
 func (s *Store) CreateRoute(m ModelRoute) (int64, error) {
-	n, err := s.CountRouteByModelChannel(m.PublicModel, m.ChannelID, 0)
+	n, err := s.CountRouteByModelChannel(m.PublicModel, m.ChannelID, m.TenantID, 0)
 	if err != nil {
 		return 0, err
 	}
@@ -279,10 +286,13 @@ func (s *Store) CreateRoute(m ModelRoute) (int64, error) {
 		return 0, fmt.Errorf("this model already maps to the selected channel")
 	}
 	res, err := s.DB.Exec(`
-		INSERT INTO model_route (public_model, channel_id, upstream_model, status, weight, priority)
-		VALUES (?, ?, ?, ?, ?, ?)`,
-		m.PublicModel, m.ChannelID, m.UpstreamModel, m.Status, normalizeWeight(m.Weight), nullInt(m.Priority))
+		INSERT INTO model_route (public_model, channel_id, upstream_model, status, weight, priority, tenant_id, cost_coef)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		m.PublicModel, m.ChannelID, m.UpstreamModel, m.Status, normalizeWeight(m.Weight), nullInt(m.Priority), nullTenant(m.TenantID), nullCoef(m.CostCoef))
 	if err != nil {
+		if isDupErr(err) {
+			return 0, fmt.Errorf("this model already maps to the selected channel")
+		}
 		return 0, err
 	}
 	return res.LastInsertId()
@@ -307,7 +317,7 @@ func (s *Store) UpdateRouteWeight(id int64, weight int) error {
 }
 
 func (s *Store) UpdateRoute(m ModelRoute) error {
-	n, err := s.CountRouteByModelChannel(m.PublicModel, m.ChannelID, m.ID)
+	n, err := s.CountRouteByModelChannel(m.PublicModel, m.ChannelID, m.TenantID, m.ID)
 	if err != nil {
 		return err
 	}
@@ -316,10 +326,13 @@ func (s *Store) UpdateRoute(m ModelRoute) error {
 	}
 	res, err := s.DB.Exec(`
 		UPDATE model_route
-		SET public_model = ?, channel_id = ?, upstream_model = ?, status = ?, weight = ?, priority = ?
+		SET public_model = ?, channel_id = ?, upstream_model = ?, status = ?, weight = ?, priority = ?, tenant_id = ?, cost_coef = ?
 		WHERE id = ?`,
-		m.PublicModel, m.ChannelID, m.UpstreamModel, m.Status, normalizeWeight(m.Weight), nullInt(m.Priority), m.ID)
+		m.PublicModel, m.ChannelID, m.UpstreamModel, m.Status, normalizeWeight(m.Weight), nullInt(m.Priority), nullTenant(m.TenantID), nullCoef(m.CostCoef), m.ID)
 	if err != nil {
+		if isDupErr(err) {
+			return fmt.Errorf("this model already maps to the selected channel")
+		}
 		return err
 	}
 	affected, _ := res.RowsAffected()
@@ -344,7 +357,8 @@ func (s *Store) DeleteRoute(id int64) error {
 func (s *Store) LoadEnabledRoutes() ([]SnapshotRow, string, error) {
 	rows, err := s.DB.Query(`
 		SELECT r.public_model, r.channel_id, c.name, r.upstream_model, c.base_url, c.credential_ref, c.extra_headers, c.channel_type,
-		       r.weight, IFNULL(c.timeout_ms, 0), IFNULL(c.health_path, ''), c.breaker_policy
+		       r.weight, IFNULL(c.timeout_ms, 0), IFNULL(c.health_path, ''), c.breaker_policy,
+		       IFNULL(r.tenant_id, 0), r.cost_coef
 		FROM model_route r
 		JOIN channel c ON c.id = r.channel_id
 		WHERE r.status = 'enabled' AND c.status = 'enabled'
@@ -358,15 +372,17 @@ func (s *Store) LoadEnabledRoutes() ([]SnapshotRow, string, error) {
 		var row SnapshotRow
 		var headers sql.NullString
 		var breaker sql.NullString
+		var coef sql.NullFloat64
 		if err := rows.Scan(
 			&row.PublicModel, &row.ChannelID, &row.ChannelName, &row.UpstreamModel, &row.BaseURL, &row.CredentialRef, &headers, &row.ChannelType,
-			&row.Weight, &row.TimeoutMs, &row.HealthPath, &breaker,
+			&row.Weight, &row.TimeoutMs, &row.HealthPath, &breaker, &row.TenantID, &coef,
 		); err != nil {
 			return nil, "", err
 		}
 		row.ExtraHeaders = unmarshalHeaders(headers)
 		row.BreakerPolicy = rawJSON(breaker)
 		row.Weight = normalizeWeight(row.Weight)
+		row.CostCoef = floatPtr(coef)
 		out = append(out, row)
 	}
 	if err := rows.Err(); err != nil {
@@ -384,12 +400,12 @@ func (s *Store) LoadOfflineModels() ([]string, error) {
 		SELECT DISTINCT r.public_model
 		FROM model_route r
 		JOIN channel c ON c.id = r.channel_id
-		WHERE r.status = 'enabled' AND c.status = 'offline'
+		WHERE r.status = 'enabled' AND c.status = 'offline' AND r.tenant_id IS NULL
 		  AND r.public_model NOT IN (
 			SELECT r2.public_model
 			FROM model_route r2
 			JOIN channel c2 ON c2.id = r2.channel_id
-			WHERE r2.status = 'enabled' AND c2.status = 'enabled'
+			WHERE r2.status = 'enabled' AND c2.status = 'enabled' AND r2.tenant_id IS NULL
 		  )
 		ORDER BY r.public_model ASC`)
 	if err != nil {
@@ -437,14 +453,16 @@ func scanChannel(sc scanner) (Channel, error) {
 
 func scanRoute(sc scanner) (ModelRoute, error) {
 	var m ModelRoute
+	var coef sql.NullFloat64
 	err := sc.Scan(
 		&m.ID, &m.PublicModel, &m.ChannelID, &m.ChannelName, &m.ChannelStatus, &m.UpstreamModel, &m.Status,
-		&m.Weight, &m.Priority, &m.CreatedAt, &m.UpdatedAt,
+		&m.Weight, &m.Priority, &m.TenantID, &coef, &m.CreatedAt, &m.UpdatedAt,
 	)
 	if err != nil {
 		return ModelRoute{}, err
 	}
 	m.Weight = normalizeWeight(m.Weight)
+	m.CostCoef = floatPtr(coef)
 	return m, nil
 }
 
@@ -485,6 +503,74 @@ func nullInt(n int) any {
 		return nil
 	}
 	return n
+}
+
+func nullTenant(id int64) any {
+	if id <= 0 {
+		return nil
+	}
+	return id
+}
+
+func nullCoef(v *float64) any {
+	if v == nil {
+		return nil
+	}
+	return *v
+}
+
+type TenantOfflineModels struct {
+	TenantID int64
+	Models   []string
+}
+
+func (s *Store) LoadTenantOfflineModels() ([]TenantOfflineModels, error) {
+	rows, err := s.DB.Query(`
+		SELECT r.tenant_id, r.public_model
+		FROM model_route r
+		JOIN channel c ON c.id = r.channel_id
+		WHERE r.status = 'enabled' AND c.status = 'offline' AND r.tenant_id IS NOT NULL
+		  AND NOT EXISTS (
+			SELECT 1
+			FROM model_route r2
+			JOIN channel c2 ON c2.id = r2.channel_id
+			WHERE r2.public_model = r.public_model AND r2.status = 'enabled' AND c2.status = 'enabled'
+			  AND r2.tenant_id IS NULL
+		  )
+		  AND NOT EXISTS (
+			SELECT 1
+			FROM model_route r3
+			JOIN channel c3 ON c3.id = r3.channel_id
+			WHERE r3.public_model = r.public_model AND r3.tenant_id = r.tenant_id
+			  AND r3.status = 'enabled' AND c3.status = 'enabled'
+		  )
+		ORDER BY r.tenant_id ASC, r.public_model ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []TenantOfflineModels
+	seen := map[int64]map[string]struct{}{}
+	for rows.Next() {
+		var tenantID int64
+		var model string
+		if err := rows.Scan(&tenantID, &model); err != nil {
+			return nil, err
+		}
+		if tenantID <= 0 || model == "" {
+			continue
+		}
+		if seen[tenantID] == nil {
+			seen[tenantID] = map[string]struct{}{}
+			out = append(out, TenantOfflineModels{TenantID: tenantID})
+		}
+		if _, ok := seen[tenantID][model]; ok {
+			continue
+		}
+		seen[tenantID][model] = struct{}{}
+		out[len(out)-1].Models = append(out[len(out)-1].Models, model)
+	}
+	return out, rows.Err()
 }
 
 func normalizeWeight(w int) int {

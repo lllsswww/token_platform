@@ -38,6 +38,28 @@ func TestCheckMappingBeforeAuthorization(t *testing.T) {
 	}
 }
 
+func TestOtherTenantChannelIsModelNotFound(t *testing.T) {
+	c := Default()
+	snap := snapshot.Snapshot{
+		Routes: map[string][]snapshot.RouteTarget{
+			"private-model": {{ChannelID: 9, TenantID: 8}},
+			"demo-model":    {{ChannelID: 1, TenantID: 0}, {ChannelID: 9, TenantID: 8}},
+		},
+	}
+	got := c.Check(&snap, Request{Path: "/v1/chat/completions", TenantID: 2, Body: []byte(`{"model":"private-model","messages":[]}`)})
+	if got.Code != httperr.CodeModelNotFound {
+		t.Fatalf("foreign package must be MODEL_NOT_FOUND, got %+v", got)
+	}
+	got = c.Check(&snap, Request{Path: "/v1/chat/completions", TenantID: 8, Body: []byte(`{"model":"private-model","messages":[]}`)})
+	if !got.OK() {
+		t.Fatalf("owner must see the package, got %+v", got)
+	}
+	got = c.Check(&snap, Request{Path: "/v1/chat/completions", TenantID: 2, Body: []byte(`{"model":"demo-model","messages":[]}`)})
+	if !got.OK() {
+		t.Fatalf("public mapping stays visible, got %+v", got)
+	}
+}
+
 func TestCheckTokenScope(t *testing.T) {
 	c := Default()
 	snap := snapshot.Snapshot{

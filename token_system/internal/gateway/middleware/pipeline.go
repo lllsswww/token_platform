@@ -490,7 +490,7 @@ func degradeTargetOK(snap *snapshot.Snapshot, model string, tenantID, tokenID in
 	if snap == nil || model == "" {
 		return false
 	}
-	if len(snap.Enabled(model)) == 0 || snap.IsOffline(model) {
+	if len(snap.Visible(model, tenantID)) == 0 {
 		return false
 	}
 	return snap.ModelAuthorized(tenantID, tokenID, model)
@@ -508,7 +508,8 @@ func Route(h *holder.Holder, picker routepicker.Picker) gin.HandlerFunc {
 				return
 			}
 		}
-		target, err := picker.Pick(c.Request.Context(), h.Get(), model)
+		ctx, reserved := routing.WithReserve(routing.WithTenantID(c.Request.Context(), gwctx.TenantID(c)))
+		target, err := picker.Pick(ctx, h.Get(), model)
 		if err != nil {
 			if routing.IsNoHealthy(err) {
 				httperr.ServiceUnavailable(c, gwctx.RequestID(c))
@@ -517,6 +518,11 @@ func Route(h *holder.Holder, picker routepicker.Picker) gin.HandlerFunc {
 			// Mapping absence is Validate's job (404). Do not emit 503 here.
 			httperr.ModelNotFound(c, gwctx.RequestID(c))
 			return
+		}
+		if id := reserved.ChannelID(); id > 0 {
+			if rp, ok := picker.(*routing.Picker); ok && rp != nil && rp.Book != nil {
+				defer rp.Book.Leave(context.Background(), id, -1)
+			}
 		}
 		c.Set(gwctx.TargetKey, target)
 		c.Header("X-Target-Channel", strconv.FormatInt(target.ChannelID, 10))

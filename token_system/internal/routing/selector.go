@@ -62,6 +62,12 @@ func normalizeWeight(w int) int {
 
 func SelectorByName(name string, book Book) Selector {
 	switch NormalizeSelector(name) {
+	case SelectorLeastConn:
+		return LeastConn{Book: book}
+	case SelectorLowestLatency:
+		return LowestLatency{Book: book}
+	case SelectorCost:
+		return Cost{Book: book}
 	case SelectorWeightedRR:
 		return WeightedRR{Book: book}
 	default:

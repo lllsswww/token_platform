@@ -152,6 +152,142 @@ func (b *RedisBook) RecordResult(ctx context.Context, channelID int64, success b
 	}
 }
 
+var leastScript = redis.NewScript(`
+local best = 1
+local bestn = tonumber(redis.call('GET', KEYS[1]) or '0')
+if bestn < 0 then bestn = 0 end
+for i = 2, #KEYS do
+  local n = tonumber(redis.call('GET', KEYS[i]) or '0')
+  if n < 0 then n = 0 end
+  if n < bestn then
+    best = i
+    bestn = n
+  end
+end
+redis.call('INCR', KEYS[best])
+redis.call('EXPIRE', KEYS[best], 1800)
+return best - 1
+`)
+
+func (b *RedisBook) ReserveLeast(ctx context.Context, channelIDs []int64) (int, bool) {
+	if b == nil || b.RDB == nil || len(channelIDs) == 0 {
+		return 0, false
+	}
+	keys := make([]string, len(channelIDs))
+	for i, id := range channelIDs {
+		if id <= 0 {
+			return 0, false
+		}
+		keys[i] = inflightKey(id)
+	}
+	n, err := leastScript.Run(ctx, b.RDB, keys).Int64()
+	if err != nil || n < 0 || int(n) >= len(channelIDs) {
+		return 0, false
+	}
+	return int(n), true
+}
+
+func (b *RedisBook) SeedLatency(ctx context.Context, channelID int64, latencyMs int64) {
+	if b == nil || b.RDB == nil || channelID <= 0 || latencyMs < 0 {
+		return
+	}
+	_ = b.RDB.SetNX(ctx, ewmaKey(channelID), latencyMs, 0).Err()
+}
+
+func (b *RedisBook) Enter(ctx context.Context, channelID int64) {
+	if b == nil || b.RDB == nil || channelID <= 0 {
+		return
+	}
+	key := inflightKey(channelID)
+	if err := b.RDB.Incr(ctx, key).Err(); err != nil {
+		return
+	}
+	_ = b.RDB.Expire(ctx, key, 30*time.Minute).Err()
+}
+
+func (b *RedisBook) Leave(ctx context.Context, channelID int64, latencyMs int64) {
+	if b == nil || b.RDB == nil || channelID <= 0 {
+		return
+	}
+	key := inflightKey(channelID)
+	n, err := b.RDB.Decr(ctx, key).Result()
+	if err == nil && n < 0 {
+		_ = b.RDB.Set(ctx, key, 0, 30*time.Minute).Err()
+	}
+	if latencyMs >= 0 {
+		b.RecordLatency(ctx, channelID, latencyMs)
+	}
+}
+
+func (b *RedisBook) Inflight(ctx context.Context, channelID int64) int64 {
+	if b == nil || b.RDB == nil || channelID <= 0 {
+		return 0
+	}
+	n, err := b.RDB.Get(ctx, inflightKey(channelID)).Int64()
+	if err != nil || n < 0 {
+		return 0
+	}
+	return n
+}
+
+func (b *RedisBook) RecordLatency(ctx context.Context, channelID int64, latencyMs int64) {
+	if b == nil || b.RDB == nil || channelID <= 0 || latencyMs < 0 {
+		return
+	}
+	key := ewmaKey(channelID)
+	prev, err := b.RDB.Get(ctx, key).Int64()
+	next := blendEWMA(prev, err == nil, latencyMs)
+	_ = b.RDB.Set(ctx, key, next, 0).Err()
+}
+
+func (b *RedisBook) LatencyMS(ctx context.Context, channelID int64) (int64, bool) {
+	if b == nil || b.RDB == nil || channelID <= 0 {
+		return 0, false
+	}
+	n, err := b.RDB.Get(ctx, ewmaKey(channelID)).Int64()
+	if err != nil || n < 0 {
+		return 0, false
+	}
+	return n, true
+}
+
+func (b *RedisBook) NoteHit(ctx context.Context, selector string, channelID int64) {
+	if b == nil || b.RDB == nil || channelID <= 0 {
+		return
+	}
+	name := NormalizeSelector(selector)
+	_ = b.RDB.HIncrBy(ctx, hitKey(name), strconv.FormatInt(channelID, 10), 1).Err()
+}
+
+func (b *RedisBook) HitCounts(ctx context.Context) map[string]map[int64]int64 {
+	out := map[string]map[int64]int64{}
+	if b == nil || b.RDB == nil {
+		return out
+	}
+	for _, name := range SelectorNames() {
+		rows, err := b.RDB.HGetAll(ctx, hitKey(name)).Result()
+		if err != nil || len(rows) == 0 {
+			continue
+		}
+		cp := map[int64]int64{}
+		for field, raw := range rows {
+			id, err := strconv.ParseInt(field, 10, 64)
+			if err != nil {
+				continue
+			}
+			n, err := strconv.ParseInt(raw, 10, 64)
+			if err != nil || n < 0 {
+				continue
+			}
+			cp[id] = n
+		}
+		if len(cp) > 0 {
+			out[name] = cp
+		}
+	}
+	return out
+}
+
 func (b *RedisBook) NextRR(ctx context.Context, model string) int64 {
 	if b == nil || b.RDB == nil {
 		return time.Now().UnixNano()

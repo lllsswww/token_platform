@@ -10,7 +10,7 @@
     </div>
 
     <form v-if="editing" class="inset-form" @submit.prevent="save">
-      <div class="hint-row">同一对外模型可以挂多条渠道。权重越大，被选中的机会越高。渠道「下架」会使该模型在校验闸返回 MODEL_OFFLINE，不是探活失败。</div>
+      <div class="hint-row">同一对外模型可以挂多条渠道。权重只参与加权轮询。租户留空是公共池，填写后仅该租户能走到这条渠道。成本系数只给成本选路用，不是客户售价。渠道「下架」会使该模型在校验闸返回 MODEL_OFFLINE，不是探活失败。</div>
       <div class="grid2">
         <div>
           <label>对外模型名 public_model</label>
@@ -35,6 +35,14 @@
             <option value="disabled">停用</option>
           </select>
         </div>
+        <div>
+          <label>租户 tenant_id</label>
+          <input v-model="form.tenant_id" type="number" min="1" placeholder="空 = 公共池" />
+        </div>
+        <div>
+          <label>成本系数 cost_coef</label>
+          <input v-model="form.cost_coef" type="number" min="0" step="any" placeholder="空 = 不参与成本选路" />
+        </div>
       </div>
       <div class="actions" style="margin-top: 14px;">
         <button class="btn secondary" type="button" @click="editing = false">取消</button>
@@ -48,7 +56,7 @@
       <header class="model-card-head">
         <div>
           <div class="mono model-title">{{ group.model }}</div>
-          <div class="muted">{{ group.rows.length }} 条渠道 · 权重合计 {{ group.totalWeight }}</div>
+          <div class="muted">{{ group.rows.length }} 条渠道 · 流量份额按公共池加本租户计算</div>
         </div>
         <Can cap="route.write">
           <button class="btn secondary btn-sm" type="button" @click="startAdd(group.model)">添加渠道</button>
@@ -61,6 +69,8 @@
             <th>上游模型</th>
             <th>权重</th>
             <th>流量份额</th>
+            <th>租户</th>
+            <th>成本系数</th>
             <th>状态</th>
             <th v-if="canWrite">操作</th>
           </tr>
@@ -95,6 +105,8 @@
                 <span class="muted">{{ sharePct(item, group) }}%</span>
               </div>
             </td>
+            <td>{{ tenantText(item) }}</td>
+            <td class="mono">{{ item.cost_coef == null ? '—' : item.cost_coef }}</td>
             <td><span class="badge" :class="item.status === 'enabled' ? 'on' : 'off'">{{ item.status === 'enabled' ? '启用' : '停用' }}</span></td>
             <td v-if="canWrite">
               <button class="btn link" type="button" @click="startEdit(item)">编辑</button>
@@ -117,6 +129,7 @@ import { channelOptions } from '../select-options'
 
 const items = ref([])
 const channels = ref([])
+const tenants = ref([])
 const error = ref('')
 const notice = ref('')
 const editing = ref(false)
@@ -134,18 +147,29 @@ function emptyForm() {
     channel_id: 0,
     status: 'enabled',
     weight: 1,
+    tenant_id: '',
+    cost_coef: '',
   }
+}
+
+function tenantText(item) {
+  if (!item.tenant_id) return '公共'
+  const hit = tenants.value.find((t) => Number(t.id) === Number(item.tenant_id))
+  return hit ? `${hit.name} (${item.tenant_id})` : String(item.tenant_id)
+}
+
+function sameTenant(row, tenantID) {
+  return Number(row.tenant_id || 0) === Number(tenantID || 0)
 }
 
 const groups = computed(() => {
   const map = new Map()
   for (const item of items.value) {
     if (!map.has(item.public_model)) {
-      map.set(item.public_model, { model: item.public_model, rows: [], totalWeight: 0 })
+      map.set(item.public_model, { model: item.public_model, rows: [] })
     }
     const g = map.get(item.public_model)
     g.rows.push(item)
-    if (item.status === 'enabled') g.totalWeight += Math.max(1, item.weight || 1)
   }
   return [...map.values()]
 })
@@ -153,7 +177,7 @@ const groups = computed(() => {
 const availableChannels = computed(() => {
   const taken = new Set(
     items.value
-      .filter((r) => r.public_model === (form.public_model || attachTo.value) && r.id !== form.id)
+      .filter((r) => r.public_model === (form.public_model || attachTo.value) && r.id !== form.id && sameTenant(r, form.tenant_id))
       .map((r) => r.channel_id),
   )
   return channels.value.filter((ch) => !taken.has(ch.id) || ch.id === form.channel_id)
@@ -171,16 +195,26 @@ function channelDot(item) {
 }
 
 function sharePct(item, group) {
-  if (!group.totalWeight || item.status !== 'enabled') return 0
-  return Math.round((Math.max(1, item.weight || 1) / group.totalWeight) * 100)
+  if (item.status !== 'enabled') return 0
+  const mine = Number(item.tenant_id || 0)
+  let total = 0
+  for (const row of group.rows) {
+    if (row.status !== 'enabled') continue
+    const owner = Number(row.tenant_id || 0)
+    if (owner !== 0 && owner !== mine) continue
+    total += Math.max(1, row.weight || 1)
+  }
+  if (!total) return 0
+  return Math.round((Math.max(1, item.weight || 1) / total) * 100)
 }
 
 async function load() {
-  const tasks = [api.listRoutes()]
-  if (hasCap('channel.read')) tasks.push(api.listChannels())
-  const [routes, ch] = await Promise.all(tasks)
+  const routes = await api.listRoutes()
   items.value = routes.items || []
-  channels.value = ch?.items || []
+  const extra = []
+  if (hasCap('channel.read')) extra.push(api.listChannels().then((ch) => { channels.value = ch.items || [] }))
+  if (hasCap('tenant.read')) extra.push(api.listTenants().then((ten) => { tenants.value = ten.items || [] }))
+  await Promise.all(extra)
 }
 
 function startCreate() {
@@ -211,6 +245,8 @@ function startEdit(item) {
     channel_id: item.channel_id,
     status: item.status,
     weight: item.weight || 1,
+    tenant_id: item.tenant_id || '',
+    cost_coef: item.cost_coef == null ? '' : item.cost_coef,
   })
   editing.value = true
 }
@@ -220,12 +256,16 @@ async function save() {
   error.value = ''
   notice.value = ''
   try {
+    const tenantID = String(form.tenant_id ?? '').trim()
+    const coef = String(form.cost_coef ?? '').trim()
     const body = {
       public_model: form.public_model,
       upstream_model: form.upstream_model,
       channel_id: form.channel_id,
       status: form.status,
       weight: Number(form.weight) || 1,
+      tenant_id: tenantID === '' || Number(tenantID) <= 0 ? null : Number(tenantID),
+      cost_coef: coef === '' || Number.isNaN(Number(coef)) ? null : Number(coef),
     }
     if (form.id) await api.updateRoute(form.id, body)
     else await api.createRoute(body)
@@ -249,6 +289,8 @@ async function persistWeight(item, weight) {
       channel_id: item.channel_id,
       status: item.status,
       weight: next,
+      tenant_id: item.tenant_id || null,
+      cost_coef: item.cost_coef == null ? null : item.cost_coef,
     })
     item.weight = next
   } catch (e) {

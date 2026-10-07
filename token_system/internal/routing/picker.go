@@ -10,6 +10,7 @@ import (
 type Picker struct {
 	Book          Book
 	Selector      Selector
+	SelectorName  string
 	FailThreshold int
 	Defaults      BreakerPolicy
 }
@@ -24,13 +25,14 @@ func NewPicker(book Book, selectorName string, failThreshold int, defaults Break
 	return &Picker{
 		Book:          book,
 		Selector:      SelectorByName(selectorName, book),
+		SelectorName:  NormalizeSelector(selectorName),
 		FailThreshold: failThreshold,
 		Defaults:      defaults,
 	}
 }
 
 func (p *Picker) Pick(ctx context.Context, snap *snapshot.Snapshot, publicModel string) (snapshot.RouteTarget, error) {
-	list := snap.Enabled(publicModel)
+	list := snap.Visible(publicModel, TenantID(ctx))
 	if len(list) == 0 {
 		return snapshot.RouteTarget{}, ErrNoMapping
 	}
@@ -47,14 +49,24 @@ func (p *Picker) Pick(ctx context.Context, snap *snapshot.Snapshot, publicModel 
 	if len(healthy) == 0 {
 		return snapshot.RouteTarget{}, ErrNoHealthy
 	}
+	name := SelectorWeightedRR
+	if p != nil && p.SelectorName != "" {
+		name = p.SelectorName
+	}
 	sel := p.Selector
 	if snap != nil && snap.RouteSelector != "" {
-		sel = SelectorByName(snap.RouteSelector, p.Book)
+		name = NormalizeSelector(snap.RouteSelector)
+		sel = SelectorByName(name, p.Book)
 	}
 	if sel == nil {
 		sel = WeightedRR{Book: p.Book}
+		name = SelectorWeightedRR
 	}
-	return sel.Select(ctx, publicModel, healthy)
+	got, err := sel.Select(ctx, publicModel, healthy)
+	if err == nil && p != nil && p.Book != nil {
+		p.Book.NoteHit(ctx, name, got.ChannelID)
+	}
+	return got, err
 }
 
 func (p *Picker) Observe(ctx context.Context, target snapshot.RouteTarget, status int) {

@@ -23,11 +23,18 @@ import (
 
 const captureLimit = 1 << 20
 
+// ChannelStats records forward latency for lowest-latency routing.
+// In-flight counts are reserved by the selector and released by the route middleware.
+type ChannelStats interface {
+	RecordLatency(ctx context.Context, channelID int64, latencyMs int64)
+}
+
 type Forwarder struct {
 	Client          *http.Client
 	Timeout         time.Duration
 	OnComplete      func(usage.CompleteInfo)
 	ActivatePending tokenstore.Activator
+	Stats           ChannelStats
 }
 
 func New(timeout time.Duration) *Forwarder {
@@ -55,6 +62,13 @@ func (f *Forwarder) Handle(c *gin.Context) {
 	if !ok {
 		httperr.ModelNotFound(c, rid)
 		return
+	}
+
+	if f != nil && f.Stats != nil && target.ChannelID > 0 {
+		started := time.Now()
+		defer func() {
+			f.Stats.RecordLatency(context.Background(), target.ChannelID, time.Since(started).Milliseconds())
+		}()
 	}
 
 	body := gwctx.RawBody(c)

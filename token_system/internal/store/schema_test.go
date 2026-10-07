@@ -495,6 +495,21 @@ func TestPhase13AdminAuditTable(t *testing.T) {
 	}
 }
 
+func TestPhase25ModelRouteTenantPackage(t *testing.T) {
+	body := tableDDL(schemaSQL, "model_route")
+	if body == "" {
+		t.Fatal("model_route missing")
+	}
+	for _, col := range []string{"tenant_id", "cost_coef", "tenant_key", "uk_model_route_model_channel_tenant"} {
+		if !strings.Contains(body, col) {
+			t.Fatalf("model_route missing %s", col)
+		}
+	}
+	if !strings.Contains(body, "IFNULL(tenant_id, 0)") {
+		t.Fatal("public mappings must share one tenant_key so NULL does not duplicate")
+	}
+}
+
 func tableDDL(sql, name string) string {
 	needle := "CREATE TABLE IF NOT EXISTS " + name + " ("
 	i := strings.Index(sql, needle)

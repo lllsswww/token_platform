@@ -1,5 +1,5 @@
 <template>
-  <div class="app-root" :class="{ 'is-auth': isPublic }">
+  <div class="app-root" :class="{ 'is-auth': isPublic, 'is-app': !isPublic }">
     <div ref="ambientEl" class="ambient" aria-hidden="true">
       <div class="layer layer-a"><span class="orb orb-a"></span></div>
       <div class="layer layer-b"><span class="orb orb-b"></span></div>
@@ -14,7 +14,7 @@
   <div v-else-if="portal" class="shell portal-shell">
     <a class="skip-link" href="#main">跳到内容</a>
     <header class="portal-bar">
-      <router-link to="/home" class="brand-block" title="回到总览">
+      <router-link to="/home" class="brand-block" title="回到仪表盘">
         <div class="brand-mark" aria-hidden="true">T</div>
         <div>
           <div class="brand">Token 运营</div>
@@ -22,6 +22,7 @@
         </div>
       </router-link>
       <nav class="portal-nav" aria-label="主导航">
+        <router-link to="/home" class="portal-direct" :class="{ on: route.path === '/home' }">仪表盘</router-link>
         <div
           v-for="g in portalGroups"
           :key="g.name"
@@ -72,7 +73,7 @@
     <main id="main" class="workspace">
       <div v-if="currentPage && currentPage.path !== '/home' && currentPage.path !== '/forbidden'" class="page-head">
         <nav class="crumb" aria-label="面包屑">
-          <router-link to="/home">总览</router-link>
+          <router-link to="/home">仪表盘</router-link>
           <span class="crumb-sep" aria-hidden="true">/</span>
           <span>{{ currentPage.name }}</span>
         </nav>
@@ -85,7 +86,7 @@
   <div v-else class="shell">
     <a class="skip-link" href="#main">跳到内容</a>
     <aside class="sidebar">
-      <router-link to="/home" class="brand-block" title="回到总览">
+      <router-link to="/home" class="brand-block" title="回到仪表盘">
         <div class="brand-mark" aria-hidden="true">T</div>
         <div>
           <div class="brand">Token 运营</div>
@@ -94,7 +95,7 @@
       </router-link>
       <nav class="nav" aria-label="主导航">
         <div class="nav-home-group">
-          <router-link to="/home">总览</router-link>
+          <router-link to="/home">仪表盘</router-link>
         </div>
         <div
           v-for="g in menuGroups"
@@ -131,7 +132,7 @@
     <main id="main" class="workspace">
       <div v-if="currentPage && currentPage.path !== '/home' && currentPage.path !== '/forbidden'" class="page-head">
         <nav class="crumb" aria-label="面包屑">
-          <router-link to="/home">总览</router-link>
+          <router-link to="/home">仪表盘</router-link>
           <span class="crumb-sep" aria-hidden="true">/</span>
           <span>{{ currentPage.name }}</span>
         </nav>

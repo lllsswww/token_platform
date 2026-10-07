@@ -13,6 +13,9 @@ func (s *Store) migrateColumns() error {
 		{"channel", "breaker_policy", "ALTER TABLE channel ADD COLUMN breaker_policy JSON NULL"},
 		{"model_route", "weight", "ALTER TABLE model_route ADD COLUMN weight INT NOT NULL DEFAULT 1"},
 		{"model_route", "priority", "ALTER TABLE model_route ADD COLUMN priority INT NULL"},
+		{"model_route", "tenant_id", "ALTER TABLE model_route ADD COLUMN tenant_id BIGINT NULL"},
+		{"model_route", "cost_coef", "ALTER TABLE model_route ADD COLUMN cost_coef DECIMAL(20,8) NULL"},
+		{"model_route", "tenant_key", "ALTER TABLE model_route ADD COLUMN tenant_key BIGINT AS (IFNULL(tenant_id, 0)) STORED"},
 		{"usage_event", "status", "ALTER TABLE usage_event ADD COLUMN status VARCHAR(16) NOT NULL DEFAULT 'collected'"},
 		{"usage_event", "sku_code", "ALTER TABLE usage_event ADD COLUMN sku_code VARCHAR(64) NULL"},
 		{"usage_event", "resource_id", "ALTER TABLE usage_event ADD COLUMN resource_id VARCHAR(64) NULL"},
@@ -123,7 +126,26 @@ func (s *Store) migrateColumns() error {
 	if err := s.ensureRateLimitShape(); err != nil {
 		return err
 	}
+	if err := s.ensureModelRouteTenantKey(); err != nil {
+		return err
+	}
 	return s.relaxKBPublicModel()
+}
+
+func (s *Store) ensureModelRouteTenantKey() error {
+	ok, err := s.hasColumn("model_route", "tenant_key")
+	if err != nil || !ok {
+		return err
+	}
+	has, err := s.hasIndex("model_route", "uk_model_route_model_channel_tenant")
+	if err != nil || has {
+		return err
+	}
+	_, err = s.DB.Exec(`ALTER TABLE model_route ADD UNIQUE KEY uk_model_route_model_channel_tenant (public_model, channel_id, tenant_key)`)
+	if err != nil {
+		return fmt.Errorf("migrate model_route tenant unique: %w", err)
+	}
+	return nil
 }
 
 func (s *Store) ensureRateLimitShape() error {

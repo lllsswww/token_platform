@@ -3,6 +3,7 @@ package controlplane
 import (
 	"context"
 	"net/http"
+	"strconv"
 	"time"
 
 	"token_system/internal/routing"
@@ -40,6 +41,12 @@ func (s *Server) observeRouting(c *gin.Context) {
 		}
 		modelsByChannel[r.ChannelID] = append(modelsByChannel[r.ChannelID], r.PublicModel)
 	}
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 800*time.Millisecond)
+	defer cancel()
+	hits := map[string]map[int64]int64{}
+	if s.Routing != nil {
+		hits = s.Routing.HitCounts(ctx)
+	}
 	items := make([]gin.H, 0, len(channels))
 	open := 0
 	unhealthy := 0
@@ -51,14 +58,25 @@ func (s *Server) observeRouting(c *gin.Context) {
 		if h.Status == "unhealthy" {
 			unhealthy++
 		}
+		inflight := int64(0)
+		var ewma any
+		if s.Routing != nil {
+			inflight = s.Routing.Inflight(ctx, ch.ID)
+			if ms, ok := s.Routing.LatencyMS(ctx, ch.ID); ok {
+				ewma = ms
+			}
+		}
 		items = append(items, gin.H{
-			"channel_id":   ch.ID,
-			"channel_name": ch.Name,
-			"base_url":     ch.BaseURL,
-			"health_path":  ch.HealthPath,
-			"status":       ch.Status,
-			"health":       h,
-			"models":       modelsByChannel[ch.ID],
+			"channel_id":    ch.ID,
+			"channel_name":  ch.Name,
+			"base_url":      ch.BaseURL,
+			"health_path":   ch.HealthPath,
+			"status":        ch.Status,
+			"health":        h,
+			"models":        modelsByChannel[ch.ID],
+			"inflight":      inflight,
+			"ewma_ms":       ewma,
+			"selector_hits": channelHits(hits, ch.ID),
 		})
 	}
 	c.JSON(http.StatusOK, gin.H{
@@ -67,5 +85,28 @@ func (s *Server) observeRouting(c *gin.Context) {
 		"route_selector": routing.NormalizeSelector(s.RouteSelector),
 		"open_breakers":  open,
 		"unhealthy":      unhealthy,
+		"selector_hits":  selectorHitSummary(hits),
 	})
+}
+
+func channelHits(hits map[string]map[int64]int64, channelID int64) gin.H {
+	out := gin.H{}
+	for _, name := range routing.SelectorNames() {
+		out[name] = hits[name][channelID]
+	}
+	return out
+}
+
+func selectorHitSummary(hits map[string]map[int64]int64) gin.H {
+	out := gin.H{}
+	for _, name := range routing.SelectorNames() {
+		var total int64
+		channels := gin.H{}
+		for id, n := range hits[name] {
+			channels[strconv.FormatInt(id, 10)] = n
+			total += n
+		}
+		out[name] = gin.H{"total": total, "channels": channels}
+	}
+	return out
 }

@@ -485,6 +485,55 @@ func TestChatCompletionsServiceUnavailableWhenUnhealthy(t *testing.T) {
 	}
 }
 
+func TestTenantChannelPackageStaysInsideTenant(t *testing.T) {
+	var got string
+	upA := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = "a"
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"a"}`))
+	}))
+	defer upA.Close()
+	upB := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = "b"
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"b"}`))
+	}))
+	defer upB.Close()
+	h := holder.New()
+	h.Swap(snapshot.Snapshot{
+		Version:       "pkg",
+		RouteSelector: routing.SelectorLeastConn,
+		Routes: map[string][]snapshot.RouteTarget{
+			"demo-model": {
+				{ChannelID: 1, TenantID: 9, UpstreamModel: "inner", BaseURL: upA.URL + "/v1", Credential: "x", Weight: 100},
+				{ChannelID: 2, TenantID: 2, UpstreamModel: "inner", BaseURL: upB.URL + "/v1", Credential: "x", Weight: 1},
+			},
+		},
+	})
+	mem := tokenstore.NewMemory()
+	mem.Put(tokenhash.SumHex(testKey), tokenstore.Record{
+		TokenID: 1, TenantID: 2, Status: tokenstore.StatusActive, TenantStatus: tokenstore.TenantActive,
+	})
+	picker := routing.NewPicker(routing.NewMemoryBook(), routing.SelectorLeastConn, 3, routing.DefaultBreaker())
+	r := NewEngine(h, picker, forward.New(5*time.Second), mem, mem, nil)
+	w := authedPost(r, "/v1/chat/completions", `{"model":"demo-model","messages":[]}`, testKey)
+	if w.Code != http.StatusOK || got != "b" || w.Header().Get("X-Target-Channel") != "2" {
+		t.Fatalf("status=%d channel=%s upstream=%s body=%s", w.Code, w.Header().Get("X-Target-Channel"), got, w.Body.String())
+	}
+
+	h.Swap(snapshot.Snapshot{
+		Version:       "pkg2",
+		RouteSelector: routing.SelectorLeastConn,
+		Routes: map[string][]snapshot.RouteTarget{
+			"demo-model": {{ChannelID: 1, TenantID: 9, UpstreamModel: "inner", BaseURL: upA.URL + "/v1", Credential: "x"}},
+		},
+	})
+	w = authedPost(r, "/v1/chat/completions", `{"model":"demo-model","messages":[]}`, testKey)
+	if w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), httperr.CodeModelNotFound) {
+		t.Fatalf("foreign package status=%d body=%s", w.Code, w.Body.String())
+	}
+}
+
 func TestChatCompletionsMissingModelNotTurnedInto503(t *testing.T) {
 	book := routing.NewMemoryBook()
 	picker := routing.NewPicker(book, routing.SelectorWeightedRR, 3, routing.DefaultBreaker())

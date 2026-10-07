@@ -135,7 +135,7 @@ func listModels(h *holder.Holder) gin.HandlerFunc {
 		names := make([]string, 0)
 		if snap != nil {
 			for name, routes := range snap.Routes {
-				if len(routes) == 0 {
+				if len(routes) == 0 || len(snap.Visible(name, gwctx.TenantID(c))) == 0 {
 					continue
 				}
 				if !gwctx.InternalStep(c) && !snap.ModelAuthorized(gwctx.TenantID(c), gwctx.TokenID(c), name) {

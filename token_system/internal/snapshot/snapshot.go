@@ -15,6 +15,7 @@ type Snapshot struct {
 	TenantScopes     []TenantScope            `json:"tenant_scopes,omitempty"`
 	TokenScopes      []TokenScope             `json:"token_scopes,omitempty"`
 	OfflineModels    []string                 `json:"offline_models,omitempty"`
+	OfflineTenants   []OfflineTenant          `json:"offline_tenants,omitempty"`
 	ValidatePolicies []ValidatePolicy         `json:"validate_policies,omitempty"`
 	SafetyRules      []SafetyRule             `json:"safety_rules,omitempty"`
 	SafetyWords      []SafetyWord             `json:"safety_words,omitempty"`
@@ -30,6 +31,12 @@ type TenantScope struct {
 type TokenScope struct {
 	TokenID int64    `json:"token_id"`
 	Models  []string `json:"models,omitempty"`
+}
+
+// OfflineTenant is a tenant whose own mapping exists only on offline channels.
+type OfflineTenant struct {
+	TenantID int64    `json:"tenant_id"`
+	Models   []string `json:"models,omitempty"`
 }
 
 // ValidatePolicy is a range / feature-flag rule pushed into the snapshot.
@@ -109,6 +116,8 @@ type RouteTarget struct {
 	Weight        int               `json:"weight"`
 	TimeoutMs     int               `json:"timeout_ms,omitempty"`
 	BreakerPolicy json.RawMessage   `json:"breaker_policy,omitempty"`
+	TenantID      int64             `json:"tenant_id,omitempty"`
+	CostCoef      *float64          `json:"cost_coef,omitempty"`
 }
 
 func (s *Snapshot) Enabled(publicModel string) []RouteTarget {
@@ -116,6 +125,22 @@ func (s *Snapshot) Enabled(publicModel string) []RouteTarget {
 		return nil
 	}
 	return s.Routes[publicModel]
+}
+
+// Visible is the public pool plus this tenant's package.
+// Other tenants' rows are not candidates. TenantID 0 sees only the public pool.
+func (s *Snapshot) Visible(publicModel string, tenantID int64) []RouteTarget {
+	all := s.Enabled(publicModel)
+	if len(all) == 0 {
+		return nil
+	}
+	out := make([]RouteTarget, 0, len(all))
+	for _, t := range all {
+		if t.TenantID <= 0 || (tenantID > 0 && t.TenantID == tenantID) {
+			out = append(out, t)
+		}
+	}
+	return out
 }
 
 func (s *Snapshot) ModelsOf(tenantID int64) []string {
@@ -149,6 +174,28 @@ func (s *Snapshot) IsOffline(publicModel string) bool {
 	for _, m := range s.OfflineModels {
 		if m == publicModel {
 			return true
+		}
+	}
+	return false
+}
+
+// OfflineFor reports a mapping the caller can see whose channels are all offline.
+// Another tenant's private offline row does not make the model offline here.
+func (s *Snapshot) OfflineFor(publicModel string, tenantID int64) bool {
+	if s.IsOffline(publicModel) {
+		return true
+	}
+	if s == nil || tenantID <= 0 {
+		return false
+	}
+	for _, sc := range s.OfflineTenants {
+		if sc.TenantID != tenantID {
+			continue
+		}
+		for _, m := range sc.Models {
+			if m == publicModel {
+				return true
+			}
 		}
 	}
 	return false
@@ -243,6 +290,7 @@ func Empty() Snapshot {
 		TenantScopes:     []TenantScope{},
 		TokenScopes:      []TokenScope{},
 		OfflineModels:    []string{},
+		OfflineTenants:   []OfflineTenant{},
 		ValidatePolicies: []ValidatePolicy{},
 		SafetyRules:      []SafetyRule{},
 		SafetyWords:      []SafetyWord{},

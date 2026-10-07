@@ -21,9 +21,13 @@ CREATE TABLE IF NOT EXISTS model_route (
   status VARCHAR(16) NOT NULL DEFAULT 'enabled',
   weight INT NOT NULL DEFAULT 1,
   priority INT NULL,
+  tenant_id BIGINT NULL,
+  cost_coef DECIMAL(20,8) NULL,
+  tenant_key BIGINT AS (IFNULL(tenant_id, 0)) STORED,
   created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
   INDEX idx_model_route_public (public_model),
+  UNIQUE KEY uk_model_route_model_channel_tenant (public_model, channel_id, tenant_key),
   CONSTRAINT fk_model_route_channel FOREIGN KEY (channel_id) REFERENCES channel (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 

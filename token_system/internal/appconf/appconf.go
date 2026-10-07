@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"token_system/internal/routing"
 )
 
 type Conf struct {
@@ -113,7 +115,7 @@ func Load() Conf {
 		RedisFailPolicy:            oneOf(env("REDIS_FAIL_POLICY", "allow"), "allow", "deny"),
 		LimitCombine:               oneOf(env("LIMIT_COMBINE", "inherit"), "inherit", "stricter"),
 		TPMFallback:                int64Env("TPM_FALLBACK_TOKENS", 256),
-		RouteSelector:              oneOf(env("ROUTE_SELECTOR", "weighted_rr"), "weighted_rr"),
+		RouteSelector:              routing.NormalizeSelector(env("ROUTE_SELECTOR", "weighted_rr")),
 		HealthProbeInterval:        duration("HEALTH_PROBE_INTERVAL", 10*time.Second),
 		HealthProbeTimeout:         duration("HEALTH_PROBE_TIMEOUT", 2*time.Second),
 		HealthFailThreshold:        intEnv("HEALTH_FAIL_THRESHOLD", 3),

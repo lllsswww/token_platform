@@ -17,3 +17,6 @@ func probeKey(id int64) string       { return fmt.Sprintf("%s%d", probeKeyPrefix
 func statsKey(id int64) string       { return fmt.Sprintf("%s%d", statsKeyPrefix, id) }
 func wrrKey(model string) string     { return wrrKeyPrefix + model }
 func halfKey(id int64) string        { return fmt.Sprintf("%s%d", halfKeyPrefix, id) }
+func inflightKey(id int64) string    { return fmt.Sprintf("route:inflight:%d", id) }
+func ewmaKey(id int64) string        { return fmt.Sprintf("route:ewma_ms:%d", id) }
+func hitKey(selector string) string  { return "route:hits:" + selector }
