@@ -148,3 +148,21 @@ func TestLocalMemberPending(t *testing.T) {
 		t.Fatalf("pending member err=%v", err)
 	}
 }
+
+func TestLocalMemberDisabled(t *testing.T) {
+	p := NewLocal(&fakeDir{
+		byID: map[int64]UserRow{
+			3: {ID: 3, Name: "staff@example.com", Status: "active"},
+		},
+		roles: map[int64][]RoleRow{
+			3: {{ID: 4, Code: "tenant_user", Status: "active"}},
+		},
+		bindings: map[int64][]BindRow{
+			3: {{TenantID: 9, RoleCode: "tenant_user", Status: "disabled"}},
+		},
+	})
+	_, err := p.CurrentUser(context.Background(), 3)
+	if !errors.Is(err, ErrAccountDisabled) {
+		t.Fatalf("disabled member err=%v", err)
+	}
+}

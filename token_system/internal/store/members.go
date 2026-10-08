@@ -7,19 +7,46 @@ import (
 	"errors"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 var ErrKYCRequired = errors.New("kyc required")
 var ErrPostpaidDenied = errors.New("postpaid denied")
 var ErrCorporateDenied = errors.New("corporate denied")
+var ErrSubAccountDenied = errors.New("sub account denied")
+var ErrMainAccountRequired = errors.New("main account required")
 
 type MemberRow struct {
 	UserID      int64     `json:"user_id"`
+	TenantID    int64     `json:"tenant_id"`
 	Email       string    `json:"email"`
 	DisplayName string    `json:"display_name,omitempty"`
 	RoleCode    string    `json:"role_code"`
+	AccountKind string    `json:"account_kind"`
 	Status      string    `json:"status"`
 	CreatedAt   time.Time `json:"created_at"`
+}
+
+// AccountKind maps a tenant binding onto the public-cloud account model.
+// The tenant is the main account. tenant_user logins are sub-accounts under it.
+// NormalizeDisplayName trims a optional label. MySQL counts characters, not bytes.
+func NormalizeDisplayName(raw string) (string, error) {
+	name := strings.TrimSpace(raw)
+	if utf8.RuneCountInString(name) > 128 {
+		return "", errors.New("display name too long")
+	}
+	return name, nil
+}
+
+func AccountKind(roleCode string) string {
+	switch roleCode {
+	case "tenant_admin", "individual":
+		return "main"
+	case "tenant_user":
+		return "sub"
+	default:
+		return ""
+	}
 }
 
 type EmailDomain struct {
@@ -86,6 +113,7 @@ func (s *Store) ListMembers(tenantID int64) ([]MemberRow, error) {
 		if err := rows.Scan(&m.UserID, &m.Email, &m.DisplayName, &m.RoleCode, &m.Status, &m.CreatedAt); err != nil {
 			return nil, err
 		}
+		finishMember(&m, tenantID)
 		out = append(out, m)
 	}
 	return out, rows.Err()
@@ -102,7 +130,7 @@ func (s *Store) SetMemberStatus(tenantID, userID int64, status string) error {
 		return err
 	}
 	if role != "tenant_user" {
-		return errors.New("only an employee binding can be enabled or disabled")
+		return errors.New("only a sub account can be enabled or disabled")
 	}
 	if status == "active" {
 		var n int
@@ -134,6 +162,72 @@ func (s *Store) ActiveMember(tenantID, userID int64) (bool, error) {
 		SELECT COUNT(*) FROM user_tenant_binding
 		WHERE tenant_id = ? AND user_id = ? AND status = 'active'`, tenantID, userID).Scan(&n)
 	return n > 0, err
+}
+
+// CreateSubAccount opens a login on an existing enterprise tenant.
+// The tenant is the main account: this does not create a tenant or a billing account.
+// Usage, permissions, and bills stay on tenantID.
+func (s *Store) CreateSubAccount(tenantID int64, email, displayName, passwordHash string) (MemberRow, error) {
+	displayName, err := NormalizeDisplayName(displayName)
+	if err != nil {
+		return MemberRow{}, err
+	}
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return MemberRow{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var kind string
+	err = tx.QueryRow(`SELECT IFNULL(kind, 'enterprise') FROM tenant WHERE id = ? FOR UPDATE`, tenantID).Scan(&kind)
+	if errors.Is(err, sql.ErrNoRows) {
+		return MemberRow{}, sql.ErrNoRows
+	}
+	if err != nil {
+		return MemberRow{}, err
+	}
+	if kind != TenantEnterprise {
+		return MemberRow{}, ErrSubAccountDenied
+	}
+	var admins int
+	if err := tx.QueryRow(`
+		SELECT COUNT(*) FROM user_tenant_binding
+		WHERE tenant_id = ? AND role_code = 'tenant_admin' AND status = 'active'`, tenantID).Scan(&admins); err != nil {
+		return MemberRow{}, err
+	}
+	if admins == 0 {
+		return MemberRow{}, ErrMainAccountRequired
+	}
+	userID, _, err := s.insertPortalUser(tx, email, passwordHash, tenantID, "tenant_user", "active")
+	if err != nil {
+		return MemberRow{}, err
+	}
+	if _, err := tx.Exec(`UPDATE admin_user SET email_status = 'verified', display_name = ? WHERE id = ?`, nullIfEmpty(displayName), userID); err != nil {
+		return MemberRow{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return MemberRow{}, err
+	}
+	return s.GetMember(tenantID, userID)
+}
+
+func (s *Store) GetMember(tenantID, userID int64) (MemberRow, error) {
+	var m MemberRow
+	err := s.DB.QueryRow(`
+		SELECT u.id, IFNULL(u.email, ''), IFNULL(u.display_name, ''), b.role_code, b.status, b.created_at
+		FROM user_tenant_binding b
+		JOIN admin_user u ON u.id = b.user_id
+		WHERE b.tenant_id = ? AND b.user_id = ?`, tenantID, userID).Scan(
+		&m.UserID, &m.Email, &m.DisplayName, &m.RoleCode, &m.Status, &m.CreatedAt)
+	if err != nil {
+		return MemberRow{}, err
+	}
+	finishMember(&m, tenantID)
+	return m, nil
+}
+
+func finishMember(m *MemberRow, tenantID int64) {
+	m.TenantID = tenantID
+	m.AccountKind = AccountKind(m.RoleCode)
 }
 
 func (s *Store) CreateInvite(tenantID int64, email, codeHash string, expire time.Time) error {

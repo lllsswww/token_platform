@@ -51,7 +51,7 @@
       </div>
       <div style="margin-top: 14px;">
         <label>租户绑定</label>
-        <p class="muted tiny">只给客户账号用。已有平台角色时不要再填。租户内角色选「租户管理员」或「租户用户」。</p>
+        <p class="muted tiny">只给客户账号用。已有平台角色时不要再填。绑到已有租户即归入该主账号，选「主账号」或「子账号」，不会另开计费账户。</p>
         <div v-for="(b, i) in form.bindings" :key="i" class="bind-row">
           <TenantSelect v-model="b.tenant_id" :tenants="tenants" number placeholder="选择租户" />
           <select v-model="b.role_code">
@@ -111,19 +111,19 @@
       </tbody>
     </table>
     <Can cap="member.read">
-      <h2 class="section-label">企业成员</h2>
+      <h2 class="section-label">主账号下的账号</h2>
       <div class="toolbar">
         <TenantSelect v-model="memberTenant" :tenants="tenants" number placeholder="选择企业" @change="loadMembers" />
       </div>
       <table class="data">
-        <thead><tr><th>邮箱</th><th>角色</th><th>绑定</th></tr></thead>
+        <thead><tr><th>邮箱</th><th>账号</th><th>绑定</th></tr></thead>
         <tbody>
           <tr v-for="m in members" :key="m.user_id">
             <td>{{ m.email }}</td>
-            <td class="mono muted">{{ m.role_code }}</td>
+            <td>{{ accountKindLabel(m.account_kind, m.role_code) }}</td>
             <td>{{ m.status }}</td>
           </tr>
-          <tr v-if="memberTenant && !members.length"><td colspan="3" class="muted">这个租户还没有成员</td></tr>
+          <tr v-if="memberTenant && !members.length"><td colspan="3" class="muted">这个主账号下还没有子账号</td></tr>
         </tbody>
       </table>
     </Can>
@@ -135,7 +135,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { api } from '../api'
 import { hasCap } from '../auth'
 import Can from '../components/Can.vue'
-import { hintFor, isTenantPreset } from '../role-hints'
+import { accountKindLabel, hintFor, isTenantPreset } from '../role-hints'
 import TenantSelect from '../components/TenantSelect.vue'
 
 const items = ref([])

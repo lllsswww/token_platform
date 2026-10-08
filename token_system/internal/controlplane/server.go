@@ -300,6 +300,7 @@ func (s *Server) Engine() *gin.Engine {
 		priv.GET("/resources", s.requireCap("provisioning.read"), s.listResources)
 		priv.GET("/resources/:id", s.requireCap("provisioning.read"), s.getResource)
 		priv.GET("/members", s.requireCap("member.read"), s.listMembers)
+		priv.POST("/members/sub-accounts", s.requireCap("member.write"), s.requireTenantAudience(), s.createSubAccount)
 		priv.POST("/members/invites", s.requireCap("member.write"), s.requireTenantAudience(), s.inviteMember)
 		priv.POST("/members/:id/status", s.requireCap("member.write"), s.requireTenantAudience(), s.setMemberStatus)
 		priv.GET("/email-domains", s.requireCap("member.read"), s.listEmailDomains)

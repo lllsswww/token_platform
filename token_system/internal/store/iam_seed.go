@@ -78,8 +78,8 @@ var capabilityCatalog = []capSeed{
 	{"notify.admin.read", "查看通知投递", "notify"},
 	{"audit.read", "查看审计", "observe"},
 	{"auth.register", "客户自助注册（仅审计，不是菜单）", "auth"},
-	{"member.read", "查看企业成员", "member"},
-	{"member.write", "管理企业成员与邮箱域", "member"},
+	{"member.read", "查看主账号下的子账号", "member"},
+	{"member.write", "创建子账号并管理邮箱域", "member"},
 	{"kyc.read", "查看认证状态", "kyc"},
 	{"kyc.write", "提交认证材料", "kyc"},
 	{"kyc.review", "审核认证材料", "kyc"},
@@ -203,13 +203,22 @@ func (s *Store) SeedIAM(bootstrapPasswordHash string) error {
 		{"ops_readonly", "运维只读", readAndPlaygroundCodes()},
 		{"operator", "运营", operatorCodes()},
 		{"ops", "运维", opsCodes()},
-		{"tenant_user", "企业员工", tenantUserCodes()},
-		{"tenant_admin", "租户管理员", tenantAdminCodes()},
+		{"tenant_user", "子账号", tenantUserCodes()},
+		{"tenant_admin", "主账号", tenantAdminCodes()},
 		{"individual", "散户", individualCodes()},
+	}
+	legacyRoleName := map[string]string{
+		"tenant_admin": "租户管理员",
+		"tenant_user":  "企业员工",
 	}
 	for _, r := range roles {
 		if _, err := s.DB.Exec(`INSERT IGNORE INTO admin_role (code, name, status) VALUES (?, ?, 'active')`, r.code, r.name); err != nil {
 			return err
+		}
+		if old, ok := legacyRoleName[r.code]; ok {
+			if _, err := s.DB.Exec(`UPDATE admin_role SET name = ? WHERE code = ? AND name = ?`, r.name, r.code, old); err != nil {
+				return err
+			}
 		}
 		role, err := s.GetRoleByCode(r.code)
 		if err != nil {

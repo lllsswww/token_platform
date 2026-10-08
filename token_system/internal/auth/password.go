@@ -1,8 +1,21 @@
 package auth
 
 import (
+	"errors"
+
 	"golang.org/x/crypto/bcrypt"
 )
+
+// CheckPassword accepts the same bounds bcrypt can store: at least 6 characters, at most 72 bytes.
+func CheckPassword(plain string) error {
+	if len(plain) < 6 {
+		return errors.New("password must be at least 6 characters")
+	}
+	if len(plain) > 72 {
+		return errors.New("password must be at most 72 bytes")
+	}
+	return nil
+}
 
 const bcryptCost = bcrypt.DefaultCost
 

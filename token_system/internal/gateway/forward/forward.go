@@ -210,9 +210,24 @@ func (f *Forwarder) emitComplete(c *gin.Context, target snapshot.RouteTarget, st
 }
 
 // joinUpstream appends the client path relative to /v1 onto base_url.
-// base_url already contains /v1; do not append the full /v1/... path again.
+// A base that already ends with that path, with or without a trailing slash, is used as-is.
+// A base that stops at a version prefix still receives the relative path.
 func joinUpstream(baseURL, reqPath string) string {
 	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	rel := pathAfterV1(reqPath)
+	if rel == "" {
+		rel = "chat/completions"
+	}
+	if base == "" {
+		return "/" + rel
+	}
+	if strings.HasSuffix(base, "/"+rel) {
+		return base
+	}
+	return base + "/" + rel
+}
+
+func pathAfterV1(reqPath string) string {
 	path := strings.TrimSpace(reqPath)
 	rel := path
 	switch {
@@ -223,14 +238,7 @@ func joinUpstream(baseURL, reqPath string) string {
 	case strings.HasPrefix(path, "/"):
 		rel = strings.TrimPrefix(path, "/")
 	}
-	rel = strings.Trim(rel, "/")
-	if rel == "" {
-		rel = "chat/completions"
-	}
-	if base == "" {
-		return "/" + rel
-	}
-	return base + "/" + rel
+	return strings.Trim(rel, "/")
 }
 
 type limitedBuffer struct {

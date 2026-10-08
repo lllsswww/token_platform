@@ -293,7 +293,7 @@ const kpis = computed(() => {
 const todos = computed(() => {
   const out = []
   if (seen.kyc && kycHint.value) out.push({ text: kycHint.value, to: '/kyc', tone: 'tone-warn' })
-  if (seen.members && pendingMembers.value) out.push({ text: `${pendingMembers.value} 名员工待启用`, to: '/members', tone: '' })
+  if (seen.members && pendingMembers.value) out.push({ text: `${pendingMembers.value} 名子账号待启用`, to: '/members', tone: '' })
   if (seen.bills && payableTotal.value > 0) {
     const amount = payableComplete.value ? `，合计 ${payableSum.value.toFixed(4)}` : ''
     out.push({ text: `${payableTotal.value} 张账单待支付${amount}`, to: '/bills', tone: 'tone-warn' })
@@ -385,7 +385,7 @@ async function load() {
     else if (status === 'rejected') kycHint.value = `认证被驳回${kyc.reject_reason ? '：' + kyc.reject_reason : ''}`
     else kycHint.value = '认证尚未通过。通过前不能后付、提额、对公或开放企业邮箱域'
   })
-  track('成员', 'members', hasCap('member.read'), () => api.listMembers(), (data) => {
+  track('子账号', 'members', hasCap('member.read'), () => api.listMembers(), (data) => {
     pendingMembers.value = (data.items || []).filter((m) => m.status === 'pending').length
   })
   try {

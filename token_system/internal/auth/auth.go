@@ -10,6 +10,7 @@ import (
 var ErrInvalidCredentials = errors.New("invalid credentials")
 var ErrSSONotConfigured = errors.New("sso not configured")
 var ErrMemberPending = errors.New("member pending")
+var ErrAccountDisabled = errors.New("account disabled")
 var ErrIdentityConflict = errors.New("identity conflict")
 
 type UserInfo struct {

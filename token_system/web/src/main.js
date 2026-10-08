@@ -178,12 +178,13 @@ router.beforeEach(async (to) => {
   return true
 })
 
-window.addEventListener('cp:unauthorized', () => {
+window.addEventListener('cp:unauthorized', (ev) => {
   clearSession()
   session.loaded = true
   const dest = loginPath()
   if (router.currentRoute.value.path !== dest) {
-    router.replace({ path: dest })
+    const query = ev.detail === 'ACCOUNT_DISABLED' ? { error: 'account_disabled' } : {}
+    router.replace({ path: dest, query })
   }
 })
 

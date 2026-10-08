@@ -21,20 +21,27 @@ export const roleHints = {
     summary: '能看配置、用量、账单，并试调用。不能改价、签发 API Key、确认充值。确认值班身份后再改绑到运维，不要把写权限补进这个角色。',
   },
   tenant_admin: {
-    audience: '企业管理员',
-    scope: '本企业租户',
-    summary: '管理本企业成员、API Key、充值、订单、知识库和已开通资源。可以查看站内信，并为本租户开关邮件和飞书。认证通过前不能后付、提额、对公或开放邮箱域。',
+    audience: '主账号',
+    scope: '本租户',
+    summary: '租户即主账号。可创建子账号，并管理本主账号下的 API Key、充值、订单、知识库和已开通资源。子账号的数据、权限和账单都归本主账号。认证通过前不能后付、提额、对公或开放邮箱域。',
   },
   tenant_user: {
-    audience: '企业员工',
-    scope: '本企业租户',
-    summary: '使用分配给自己的 Key，试调用，看自己的用量、在售商品和站内信。不能充值、下单、改知识库、释放企业资源或改通知订阅。',
+    audience: '子账号',
+    scope: '所属主账号',
+    summary: '在主账号授权范围内使用分配给自己的 Key，试调用，看自己的用量和站内信。用量和账单记在主账号上。不能充值、下单、改知识库、释放资源或创建其他子账号。',
   },
   individual: {
     audience: '散户',
     scope: '个人租户',
-    summary: '管理自己的 Key、充值、订单、知识库和已开通资源。可以查看站内信，并为本租户开关邮件和飞书。没有成员页，不能后付或登记企业邮箱域。提额前需完成个人实名。',
+    summary: '个人租户本身就是主账号。管理自己的 Key、充值、订单、知识库和已开通资源。可以查看站内信，并为本租户开关邮件和飞书。不能创建子账号，不能后付或登记企业邮箱域。提额前需完成个人实名。',
   },
+}
+
+export function accountKindLabel(kind, role) {
+  const resolved = kind || (role === 'tenant_admin' || role === 'individual' ? 'main' : role === 'tenant_user' ? 'sub' : '')
+  if (resolved === 'main') return '主账号'
+  if (resolved === 'sub') return '子账号'
+  return role || '—'
 }
 
 export function hintFor(code) {

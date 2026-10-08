@@ -132,6 +132,10 @@ func (s *Server) ssoCallback(c *gin.Context) {
 			c.Redirect(http.StatusFound, "/portal/login?view=employee&error=member_pending")
 			return
 		}
+		if errors.Is(err, auth.ErrAccountDisabled) {
+			c.Redirect(http.StatusFound, "/portal/login?error=account_disabled")
+			return
+		}
 		c.Redirect(http.StatusFound, auth.WithLoginError(failTo, "sso"))
 		return
 	}
@@ -174,6 +178,10 @@ func (s *Server) login(c *gin.Context) {
 	if err != nil {
 		if errors.Is(err, auth.ErrMemberPending) {
 			failCode(c, http.StatusForbidden, "member pending", "MEMBER_PENDING")
+			return
+		}
+		if errors.Is(err, auth.ErrAccountDisabled) {
+			failCode(c, http.StatusForbidden, "account disabled", "ACCOUNT_DISABLED")
 			return
 		}
 		fail(c, http.StatusUnauthorized, "invalid credentials")
@@ -299,6 +307,10 @@ func (s *Server) requireLogin() gin.HandlerFunc {
 			clearSessionCookie(c)
 			if errors.Is(err, auth.ErrMemberPending) {
 				c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "member pending", "code": "MEMBER_PENDING"})
+				return
+			}
+			if errors.Is(err, auth.ErrAccountDisabled) {
+				c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "account disabled", "code": "ACCOUNT_DISABLED"})
 				return
 			}
 			abortJSON(c, http.StatusUnauthorized, "unauthorized")

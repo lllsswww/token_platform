@@ -15,8 +15,9 @@ async function request(path, opts = {}) {
     err.status = res.status
     err.code = typeof data.code === 'string' ? data.code : ''
     const publicAuth = ['/api/v1/auth/login', '/api/v1/auth/register', '/api/v1/auth/verify-email', '/api/v1/auth/me', '/api/v1/auth/methods']
-    if (res.status === 401 && !publicAuth.includes(path)) {
-      window.dispatchEvent(new CustomEvent('cp:unauthorized'))
+    const sessionEnded = res.status === 401 || data.code === 'ACCOUNT_DISABLED' || data.code === 'MEMBER_PENDING'
+    if (sessionEnded && !publicAuth.includes(path)) {
+      window.dispatchEvent(new CustomEvent('cp:unauthorized', { detail: data.code || '' }))
     }
     throw err
   }
@@ -32,6 +33,7 @@ export const api = {
   me: () => request('/api/v1/auth/me'),
   authMethods: (entry) => request('/api/v1/auth/methods' + (entry ? `?entry=${encodeURIComponent(entry)}` : '')),
   listMembers: (tenantId) => request('/api/v1/members' + (tenantId ? `?tenant_id=${encodeURIComponent(tenantId)}` : '')),
+  createSubAccount: (body) => request('/api/v1/members/sub-accounts', { method: 'POST', body: JSON.stringify(body) }),
   inviteMember: (body) => request('/api/v1/members/invites', { method: 'POST', body: JSON.stringify(body) }),
   setMemberStatus: (id, body) => request(`/api/v1/members/${id}/status`, { method: 'POST', body: JSON.stringify(body) }),
   listEmailDomains: () => request('/api/v1/email-domains'),
@@ -229,7 +231,9 @@ async function upload(path, file) {
     const msg = typeof data.error === 'string' ? data.error : data.error?.message || res.statusText
     const err = new Error(msg)
     err.status = res.status
-    if (res.status === 401) window.dispatchEvent(new CustomEvent('cp:unauthorized'))
+    if (res.status === 401 || data.code === 'ACCOUNT_DISABLED' || data.code === 'MEMBER_PENDING') {
+      window.dispatchEvent(new CustomEvent('cp:unauthorized', { detail: data.code || '' }))
+    }
     throw err
   }
   return data

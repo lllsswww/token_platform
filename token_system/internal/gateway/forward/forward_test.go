@@ -23,6 +23,24 @@ func TestJoinUpstreamUsesPathRelativeToV1(t *testing.T) {
 	}
 }
 
+func TestJoinUpstreamKeepsFullChatEndpoint(t *testing.T) {
+	const want = "https://open.bigmodel.cn/api/paas/v4/chat/completions"
+	for _, base := range []string{want, want + "/"} {
+		got := joinUpstream(base, "/v1/chat/completions")
+		if got != want {
+			t.Fatalf("base %s joined to %s", base, got)
+		}
+	}
+	got := joinUpstream("https://dashscope.example/compatible-mode/v1", "/v1/chat/completions")
+	if got != "https://dashscope.example/compatible-mode/v1/chat/completions" {
+		t.Fatalf("version prefix: %s", got)
+	}
+	got = joinUpstream("http://up.example/v1/", "/v1/embeddings")
+	if got != "http://up.example/v1/embeddings" {
+		t.Fatalf("embeddings: %s", got)
+	}
+}
+
 func TestPrepareUpstreamBodyAsksStreamForUsage(t *testing.T) {
 	raw := []byte(`{"model":"demo","stream":true,"messages":[]}`)
 	got := prepareUpstreamBody(raw, "/v1/chat/completions", "upstream-demo")

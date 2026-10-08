@@ -185,8 +185,8 @@ func (s *Server) prepareRegister(c *gin.Context, in registerBody) (string, strin
 		fail(c, http.StatusBadRequest, "invalid email")
 		return "", "", false
 	}
-	if len(in.Password) < 6 {
-		fail(c, http.StatusBadRequest, "password must be at least 6 characters")
+	if err := auth.CheckPassword(in.Password); err != nil {
+		fail(c, http.StatusBadRequest, err.Error())
 		return "", "", false
 	}
 	if s.DisableLocalRegister {

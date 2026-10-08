@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"token_system/internal/auth"
 	"token_system/internal/notify"
 	"token_system/internal/store"
 
@@ -85,6 +86,86 @@ func (s *Server) setMemberStatus(c *gin.Context) {
 
 type inviteBody struct {
 	Email string `json:"email"`
+}
+
+type subAccountBody struct {
+	Email       string `json:"email"`
+	DisplayName string `json:"display_name"`
+	Password    string `json:"password"`
+}
+
+func (s *Server) createSubAccount(c *gin.Context) {
+	ident, ok := identityFrom(c)
+	if !ok {
+		fail(c, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	if !hasRole(ident, "tenant_admin") {
+		failCode(c, http.StatusForbidden, "main account required", "MAIN_ACCOUNT_REQUIRED")
+		return
+	}
+	tenantID, scoped := ident.TenantScoped()
+	if !scoped {
+		fail(c, http.StatusForbidden, "tenant session required")
+		return
+	}
+	var in subAccountBody
+	if err := c.ShouldBindJSON(&in); err != nil {
+		fail(c, http.StatusBadRequest, "invalid json")
+		return
+	}
+	email, err := normalizeEmail(in.Email)
+	if err != nil {
+		fail(c, http.StatusBadRequest, "invalid email")
+		return
+	}
+	if err := auth.CheckPassword(in.Password); err != nil {
+		fail(c, http.StatusBadRequest, err.Error())
+		return
+	}
+	displayName, err := store.NormalizeDisplayName(in.DisplayName)
+	if err != nil {
+		fail(c, http.StatusBadRequest, "display_name is too long")
+		return
+	}
+	ten, err := s.Store.GetTenant(tenantID)
+	if err != nil {
+		notFoundOr500(c, err)
+		return
+	}
+	if ten.Kind != store.TenantEnterprise {
+		failCode(c, http.StatusForbidden, "personal tenant cannot create sub accounts", "SUB_ACCOUNT_DENIED")
+		return
+	}
+	hash, err := auth.HashPassword(in.Password)
+	if err != nil {
+		fail(c, http.StatusInternalServerError, "create failed")
+		return
+	}
+	row, err := s.Store.CreateSubAccount(tenantID, email, displayName, hash)
+	if err != nil {
+		switch {
+		case errors.Is(err, store.ErrEmailTaken):
+			failCode(c, http.StatusConflict, "email already registered", "EMAIL_TAKEN")
+		case errors.Is(err, store.ErrSubAccountDenied):
+			failCode(c, http.StatusForbidden, "personal tenant cannot create sub accounts", "SUB_ACCOUNT_DENIED")
+		case errors.Is(err, store.ErrMainAccountRequired):
+			failCode(c, http.StatusConflict, "main account required", "MAIN_ACCOUNT_REQUIRED")
+		case errors.Is(err, sql.ErrNoRows):
+			fail(c, http.StatusNotFound, "not found")
+		default:
+			fail(c, http.StatusInternalServerError, err.Error())
+		}
+		return
+	}
+	_ = s.Store.AppendAudit(store.AuditRow{
+		ActorUserID: ident.User.ID,
+		Action:      "member.sub_account.create",
+		TargetType:  "user",
+		TargetID:    strconv.FormatInt(row.UserID, 10),
+		Result:      "ok",
+	})
+	c.JSON(http.StatusCreated, row)
 }
 
 func (s *Server) inviteMember(c *gin.Context) {

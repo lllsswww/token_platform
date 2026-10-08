@@ -105,6 +105,18 @@ func (p *Local) CurrentUser(ctx context.Context, userID int64) (Identity, error)
 		return Identity{}, ErrIdentityConflict
 	}
 	if len(activeBinds) == 0 && portalIdentity && !platformIdentity {
+		disabled := false
+		for _, b := range bindings {
+			if b.Status == "pending" {
+				return Identity{}, ErrMemberPending
+			}
+			if b.Status == "disabled" {
+				disabled = true
+			}
+		}
+		if disabled {
+			return Identity{}, ErrAccountDisabled
+		}
 		return Identity{}, ErrMemberPending
 	}
 

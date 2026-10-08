@@ -282,6 +282,8 @@ function ssoHref(id) {
 function loginError(e) {
   if (e.code === 'EMAIL_TAKEN' || e.message === 'email already registered') return '这个邮箱已经注册'
   if (e.code === 'MEMBER_PENDING') return '账号已登记，等待企业管理员启用后再登录'
+  if (e.code === 'ACCOUNT_DISABLED') return '账号已停用，请联系主账号启用'
+  if (e.message === 'password must be at most 72 bytes') return '密码不能超过 72 字节'
   if (e.code === 'ENTERPRISE_EMAIL') return '这个邮箱属于已验证的企业域，请走员工加入'
   if (e.code === 'INVITE_EXPIRED') return '邀请已过期或无效'
   if (e.code === 'INVITE_USED') return '邀请已经使用过'
@@ -316,6 +318,11 @@ function applyFailure(e) {
   if (e.code === 'MEMBER_PENDING') {
     notice.value = '账号已登记，等待企业管理员启用后再登录'
     error.value = ''
+    return
+  }
+  if (e.code === 'ACCOUNT_DISABLED') {
+    notice.value = ''
+    error.value = '账号已停用，请联系主账号启用'
     return
   }
   notice.value = ''
@@ -410,6 +417,9 @@ function applyQuery() {
   } else if (code === 'member_pending') {
     notice.value = '账号已登记，等待企业管理员启用后再登录'
     errorCode.value = 'MEMBER_PENDING'
+  } else if (code === 'account_disabled') {
+    error.value = '账号已停用，请联系主账号启用'
+    errorCode.value = 'ACCOUNT_DISABLED'
   }
   if (typeof route.query.invite === 'string') invite.value = route.query.invite
 }
