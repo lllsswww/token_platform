@@ -58,7 +58,15 @@
           <label>宽限天数（可空，空则用全局）</label>
           <input v-model="billingForm.grace_days" type="number" min="0" placeholder="默认全局" />
         </div>
+        <div>
+          <label>失败调用</label>
+          <select v-model="billingForm.fail_charge_policy">
+            <option value="waive">全额免计费，释放预冻结</option>
+            <option value="input_only">只收输入 Token，输出不计</option>
+          </select>
+        </div>
       </div>
+      <p class="muted tiny" style="margin-top:10px;">成功调用仍按实际用量多退少补。失败策略只影响非 2xx：默认不计费；只收输入时，预冻结里多出来的额度会退回。</p>
       <div class="actions" style="margin-top: 14px;">
         <button class="btn secondary" type="button" @click="billingEdit = false">取消</button>
         <button class="btn" type="submit" :disabled="saving">保存计费</button>
@@ -84,7 +92,7 @@
           <td>{{ item.name }}</td>
           <td><span class="badge" :class="statusClass(item)">{{ statusLabel(item) }}</span></td>
           <td class="muted tiny">{{ formatUntil(item.grace_until) }}</td>
-          <td class="muted">{{ modeLabel(item.billing_mode) }}{{ item.grace_days != null ? ' · ' + item.grace_days + ' 天' : '' }}</td>
+          <td class="muted">{{ modeLabel(item.billing_mode) }}{{ item.grace_days != null ? ' · ' + item.grace_days + ' 天' : '' }} · {{ failLabel(item.fail_charge_policy) }}</td>
           <td class="muted">
             {{ cycleLabel(item.billing_cycle) }} · {{ windowLabel(item.metering_window) }} ·
             <span class="ccy-inline">
@@ -127,7 +135,7 @@ const canWrite = computed(() => hasCap('tenant.write'))
 const canBilling = computed(() => hasCap('tenant.billing.write'))
 const canCreate = computed(() => canWrite.value && session.data_scope?.type !== 'tenant')
 const form = reactive({ id: null, name: '', billing_cycle: 'monthly', metering_window: 'hourly', settlement_currency: 'CNY' })
-const billingForm = reactive({ id: null, billing_mode: 'prepaid', grace_days: '' })
+const billingForm = reactive({ id: null, billing_mode: 'prepaid', grace_days: '', fail_charge_policy: 'waive' })
 
 function admitted(item) {
   return item.status === 'active' || item.status === 'grace_period'
@@ -150,6 +158,10 @@ function statusClass(item) {
 
 function modeLabel(m) {
   return m === 'postpay' ? '后付费' : '预付'
+}
+
+function failLabel(policy) {
+  return policy === 'input_only' ? '失败只收输入' : '失败免计费'
 }
 
 function formatUntil(v) {
@@ -192,6 +204,7 @@ function startBilling(item) {
     id: item.id,
     billing_mode: item.billing_mode || 'prepaid',
     grace_days: item.grace_days == null ? '' : String(item.grace_days),
+    fail_charge_policy: item.fail_charge_policy || 'waive',
   })
   billingEdit.value = true
 }
@@ -224,7 +237,7 @@ async function saveBilling() {
   error.value = ''
   notice.value = ''
   try {
-    const body = { billing_mode: billingForm.billing_mode }
+    const body = { billing_mode: billingForm.billing_mode, fail_charge_policy: billingForm.fail_charge_policy || 'waive' }
     if (billingForm.grace_days !== '') body.grace_days = Number(billingForm.grace_days)
     else body.grace_days = null
     await api.updateTenantBilling(billingForm.id, body)

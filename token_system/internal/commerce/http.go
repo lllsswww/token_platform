@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+
+	"github.com/shopspring/decimal"
 )
 
 type HTTPAPI struct {
@@ -381,6 +383,28 @@ func (h *HTTPAPI) billItem(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			out = h.Svc.withRecon(r.Context(), out)
+			writeJSON(w, http.StatusOK, out.ToDTO())
+			return
+		case "adjust":
+			var in struct {
+				Amount string `json:"amount"`
+				Reason string `json:"reason"`
+			}
+			if err := decodeJSON(r, &in); err != nil {
+				writeErr(w, http.StatusBadRequest, "INVALID_REQUEST", "invalid json")
+				return
+			}
+			amt, err := decimal.NewFromString(strings.TrimSpace(in.Amount))
+			if err != nil || amt.IsNegative() {
+				writeErr(w, http.StatusBadRequest, "INVALID_REQUEST", "invalid amount")
+				return
+			}
+			out, err := h.Svc.AdjustBill(r.Context(), no, amt, in.Reason)
+			if err != nil {
+				code, name, msg := MapError(err)
+				writeErr(w, code, name, msg)
+				return
+			}
 			writeJSON(w, http.StatusOK, out.ToDTO())
 			return
 		}

@@ -427,7 +427,7 @@ func (s *Store) InsertBill(ctx context.Context, tx *sql.Tx, b Bill) error {
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		b.BillNo, b.TenantID, b.BillingCycle, b.PeriodStart, b.PeriodEnd, b.Currency,
 		b.TokenCost.StringFixed(8), b.ComputeCost.StringFixed(8), b.StorageCost.StringFixed(8), b.NetworkCost.StringFixed(8),
-		b.TotalAmount.StringFixed(8), b.Status, nullTime(b.HasDue, b.DueAt), b.ReconciliationStatus, InvoiceNone)
+		b.TotalAmount.StringFixed(8), b.Status, nullTime(b.HasDue, b.DueAt), b.ReconciliationStatus, invoiceOrNone(b.InvoiceStatus))
 	if err != nil {
 		return err
 	}

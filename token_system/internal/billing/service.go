@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 	"time"
 
@@ -376,10 +377,119 @@ func (s *Service) Charge(ctx context.Context, in ChargeReq) error {
 	}); err != nil {
 		return err
 	}
+	if result.Gap.GreaterThan(zero) {
+		collected := zero
+		if _, err := tx.ExecContext(ctx, `SAVEPOINT gap_collect`); err != nil {
+			return err
+		}
+		taken, err := s.collectGapTx(ctx, tx, hold, result.Gap)
+		if err != nil {
+			if _, rbErr := tx.ExecContext(ctx, `ROLLBACK TO SAVEPOINT gap_collect`); rbErr != nil {
+				return rbErr
+			}
+			log.Printf("settlement gap left on anomaly request_id=%s: %v", hold.RequestID, err)
+		} else {
+			collected = taken
+		}
+		if _, err := tx.ExecContext(ctx, `RELEASE SAVEPOINT gap_collect`); err != nil {
+			return err
+		}
+		unpaid := result.Gap.Sub(collected)
+		if unpaid.IsNegative() {
+			unpaid = zero
+		}
+		status := AnomalyPending
+		if !unpaid.GreaterThan(zero) {
+			status = AnomalySettled
+		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE billing_anomaly SET gap = ?, status = ? WHERE request_id = ?`,
+			unpaid.StringFixed(8), status, hold.RequestID); err != nil {
+			return err
+		}
+	}
 	if err := s.Store.AddSettled(ctx, tx, hold.TenantID, accModel, start, result.BillableTokens); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+// collectGapTx books the amount above the freeze when gift, bundle, or remaining
+// cash/credit can cover it. Whatever is left stays on billing_anomaly.
+func (s *Service) collectGapTx(ctx context.Context, tx *sql.Tx, hold Hold, gap decimal.Decimal) (decimal.Decimal, error) {
+	if gap.LessThanOrEqual(zero) {
+		return zero, nil
+	}
+	var status, available, frozen, currency, limit, mode string
+	err := tx.QueryRowContext(ctx, `
+		SELECT a.status, a.available_credit, a.frozen_credit, a.currency,
+		       IFNULL(a.credit_limit, 0), IFNULL(t.billing_mode, 'prepaid')
+		FROM accounts a
+		JOIN tenant t ON t.id = a.tenant_id
+		WHERE a.account_id = ?
+		FOR UPDATE`, hold.AccountID).Scan(&status, &available, &frozen, &currency, &limit, &mode)
+	if err != nil {
+		return zero, err
+	}
+	if status != AccountActive {
+		return zero, nil
+	}
+	room := dec(available).Sub(dec(frozen)).Add(FreezeCreditRoom(mode, dec(limit)))
+	var walletSum string
+	if err := tx.QueryRowContext(ctx, `
+		SELECT COALESCE(SUM(remaining), 0)
+		FROM credit_wallet
+		WHERE tenant_id = ? AND status = ? AND currency = ? AND remaining > 0 AND expire_at > ?
+		FOR UPDATE`, hold.TenantID, WalletActive, strings.ToUpper(strings.TrimSpace(currency)), s.now()).Scan(&walletSum); err != nil {
+		return zero, err
+	}
+	take := CollectableAmount(gap, dec(walletSum), room)
+	if take.LessThanOrEqual(zero) {
+		return zero, nil
+	}
+	plan, err := s.deduct().Split(ctx, tx, hold.TenantID, take, s.now())
+	if err != nil {
+		return zero, err
+	}
+	if plan.Cash.GreaterThan(zero) {
+		res, err := tx.ExecContext(ctx, `
+			UPDATE accounts
+			SET available_credit = available_credit - ?, version = version + 1
+			WHERE account_id = ? AND status = ? AND available_credit - frozen_credit + ? >= ?`,
+			plan.Cash.StringFixed(8), hold.AccountID, AccountActive, FreezeCreditRoom(mode, dec(limit)).StringFixed(8), plan.Cash.StringFixed(8))
+		if err != nil {
+			return zero, err
+		}
+		n, _ := res.RowsAffected()
+		if n == 0 {
+			return zero, fmt.Errorf("account cannot cover settlement gap for hold %s", hold.HoldID)
+		}
+	}
+	if plan.Total().LessThanOrEqual(zero) {
+		return zero, nil
+	}
+	detail, err := json.Marshal(RatingDetail{
+		Lines: []RatingLine{{
+			Meter:      "settlement_gap",
+			Quantity:   0,
+			UnitPrice:  plan.Total().StringFixed(8),
+			TierCoef:   "1.00000000",
+			TimeCoef:   "1.00000000",
+			ListAmount: plan.Total().StringFixed(8),
+			Unit:       "amount",
+		}},
+		ListAmount: plan.Total().StringFixed(8),
+		CostReal:   plan.Total().StringFixed(8),
+	})
+	if err != nil {
+		return zero, err
+	}
+	if err := insertSplitLedgers(ctx, tx, hold.AccountID, hold.TenantID, gapRequestID(hold.RequestID), hold.HoldID, currency, 0, 0, 0, plan, chargeMeta{
+		RatingDetail: detail,
+	}); err != nil {
+		return zero, err
+	}
+	return plan.Total(), nil
 }
 
 type finishOpts struct {
@@ -540,25 +650,71 @@ func (s *Service) ChargeFromUsage(ctx context.Context, requestID string) error {
 		if !isNoRows(err) {
 			return err
 		}
-		return s.chargeResourceUsage(ctx, requestID, fact)
+		if err := s.chargeResourceUsage(ctx, requestID, fact); err != nil {
+			return err
+		}
+		s.recordUpstreamCost(ctx, fact)
+		return nil
 	}
-	kind, reason := settleFromUsage(fact, hold)
+	policy, err := s.Store.FailChargePolicy(ctx, hold.TenantID)
+	if err != nil && !isNoRows(err) {
+		return err
+	}
+	kind, reason := settleFromUsage(fact, hold, policy)
+	billed := fact
+	if kind == settleCharge && NormalizeFailChargePolicy(policy) == FailChargeInputOnly && !usageStatusOK(fact.StatusCode) {
+		billed = inputOnlyFact(fact)
+	}
+	var settleErr error
 	switch kind {
 	case settleRelease:
-		_, err := s.Release(ctx, ReleaseReq{RequestID: requestID, Reason: reason})
-		return err
+		_, settleErr = s.Release(ctx, ReleaseReq{RequestID: requestID, Reason: reason})
 	case settleCharge:
-		return s.Charge(ctx, ChargeReq{
+		settleErr = s.Charge(ctx, ChargeReq{
 			RequestID:        requestID,
 			TenantID:         hold.TenantID,
-			Model:            fact.Model,
-			PromptTokens:     fact.PromptTokens,
-			CompletionTokens: fact.CompletionTokens,
-			Extra:            fact.Extra,
-			OccurredAt:       fact.CreatedAt,
+			Model:            billed.Model,
+			PromptTokens:     billed.PromptTokens,
+			CompletionTokens: billed.CompletionTokens,
+			Extra:            billed.Extra,
+			OccurredAt:       billed.CreatedAt,
 		})
-	default:
-		return nil
+	}
+	if settleErr != nil {
+		return settleErr
+	}
+	s.recordUpstreamCost(ctx, fact)
+	return nil
+}
+
+func (s *Service) recordUpstreamCost(ctx context.Context, fact UsageFact) {
+	if s == nil || s.Store == nil || fact.ChannelID <= 0 || strings.TrimSpace(fact.RequestID) == "" {
+		return
+	}
+	inPrice, outPrice, ok, err := s.Store.RouteCostPrices(ctx, fact.TenantID, fact.ChannelID, fact.Model)
+	if err != nil {
+		log.Printf("upstream cost price request_id=%s: %v", fact.RequestID, err)
+		return
+	}
+	if !ok {
+		return
+	}
+	amt := UpstreamTokenCost(fact.PromptTokens, fact.CompletionTokens, inPrice, outPrice)
+	if amt.LessThanOrEqual(zero) {
+		return
+	}
+	if err := s.Store.InsertUpstreamCost(ctx, UpstreamCostRow{
+		RequestID:  fact.RequestID,
+		TenantID:   fact.TenantID,
+		ChannelID:  fact.ChannelID,
+		Model:      fact.Model,
+		InputTok:   fact.PromptTokens,
+		OutputTok:  fact.CompletionTokens,
+		Amount:     amt,
+		Currency:   DefaultCurrency,
+		OccurredAt: fact.CreatedAt,
+	}); err != nil {
+		log.Printf("upstream cost request_id=%s: %v", fact.RequestID, err)
 	}
 }
 
@@ -572,22 +728,6 @@ const (
 
 func usageStatusOK(code int) bool {
 	return code >= 200 && code < 400
-}
-
-// settleFromUsage decides Charge vs Release from the usage event.
-// Failed events never Charge. Incomplete 0-token events only Release.
-// Client disconnect after 200 with captured tokens still Charges.
-func settleFromUsage(fact UsageFact, hold Hold) (usageSettle, string) {
-	if hold.Status != HoldActive {
-		return settleSkip, ""
-	}
-	if !usageStatusOK(fact.StatusCode) {
-		return settleRelease, "upstream_failed"
-	}
-	if fact.UsageIncomplete && fact.PromptTokens+fact.CompletionTokens == 0 {
-		return settleRelease, "usage_incomplete"
-	}
-	return settleCharge, ""
 }
 
 func (s *Service) chargeResourceUsage(ctx context.Context, requestID string, fact UsageFact) error {

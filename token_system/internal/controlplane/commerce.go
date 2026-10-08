@@ -196,6 +196,15 @@ func (s *Server) reconcileBill(c *gin.Context) {
 	s.proxyBillingPost(c, "/internal/v1/bills/"+c.Param("no")+"/reconcile", map[string]any{})
 }
 
+func (s *Server) adjustBill(c *gin.Context) {
+	var in map[string]any
+	if err := c.ShouldBindJSON(&in); err != nil {
+		fail(c, http.StatusBadRequest, "invalid json")
+		return
+	}
+	s.proxyBillingPost(c, "/internal/v1/bills/"+c.Param("no")+"/adjust", in)
+}
+
 func (s *Server) proxyBillingItem(c *gin.Context, path string, scoped bool) {
 	cli := s.requireBilling(c)
 	if cli == nil {

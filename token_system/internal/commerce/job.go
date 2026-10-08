@@ -59,6 +59,11 @@ func (j *Job) tick(ctx context.Context) {
 	if n > 0 {
 		log.Printf("billing job issued %d period bill(s)", n)
 	}
+	if costs, err := j.Svc.GenerateCostBills(ctx, time.Now()); err != nil {
+		log.Printf("billing cost bills: %v", err)
+	} else if costs > 0 {
+		log.Printf("billing job issued %d upstream cost bill(s)", costs)
+	}
 	if overdue, err := j.Svc.EvaluateOverdue(ctx, time.Now()); err != nil {
 		log.Printf("billing overdue: %v", err)
 	} else if overdue > 0 {

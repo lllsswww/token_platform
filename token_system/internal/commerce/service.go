@@ -735,7 +735,7 @@ func (s *Service) GenerateBill(ctx context.Context, in GenerateBillIn) (Bill, er
 		TotalAmount:          total,
 		Status:               status,
 		ReconciliationStatus: ReconPending,
-		InvoiceStatus:        InvoiceNone,
+		InvoiceStatus:        invoiceForStatus(status),
 		Lines:                make([]BillLine, 0, len(byModel)),
 	}
 	if status == BillBilled {
@@ -830,6 +830,7 @@ func (s *Service) withRecon(ctx context.Context, b Bill) Bill {
 	if b.BillNo == "" {
 		return b
 	}
+	b.Adjustments, b.AdjustmentTotal = s.Store.ListAdjustments(ctx, b.BillNo)
 	b.Recon = s.ReconcileBill(ctx, b.BillNo)
 	b.ReconciliationStatus = b.Recon.Status
 	s.attachRatings(ctx, &b)
@@ -898,6 +899,10 @@ func (s *Service) computeRecon(ctx context.Context, b Bill) ReconSnapshot {
 	if amtGap.GreaterThan(s.gapLimit()) || tokGap != 0 {
 		status = ReconMismatched
 	}
+	fundsSettled, fundsExpected, fundsGap, fundsStatus := s.fundsRecon(ctx, b)
+	if fundsStatus == ReconMismatched {
+		status = ReconMismatched
+	}
 	return ReconSnapshot{
 		UsageTokens:   usageTok,
 		UsageRequests: usageReq,
@@ -908,13 +913,49 @@ func (s *Service) computeRecon(ctx context.Context, b Bill) ReconSnapshot {
 		TokenGap:      tokGap,
 		Status:        status,
 		Matched:       status == ReconMatched,
+		FundsSettled:  moneyString(fundsSettled),
+		FundsExpected: moneyString(fundsExpected),
+		FundsGap:      moneyString(fundsGap),
+		FundsStatus:   fundsStatus,
 	}
+}
+
+// fundsRecon is the payment-ledger layer. Prepaid bills are statements: the cash
+// already left at Charge time, so this layer is matched. Postpay compares settled
+// bill payments with the original bill amount. Red-letter credits do not rewrite it.
+func (s *Service) fundsRecon(ctx context.Context, b Bill) (settled, expected, gap decimal.Decimal, status string) {
+	expected = b.TotalAmount
+	if billNeedsCollection(b.BillingMode, b.TotalAmount) {
+		_, credited := s.Store.ListAdjustments(ctx, b.BillNo)
+		expected = netDue(b.TotalAmount, credited)
+	}
+	if expected.IsNegative() {
+		expected = decimal.Zero
+	}
+	if !billNeedsCollection(b.BillingMode, b.TotalAmount) {
+		return expected, expected, decimal.Zero, ReconMatched
+	}
+	paid, err := s.Store.SumSettledBillPayments(ctx, b.BillNo)
+	if err != nil {
+		return decimal.Zero, expected, expected, ReconPending
+	}
+	gap = paid.Sub(expected).Abs()
+	switch {
+	case gap.LessThanOrEqual(s.gapLimit()):
+		status = ReconMatched
+	case b.Status != BillPaid && paid.LessThanOrEqual(expected):
+		status = ReconPending
+	default:
+		status = ReconMismatched
+	}
+	return paid, expected, gap, status
 }
 
 func (s *Service) AttachRecon(ctx context.Context, b *Bill) {
 	if b == nil {
 		return
 	}
+	b.Adjustments, b.AdjustmentTotal = s.Store.ListAdjustments(ctx, b.BillNo)
 	b.Recon = s.computeRecon(ctx, *b)
 	if b.Recon.Status != "" {
 		b.ReconciliationStatus = b.Recon.Status
@@ -949,12 +990,27 @@ func (s *Service) CollectBill(ctx context.Context, billNo, psp string) (Payment,
 	if !billNeedsCollection(b.BillingMode, b.TotalAmount) {
 		return Payment{}, fmt.Errorf("%w: 预付账单核对已扣费用，不必再收款", ErrBillPaymentRequired)
 	}
+	_, credited := s.Store.ListAdjustments(ctx, b.BillNo)
+	due := netDue(b.TotalAmount, credited)
+	if !due.GreaterThan(decimal.Zero) {
+		return Payment{}, fmt.Errorf("%w: 红字后没有剩余应收", ErrBillPaymentRequired)
+	}
 	if existing, err := s.Store.LatestBillPayment(ctx, b.BillNo); err == nil {
+		if existing.Settled || existing.Amount.Sub(due).Abs().LessThanOrEqual(s.gapLimit()) {
+			return s.decoratePayment(existing), nil
+		}
+		if !existing.Settled && existing.Status == PayCreated {
+			if err := s.Store.UpdatePaymentAmount(ctx, existing.PaymentNo, due); err != nil {
+				return Payment{}, err
+			}
+			existing.Amount = due
+			return s.decoratePayment(existing), nil
+		}
 		return s.decoratePayment(existing), nil
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return Payment{}, err
 	}
-	if err := s.checkUnverifiedLimit(b.TotalAmount); err != nil {
+	if err := s.checkUnverifiedLimit(due); err != nil {
 		return Payment{}, err
 	}
 	chosen := s.choosePSP(psp)
@@ -968,7 +1024,7 @@ func (s *Service) CollectBill(ctx context.Context, billNo, psp string) (Payment,
 		BillNo:    b.BillNo,
 		TenantID:  b.TenantID,
 		PSP:       chosen,
-		Amount:    b.TotalAmount,
+		Amount:    due,
 		Currency:  b.Currency,
 		Status:    PayCreated,
 	}
@@ -1011,9 +1067,13 @@ func (s *Service) MarkBillPaid(ctx context.Context, billNo string) (Bill, error)
 		return Bill{}, ErrBillNotBilled
 	}
 	if billNeedsCollection(b.BillingMode, b.TotalAmount) {
-		pay, err := s.Store.SettledBillPayment(ctx, b.BillNo)
-		if err != nil || pay.Amount.LessThan(b.TotalAmount) {
-			return Bill{}, fmt.Errorf("%w: 后付账单要先在支付单里收齐金额，才能标成已支付", ErrBillPaymentRequired)
+		_, credited := s.Store.ListAdjustments(ctx, b.BillNo)
+		due := netDue(b.TotalAmount, credited)
+		if due.GreaterThan(decimal.Zero) {
+			paid, err := s.Store.SumSettledBillPayments(ctx, b.BillNo)
+			if err != nil || paid.Add(s.gapLimit()).LessThan(due) {
+				return Bill{}, fmt.Errorf("%w: 后付账单要先在支付单里收齐金额，才能标成已支付", ErrBillPaymentRequired)
+			}
 		}
 	}
 	if err := s.Store.MarkBillPaid(ctx, billNo, s.now()); err != nil {

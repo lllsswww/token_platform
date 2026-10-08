@@ -13,7 +13,7 @@
     <article class="hero-card">
       <div class="stat-kicker">结算方式</div>
       <div class="hero-money">{{ guide.tenant.billing_mode_label }}</div>
-      <p class="muted tiny">{{ guide.tenant.settlement_currency }} · {{ statusLabel(guide.tenant.status) }}</p>
+      <p class="muted tiny">{{ guide.tenant.settlement_currency }} · {{ statusLabel(guide.tenant.status) }} · {{ guide.tenant.fail_charge_label || '失败免计费' }}</p>
     </article>
     <article class="hero-card">
       <div class="stat-kicker">出账周期</div>

@@ -47,7 +47,7 @@ func TestTenantConsumptionPassesAudience(t *testing.T) {
 		DataScope:    auth.DataScope{Type: "tenant", TenantID: &tid},
 	}
 	r := testCP(ident, "secret1")
-	cks := loginCookie(t, r, ident.User.Name, "secret1")
+	cks := loginEntry(t, r, ident.User.Name, "secret1", "portal")
 	for _, path := range []string{"/api/v1/recharges", "/api/v1/orders"} {
 		w := doJSON(r, http.MethodPost, path, `{"tenant_id":1,"amount":"10","psp":"wechat"}`, cks)
 		if w.Code == http.StatusForbidden {
@@ -71,7 +71,7 @@ func TestTenantCannotRunConsoleWrites(t *testing.T) {
 		DataScope: auth.DataScope{Type: "tenant", TenantID: &tid},
 	}
 	r := testCP(ident, "secret1")
-	cks := loginCookie(t, r, ident.User.Name, "secret1")
+	cks := loginEntry(t, r, ident.User.Name, "secret1", "portal")
 	for _, call := range []struct{ method, path, body string }{
 		{http.MethodPost, "/api/v1/payments/1/refund", `{}`},
 		{http.MethodPost, "/api/v1/payments/1/sandbox-pay", `{}`},

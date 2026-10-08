@@ -23,6 +23,8 @@ CREATE TABLE IF NOT EXISTS model_route (
   priority INT NULL,
   tenant_id BIGINT NULL,
   cost_coef DECIMAL(20,8) NULL,
+  cost_input_price DECIMAL(20,8) NULL,
+  cost_output_price DECIMAL(20,8) NULL,
   tenant_key BIGINT AS (IFNULL(tenant_id, 0)) STORED,
   created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
@@ -45,6 +47,7 @@ CREATE TABLE IF NOT EXISTS tenant (
   status_reason VARCHAR(16) NULL,
   kind VARCHAR(16) NOT NULL DEFAULT 'enterprise',
   kyc_status VARCHAR(16) NOT NULL DEFAULT 'none',
+  fail_charge_policy VARCHAR(16) NOT NULL DEFAULT 'waive',
   created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
@@ -541,6 +544,47 @@ CREATE TABLE IF NOT EXISTS billing_record_line (
   token_cost DECIMAL(20,8) NOT NULL DEFAULT 0,
   INDEX idx_bill_line (bill_no),
   CONSTRAINT fk_bill_line_bill FOREIGN KEY (bill_no) REFERENCES billing_record (bill_no)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- Red-letter credits against an issued bill. The original billing_record amount stays put.
+CREATE TABLE IF NOT EXISTS billing_adjustment (
+  adjustment_no VARCHAR(64) PRIMARY KEY,
+  bill_no VARCHAR(64) NOT NULL,
+  tenant_id BIGINT NOT NULL,
+  amount DECIMAL(20,8) NOT NULL,
+  reason VARCHAR(255) NOT NULL,
+  invoice_status VARCHAR(16) NOT NULL DEFAULT 'red',
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  INDEX idx_bill_adj (bill_no),
+  CONSTRAINT fk_bill_adj_bill FOREIGN KEY (bill_no) REFERENCES billing_record (bill_no)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- Vendor cost of one settled call. Not a customer charge. Prices come from model_route.
+CREATE TABLE IF NOT EXISTS upstream_cost (
+  request_id VARCHAR(64) PRIMARY KEY,
+  tenant_id BIGINT NOT NULL,
+  channel_id BIGINT NOT NULL DEFAULT 0,
+  model VARCHAR(128) NOT NULL,
+  input_tokens BIGINT NOT NULL DEFAULT 0,
+  output_tokens BIGINT NOT NULL DEFAULT 0,
+  amount DECIMAL(20,8) NOT NULL DEFAULT 0,
+  currency VARCHAR(8) NOT NULL DEFAULT 'CNY',
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  INDEX idx_upstream_cost_channel_created (channel_id, created_at),
+  INDEX idx_upstream_cost_tenant_created (tenant_id, created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS cost_bill (
+  cost_bill_no VARCHAR(64) PRIMARY KEY,
+  channel_id BIGINT NOT NULL DEFAULT 0,
+  period_start DATETIME(3) NOT NULL,
+  period_end DATETIME(3) NOT NULL,
+  currency VARCHAR(8) NOT NULL DEFAULT 'CNY',
+  amount DECIMAL(20,8) NOT NULL DEFAULT 0,
+  vendor_amount DECIMAL(20,8) NULL,
+  reconciliation_status VARCHAR(16) NOT NULL DEFAULT 'pending',
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  UNIQUE KEY uk_cost_bill_channel_period (channel_id, period_start, period_end)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE IF NOT EXISTS idempotency_record (

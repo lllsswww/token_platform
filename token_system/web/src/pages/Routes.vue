@@ -10,7 +10,7 @@
     </div>
 
     <form v-if="editing" class="inset-form" @submit.prevent="save">
-      <div class="hint-row">同一对外模型可以挂多条渠道。权重只参与加权轮询。租户留空是公共池，填写后仅该租户能走到这条渠道。成本系数只给成本选路用，不是客户售价。渠道「下架」会使该模型在校验闸返回 MODEL_OFFLINE，不是探活失败。</div>
+      <div class="hint-row">同一对外模型可以挂多条渠道。权重只参与加权轮询。租户留空是公共池，填写后仅该租户能走到这条渠道。成本系数只给成本选路用，不是客户售价。上游单价是元/百万 tokens，只进入成本账单。渠道「下架」会使该模型在校验闸返回 MODEL_OFFLINE，不是探活失败。</div>
       <div class="grid2">
         <div>
           <label>对外模型名 public_model</label>
@@ -43,6 +43,14 @@
           <label>成本系数 cost_coef</label>
           <input v-model="form.cost_coef" type="number" min="0" step="any" placeholder="空 = 不参与成本选路" />
         </div>
+        <div>
+          <label>上游输入单价（元 / 百万 tokens）</label>
+          <input v-model="form.cost_input_price" type="number" min="0" step="any" placeholder="空 = 这条映射不计上游成本" />
+        </div>
+        <div>
+          <label>上游输出单价（元 / 百万 tokens）</label>
+          <input v-model="form.cost_output_price" type="number" min="0" step="any" placeholder="空 = 输出不计成本" />
+        </div>
       </div>
       <div class="actions" style="margin-top: 14px;">
         <button class="btn secondary" type="button" @click="editing = false">取消</button>
@@ -71,6 +79,7 @@
             <th>流量份额</th>
             <th>租户</th>
             <th>成本系数</th>
+            <th>上游单价</th>
             <th>状态</th>
             <th v-if="canWrite">操作</th>
           </tr>
@@ -107,6 +116,7 @@
             </td>
             <td>{{ tenantText(item) }}</td>
             <td class="mono">{{ item.cost_coef == null ? '—' : item.cost_coef }}</td>
+            <td class="mono tiny">{{ upstreamPriceText(item) }}</td>
             <td><span class="badge" :class="item.status === 'enabled' ? 'on' : 'off'">{{ item.status === 'enabled' ? '启用' : '停用' }}</span></td>
             <td v-if="canWrite">
               <button class="btn link" type="button" @click="startEdit(item)">编辑</button>
@@ -126,6 +136,7 @@ import { hasCap } from '../auth'
 import Can from '../components/Can.vue'
 import SearchSelect from '../components/SearchSelect.vue'
 import { channelOptions } from '../select-options'
+import { fromMillionPrice, toMillionPrice } from '../token-price'
 
 const items = ref([])
 const channels = ref([])
@@ -149,7 +160,22 @@ function emptyForm() {
     weight: 1,
     tenant_id: '',
     cost_coef: '',
+    cost_input_price: '',
+    cost_output_price: '',
   }
+}
+
+function upstreamPriceText(item) {
+  const inn = item.cost_input_price ? toMillionPrice(item.cost_input_price) : ''
+  const out = item.cost_output_price ? toMillionPrice(item.cost_output_price) : ''
+  if (!inn && !out) return '—'
+  return `入 ${inn || '0'} / 出 ${out || '0'}`
+}
+
+function storedPrice(listed) {
+  const s = String(listed ?? '').trim()
+  if (!s) return null
+  return fromMillionPrice(s)
 }
 
 function tenantText(item) {
@@ -247,6 +273,8 @@ function startEdit(item) {
     weight: item.weight || 1,
     tenant_id: item.tenant_id || '',
     cost_coef: item.cost_coef == null ? '' : item.cost_coef,
+    cost_input_price: item.cost_input_price ? toMillionPrice(item.cost_input_price) : '',
+    cost_output_price: item.cost_output_price ? toMillionPrice(item.cost_output_price) : '',
   })
   editing.value = true
 }
@@ -266,6 +294,8 @@ async function save() {
       weight: Number(form.weight) || 1,
       tenant_id: tenantID === '' || Number(tenantID) <= 0 ? null : Number(tenantID),
       cost_coef: coef === '' || Number.isNaN(Number(coef)) ? null : Number(coef),
+      cost_input_price: storedPrice(form.cost_input_price),
+      cost_output_price: storedPrice(form.cost_output_price),
     }
     if (form.id) await api.updateRoute(form.id, body)
     else await api.createRoute(body)
@@ -291,6 +321,8 @@ async function persistWeight(item, weight) {
       weight: next,
       tenant_id: item.tenant_id || null,
       cost_coef: item.cost_coef == null ? null : item.cost_coef,
+      cost_input_price: item.cost_input_price || null,
+      cost_output_price: item.cost_output_price || null,
     })
     item.weight = next
   } catch (e) {

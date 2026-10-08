@@ -495,6 +495,27 @@ func TestPhase13AdminAuditTable(t *testing.T) {
 	}
 }
 
+func TestMixedBillingSettlementColumns(t *testing.T) {
+	tenant := tableDDL(schemaSQL, "tenant")
+	if !strings.Contains(tenant, "fail_charge_policy") {
+		t.Fatal("tenant missing fail_charge_policy")
+	}
+	route := tableDDL(schemaSQL, "model_route")
+	for _, col := range []string{"cost_input_price", "cost_output_price"} {
+		if !strings.Contains(route, col) {
+			t.Fatalf("model_route missing %s", col)
+		}
+	}
+	for _, name := range []string{"billing_adjustment", "upstream_cost", "cost_bill"} {
+		if tableDDL(schemaSQL, name) == "" {
+			t.Fatalf("%s missing", name)
+		}
+	}
+	if strings.Contains(strings.ToLower(tableDDL(schemaSQL, "usage_event")), "cost_amount") {
+		t.Fatal("usage_event must stay free of cost_amount")
+	}
+}
+
 func TestPhase25ModelRouteTenantPackage(t *testing.T) {
 	body := tableDDL(schemaSQL, "model_route")
 	if body == "" {

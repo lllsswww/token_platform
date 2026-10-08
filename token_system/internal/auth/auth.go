@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 )
 
 var ErrInvalidCredentials = errors.New("invalid credentials")
@@ -40,6 +41,19 @@ func (id Identity) Has(code string) bool {
 		}
 	}
 	return false
+}
+
+// AllowsEntry reports whether this identity may use the console or the customer portal.
+// Platform operators use the console. Tenant accounts use the portal.
+func AllowsEntry(entry string, ident Identity) bool {
+	switch strings.ToLower(strings.TrimSpace(entry)) {
+	case "console":
+		return ident.DataScope.Type == "platform"
+	case "portal":
+		return ident.DataScope.Type == "tenant"
+	default:
+		return false
+	}
 }
 
 func (id Identity) TenantScoped() (tenantID int64, ok bool) {

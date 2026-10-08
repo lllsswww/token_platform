@@ -145,6 +145,7 @@
           <button type="button" class="auth-link" @click="goView('login')">主账号登录</button>
         </template>
         <template v-if="view === 'login' || view === 'employee'">
+          <p class="auth-quiet">刷新或重新打开页面后需要重新登录</p>
           <p v-if="!portalEntry" class="auth-quiet">忘记密码请联系平台管理员</p>
           <button v-else type="button" class="auth-link" :aria-expanded="forgotOpen" @click="forgotOpen = !forgotOpen">忘记密码</button>
           <button type="button" class="auth-link" @click="helpOpen = !helpOpen">{{ helpOpen ? '收起' : '登录遇到困难' }}</button>
@@ -168,6 +169,7 @@ import { computed, defineComponent, h, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api } from '../api'
 import { applyIdentity } from '../auth'
+import { menuVisible, pageByPath } from '../ui-registry'
 
 const ArrowIcon = defineComponent({
   name: 'ArrowIcon',
@@ -285,11 +287,27 @@ function loginError(e) {
   if (e.code === 'INVITE_USED') return '邀请已经使用过'
   if (e.code === 'DOMAIN_UNVERIFIED') return '这个邮箱域尚未验证，不能注册'
   if (e.code === 'DOMAIN_CONFLICT') return '企业邮箱域冲突'
+  if (e.code === 'WRONG_ENTRY') return wrongEntryText()
   if (e.message === 'invalid credentials') return '账号或密码不正确'
   if (e.message === 'invalid email') return '请填写有效邮箱'
   if (e.message === 'tenant_name is required') return '请填写租户名称'
   if (e.message === 'password must be at least 6 characters') return '密码至少 6 位'
   return e.message
+}
+
+function wrongEntryText() {
+  return portalEntry.value ? '平台账号请从管理控制台登录' : '客户账号请从客户门户登录'
+}
+
+function afterLoginPath(data) {
+  const raw = route.query.redirect
+  const scope = data?.data_scope?.type
+  if (typeof raw === 'string' && raw.startsWith('/') && !raw.startsWith('//')) {
+    const path = raw.split('?')[0]
+    const page = pageByPath(path)
+    if (page && menuVisible(page, scope)) return raw
+  }
+  return '/home'
 }
 
 function applyFailure(e) {
@@ -348,12 +366,13 @@ async function submit() {
   errorCode.value = ''
   notice.value = ''
   try {
-    const data = await api.login({ name: name.value, password: password.value })
+    const data = await api.login({
+      name: name.value,
+      password: password.value,
+      entry: portalEntry.value ? 'portal' : 'console',
+    })
     applyIdentity(data)
-    const dest = typeof route.query.redirect === 'string' && route.query.redirect.startsWith('/') && !route.query.redirect.startsWith('//')
-      ? route.query.redirect
-      : '/home'
-    router.replace(dest)
+    router.replace(afterLoginPath(data))
   } catch (e) {
     applyFailure(e)
   } finally {
@@ -385,6 +404,9 @@ function applyQuery() {
   if (code === 'sso') {
     error.value = '企业登录失败'
     errorCode.value = 'sso'
+  } else if (code === 'wrong_entry') {
+    error.value = wrongEntryText()
+    errorCode.value = 'WRONG_ENTRY'
   } else if (code === 'member_pending') {
     notice.value = '账号已登记，等待企业管理员启用后再登录'
     errorCode.value = 'MEMBER_PENDING'

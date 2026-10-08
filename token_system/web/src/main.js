@@ -54,7 +54,7 @@ import Inbox from './pages/Inbox.vue'
 import NotifySubscriptions from './pages/NotifySubscriptions.vue'
 import NotifyDeliveries from './pages/NotifyDeliveries.vue'
 import { api } from './api'
-import { session, applyIdentity, clearSession, hasAny, loginPath, setLoginSurface } from './auth'
+import { session, applyIdentity, clearSession, hasAny, loginPath, setLoginSurface, takeLandCookie, entryMatchesSession } from './auth'
 import { firstAllowedPath, menuVisible, pageByPath } from './ui-registry'
 import './styles.css'
 
@@ -118,16 +118,31 @@ const router = createRouter({
   ],
 })
 
+let bootPromise = null
+
 async function ensureSession() {
   if (session.loaded) return
-  try {
-    const data = await api.me()
-    applyIdentity(data)
-  } catch {
+  if (!bootPromise) bootPromise = bootSession()
+  await bootPromise
+}
+
+async function bootSession() {
+  const landed = takeLandCookie()
+  if (landed) {
+    try {
+      applyIdentity(await api.me())
+    } catch {
+      clearSession()
+    }
+  } else {
+    try {
+      await api.logout()
+    } catch {
+      /* drop any cookie the browser still holds */
+    }
     clearSession()
-  } finally {
-    session.loaded = true
   }
+  session.loaded = true
 }
 
 router.beforeEach(async (to) => {
@@ -135,6 +150,16 @@ router.beforeEach(async (to) => {
   if (to.meta.login) setLoginSurface(to.meta.login)
   if (to.meta.public) {
     if (to.meta.login && session.user) {
+      if (!entryMatchesSession(to.meta.login)) {
+        try {
+          await api.logout()
+        } catch {
+          /* still show this entrance */
+        }
+        clearSession()
+        session.loaded = true
+        return true
+      }
       return { path: firstAllowedPath() }
     }
     return true

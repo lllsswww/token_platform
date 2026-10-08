@@ -221,10 +221,12 @@ func (s *Store) UsageByRequest(ctx context.Context, requestID string) (prompt, c
 }
 
 type UsageFact struct {
+	RequestID        string
 	PromptTokens     int64
 	CompletionTokens int64
 	TotalTokens      int64
 	Model            string
+	ChannelID        int64
 	SKUCode          string
 	ResourceID       string
 	TenantID         int64
@@ -240,11 +242,12 @@ func (s *Store) UsageFact(ctx context.Context, requestID string) (UsageFact, err
 	var extra sql.NullString
 	var incomplete int
 	err := s.DB.QueryRowContext(ctx, `
-		SELECT prompt_tokens, completion_tokens, total_tokens, model, IFNULL(sku_code, ''), IFNULL(resource_id, ''),
+		SELECT prompt_tokens, completion_tokens, total_tokens, model, IFNULL(channel_id, 0), IFNULL(sku_code, ''), IFNULL(resource_id, ''),
 		       tenant_id, extra_usage, status_code, usage_incomplete, created_at
 		FROM usage_event WHERE request_id = ?`, requestID).Scan(
-		&f.PromptTokens, &f.CompletionTokens, &f.TotalTokens, &model, &sku, &resource,
+		&f.PromptTokens, &f.CompletionTokens, &f.TotalTokens, &model, &f.ChannelID, &sku, &resource,
 		&f.TenantID, &extra, &f.StatusCode, &incomplete, &f.CreatedAt)
+	f.RequestID = requestID
 	if err != nil {
 		return UsageFact{}, err
 	}
@@ -351,15 +354,16 @@ func (s *Store) SumChargesByKind(ctx context.Context, tenantID int64, start, end
 
 func (s *Store) SumChargesByModel(ctx context.Context, tenantID int64, start, end time.Time) ([]ChargeAgg, error) {
 	rows, err := s.DB.QueryContext(ctx, `
-		SELECT model, COALESCE(SUM(amount), 0), COALESCE(SUM(tok), 0), COUNT(*)
+		SELECT model, COALESCE(SUM(amount), 0), COALESCE(SUM(tok), 0), COALESCE(SUM(req), 0)
 		FROM (
 			SELECT IFNULL(NULLIF(IFNULL(h.model, e.model), ''), '(unknown)') AS model,
 			       l.request_id,
 			       SUM(l.amount) AS amount,
-			       MAX(l.input_tokens + l.output_tokens) AS tok
+			       MAX(l.input_tokens + l.output_tokens) AS tok,
+			       MAX(CASE WHEN l.request_id LIKE 'gap:%' THEN 0 ELSE 1 END) AS req
 			FROM ledger l
-			LEFT JOIN holds h ON h.request_id = l.request_id
-			LEFT JOIN usage_event e ON e.request_id = l.request_id
+			LEFT JOIN holds h ON h.request_id = l.request_id OR h.hold_id = l.hold_id
+			LEFT JOIN usage_event e ON e.request_id = IF(l.request_id LIKE 'gap:%', SUBSTRING(l.request_id, 5), l.request_id)
 			WHERE l.tenant_id = ? AND l.type IN (?, ?, ?) AND l.status = ? AND l.created_at >= ? AND l.created_at < ?
 			GROUP BY model, l.request_id
 		) per_request
@@ -882,6 +886,115 @@ func nullID(id int64) any {
 		return nil
 	}
 	return id
+}
+
+func (s *Store) FailChargePolicy(ctx context.Context, tenantID int64) (string, error) {
+	var policy string
+	err := s.DB.QueryRowContext(ctx, `
+		SELECT IFNULL(fail_charge_policy, 'waive') FROM tenant WHERE id = ?`, tenantID).Scan(&policy)
+	if err != nil {
+		return FailChargeWaive, err
+	}
+	return NormalizeFailChargePolicy(policy), nil
+}
+
+func (s *Store) RouteCostPrices(ctx context.Context, tenantID, channelID int64, model string) (input, output decimal.Decimal, ok bool, err error) {
+	model = strings.TrimSpace(model)
+	if channelID <= 0 || model == "" {
+		return zero, zero, false, nil
+	}
+	var inRaw, outRaw sql.NullString
+	err = s.DB.QueryRowContext(ctx, `
+		SELECT cost_input_price, cost_output_price
+		FROM model_route
+		WHERE public_model = ? AND channel_id = ? AND (tenant_id = ? OR tenant_id IS NULL)
+		  AND (cost_input_price IS NOT NULL OR cost_output_price IS NOT NULL)
+		ORDER BY CASE WHEN tenant_id = ? THEN 0 ELSE 1 END, id ASC
+		LIMIT 1`, model, channelID, tenantID, tenantID).Scan(&inRaw, &outRaw)
+	if err != nil {
+		if isNoRows(err) {
+			return zero, zero, false, nil
+		}
+		return zero, zero, false, err
+	}
+	if inRaw.Valid {
+		input = dec(inRaw.String)
+		ok = true
+	}
+	if outRaw.Valid {
+		output = dec(outRaw.String)
+		ok = true
+	}
+	return input, output, ok, nil
+}
+
+type UpstreamCostRow struct {
+	RequestID  string
+	TenantID   int64
+	ChannelID  int64
+	Model      string
+	InputTok   int64
+	OutputTok  int64
+	Amount     decimal.Decimal
+	Currency   string
+	OccurredAt time.Time
+}
+
+func (s *Store) InsertUpstreamCost(ctx context.Context, row UpstreamCostRow) error {
+	if strings.TrimSpace(row.RequestID) == "" || row.Amount.LessThanOrEqual(zero) {
+		return nil
+	}
+	cur := strings.ToUpper(strings.TrimSpace(row.Currency))
+	if cur == "" {
+		cur = DefaultCurrency
+	}
+	at := row.OccurredAt
+	if at.IsZero() {
+		at = time.Now()
+	}
+	_, err := s.DB.ExecContext(ctx, `
+		INSERT IGNORE INTO upstream_cost (
+			request_id, tenant_id, channel_id, model, input_tokens, output_tokens, amount, currency, created_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		row.RequestID, row.TenantID, row.ChannelID, row.Model, row.InputTok, row.OutputTok,
+		row.Amount.StringFixed(8), cur, at)
+	return err
+}
+
+type UpstreamCostSum struct {
+	ChannelID int64
+	Amount    decimal.Decimal
+	Currency  string
+}
+
+func (s *Store) SumUpstreamCostByChannel(ctx context.Context, start, end time.Time) ([]UpstreamCostSum, error) {
+	rows, err := s.DB.QueryContext(ctx, `
+		SELECT channel_id, COALESCE(SUM(amount), 0), MAX(currency)
+		FROM upstream_cost
+		WHERE created_at >= ? AND created_at < ?
+		GROUP BY channel_id`, start, end)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]UpstreamCostSum, 0)
+	for rows.Next() {
+		var row UpstreamCostSum
+		var amt string
+		var cur sql.NullString
+		if err := rows.Scan(&row.ChannelID, &amt, &cur); err != nil {
+			return nil, err
+		}
+		row.Amount = dec(amt)
+		if cur.Valid {
+			row.Currency = cur.String
+		}
+		if row.Currency == "" {
+			row.Currency = DefaultCurrency
+		}
+		out = append(out, row)
+	}
+	return out, rows.Err()
 }
 
 func (s *Store) RatingProfile(ctx context.Context, tenantID int64) (RatingProfile, error) {

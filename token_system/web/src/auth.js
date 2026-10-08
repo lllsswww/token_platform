@@ -63,3 +63,22 @@ export function loginPath() {
 export function isTenantScope() {
   return session.data_scope?.type === 'tenant'
 }
+
+const LAND_COOKIE = 'cp_land'
+
+export function takeLandCookie() {
+  try {
+    const has = document.cookie.split(';').some((part) => part.trim().startsWith(`${LAND_COOKIE}=`))
+    if (has) document.cookie = `${LAND_COOKIE}=; Max-Age=0; path=/`
+    return has
+  } catch {
+    return false
+  }
+}
+
+export function entryMatchesSession(entry) {
+  const tenant = isTenantScope()
+  if (entry === 'portal') return tenant
+  if (entry === 'console') return !tenant && !!session.user
+  return false
+}

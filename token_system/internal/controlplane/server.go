@@ -244,6 +244,7 @@ func (s *Server) Engine() *gin.Engine {
 		priv.POST("/bills/:no/collect", s.requireCap("bill.write"), s.requirePlatformAudience(), s.collectBill)
 		priv.POST("/bills/:no/pay", s.requireCap("bill.write"), s.requirePlatformAudience(), s.markBillPaid)
 		priv.POST("/bills/:no/reconcile", s.requireCap("bill.write"), s.requirePlatformAudience(), s.reconcileBill)
+		priv.POST("/bills/:no/adjust", s.requireCap("bill.write"), s.requirePlatformAudience(), s.adjustBill)
 
 		priv.GET("/compute/pools", s.requireCap("compute.pool.read"), s.listComputePools)
 		priv.POST("/compute/pools", s.requireCap("compute.pool.write"), s.requirePlatformAudience(), s.createComputePool)
@@ -386,13 +387,15 @@ type channelWrite struct {
 }
 
 type routeWrite struct {
-	PublicModel   string   `json:"public_model"`
-	ChannelID     int64    `json:"channel_id"`
-	UpstreamModel string   `json:"upstream_model"`
-	Status        string   `json:"status"`
-	Weight        int      `json:"weight"`
-	TenantID      *int64   `json:"tenant_id"`
-	CostCoef      *float64 `json:"cost_coef"`
+	PublicModel     string   `json:"public_model"`
+	ChannelID       int64    `json:"channel_id"`
+	UpstreamModel   string   `json:"upstream_model"`
+	Status          string   `json:"status"`
+	Weight          int      `json:"weight"`
+	TenantID        *int64   `json:"tenant_id"`
+	CostCoef        *float64 `json:"cost_coef"`
+	CostInputPrice  *string  `json:"cost_input_price"`
+	CostOutputPrice *string  `json:"cost_output_price"`
 }
 
 func (s *Server) toChannelDTO(ch store.Channel) channelDTO {
@@ -584,13 +587,15 @@ func (s *Server) createRoute(c *gin.Context) {
 		return
 	}
 	id, err := s.Store.CreateRoute(store.ModelRoute{
-		PublicModel:   strings.TrimSpace(in.PublicModel),
-		ChannelID:     in.ChannelID,
-		UpstreamModel: strings.TrimSpace(in.UpstreamModel),
-		Status:        normalizeStatus(in.Status),
-		Weight:        in.Weight,
-		TenantID:      routeTenantID(in),
-		CostCoef:      routeCostCoef(in),
+		PublicModel:     strings.TrimSpace(in.PublicModel),
+		ChannelID:       in.ChannelID,
+		UpstreamModel:   strings.TrimSpace(in.UpstreamModel),
+		Status:          normalizeStatus(in.Status),
+		Weight:          in.Weight,
+		TenantID:        routeTenantID(in),
+		CostCoef:        routeCostCoef(in),
+		CostInputPrice:  routePrice(in.CostInputPrice),
+		CostOutputPrice: routePrice(in.CostOutputPrice),
 	})
 	if err != nil {
 		if strings.Contains(err.Error(), "already maps") {
@@ -647,14 +652,16 @@ func (s *Server) updateRoute(c *gin.Context) {
 		return
 	}
 	err := s.Store.UpdateRoute(store.ModelRoute{
-		ID:            id,
-		PublicModel:   strings.TrimSpace(in.PublicModel),
-		ChannelID:     in.ChannelID,
-		UpstreamModel: strings.TrimSpace(in.UpstreamModel),
-		Status:        normalizeStatus(in.Status),
-		Weight:        in.Weight,
-		TenantID:      routeTenantID(in),
-		CostCoef:      routeCostCoef(in),
+		ID:              id,
+		PublicModel:     strings.TrimSpace(in.PublicModel),
+		ChannelID:       in.ChannelID,
+		UpstreamModel:   strings.TrimSpace(in.UpstreamModel),
+		Status:          normalizeStatus(in.Status),
+		Weight:          in.Weight,
+		TenantID:        routeTenantID(in),
+		CostCoef:        routeCostCoef(in),
+		CostInputPrice:  routePrice(in.CostInputPrice),
+		CostOutputPrice: routePrice(in.CostOutputPrice),
 	})
 	if err != nil {
 		if strings.Contains(err.Error(), "already maps") {
@@ -919,7 +926,29 @@ func validateRoute(in routeWrite) error {
 	if in.CostCoef != nil && (*in.CostCoef < 0 || math.IsNaN(*in.CostCoef) || math.IsInf(*in.CostCoef, 0)) {
 		return errors.New("cost_coef must be empty or >= 0")
 	}
+	if _, err := optionalRoutePrice(in.CostInputPrice); err != nil {
+		return errors.New("cost_input_price must be empty or >= 0")
+	}
+	if _, err := optionalRoutePrice(in.CostOutputPrice); err != nil {
+		return errors.New("cost_output_price must be empty or >= 0")
+	}
 	return nil
+}
+
+func optionalRoutePrice(raw *string) (*string, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	s := strings.TrimSpace(*raw)
+	if s == "" {
+		return nil, nil
+	}
+	d, err := billing.ParseMoney(s)
+	if err != nil {
+		return nil, err
+	}
+	out := d.StringFixed(8)
+	return &out, nil
 }
 
 func routeTenantID(in routeWrite) int64 {
@@ -935,6 +964,14 @@ func routeCostCoef(in routeWrite) *float64 {
 	}
 	v := *in.CostCoef
 	return &v
+}
+
+func routePrice(raw *string) *string {
+	out, err := optionalRoutePrice(raw)
+	if err != nil {
+		return nil
+	}
+	return out
 }
 
 var errTenantNotFound = errors.New("tenant not found")

@@ -78,7 +78,7 @@ func TestTenantWriteWithoutCapabilityForbidden(t *testing.T) {
 		DataScope:    auth.DataScope{Type: "tenant", TenantID: &tid},
 	}
 	r := testCP(ident, "secret1")
-	cks := loginCookie(t, r, "tenant@example.com", "secret1")
+	cks := loginEntry(t, r, "tenant@example.com", "secret1", "portal")
 	w := doJSON(r, http.MethodPost, "/api/v1/channels", `{"name":"x","base_url":"http://127.0.0.1:1","credential":"k"}`, cks)
 	if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "channel.write") {
 		t.Fatalf("channel write status=%d body=%s", w.Code, w.Body.String())
@@ -107,7 +107,7 @@ func TestUnverifiedEmailBlocksRecharge(t *testing.T) {
 		RequireVerifiedEmail: true,
 	}
 	r := base.Engine()
-	cks := loginCookie(t, r, ident.User.Name, "secret1")
+	cks := loginEntry(t, r, ident.User.Name, "secret1", "portal")
 	w := doJSON(r, http.MethodPost, "/api/v1/recharges", `{"tenant_id":1,"amount":"10","psp":"wechat"}`, cks)
 	if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "EMAIL_UNVERIFIED") {
 		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())

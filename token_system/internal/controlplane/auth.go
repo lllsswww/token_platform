@@ -13,10 +13,12 @@ import (
 )
 
 const sessionCookie = "cp_sid"
+const landCookie = "cp_land"
 
 type loginBody struct {
 	Name     string `json:"name"`
 	Password string `json:"password"`
+	Entry    string `json:"entry"`
 }
 
 func (s *Server) asSSO() auth.SSO {
@@ -124,12 +126,17 @@ func (s *Server) ssoCallback(c *gin.Context) {
 		c.Redirect(http.StatusFound, auth.WithLoginError(failTo, "sso"))
 		return
 	}
-	if _, err := s.Auth.CurrentUser(c.Request.Context(), p.UserID); err != nil {
+	ident, err := s.Auth.CurrentUser(c.Request.Context(), p.UserID)
+	if err != nil {
 		if errors.Is(err, auth.ErrMemberPending) {
 			c.Redirect(http.StatusFound, "/portal/login?view=employee&error=member_pending")
 			return
 		}
 		c.Redirect(http.StatusFound, auth.WithLoginError(failTo, "sso"))
+		return
+	}
+	if !auth.AllowsEntry(entryFromLoginFail(failTo), ident) {
+		c.Redirect(http.StatusFound, auth.WithLoginError(failTo, "wrong_entry"))
 		return
 	}
 	sid, err := s.Sessions.Create(c.Request.Context(), p.UserID)
@@ -138,6 +145,7 @@ func (s *Server) ssoCallback(c *gin.Context) {
 		return
 	}
 	setSessionCookie(c, sid, int(s.Sessions.TTL().Seconds()))
+	setLandCookie(c)
 	if returnTo == "" {
 		returnTo = "/home"
 	}
@@ -169,6 +177,15 @@ func (s *Server) login(c *gin.Context) {
 			return
 		}
 		fail(c, http.StatusUnauthorized, "invalid credentials")
+		return
+	}
+	entry := strings.ToLower(strings.TrimSpace(in.Entry))
+	if entry != "console" && entry != "portal" {
+		fail(c, http.StatusBadRequest, "invalid entry")
+		return
+	}
+	if !auth.AllowsEntry(entry, ident) {
+		failCode(c, http.StatusForbidden, "wrong entry", "WRONG_ENTRY")
 		return
 	}
 	sid, err := s.Sessions.Create(c.Request.Context(), p.UserID)
@@ -210,12 +227,27 @@ func (s *Server) me(c *gin.Context) {
 	c.JSON(http.StatusOK, ident)
 }
 
+func entryFromLoginFail(failTo string) string {
+	if strings.HasPrefix(strings.TrimSpace(failTo), "/portal") {
+		return "portal"
+	}
+	return "console"
+}
+
 func setSessionCookie(c *gin.Context, sid string, maxAge int) {
 	if maxAge <= 0 {
 		maxAge = 12 * 3600
 	}
 	c.SetSameSite(http.SameSiteLaxMode)
 	c.SetCookie(sessionCookie, sid, maxAge, "/", "", false, true)
+}
+
+// setLandCookie lets the next full page load restore a session that was just
+// created by a browser redirect. Password login stays inside the page and does
+// not set it, so a refresh cannot keep that session.
+func setLandCookie(c *gin.Context) {
+	c.SetSameSite(http.SameSiteLaxMode)
+	c.SetCookie(landCookie, "1", 120, "/", "", false, false)
 }
 
 func clearSessionCookie(c *gin.Context) {

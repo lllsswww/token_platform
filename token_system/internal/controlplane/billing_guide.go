@@ -11,6 +11,13 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+func failChargeLabel(policy string) string {
+	if policy == "input_only" {
+		return "失败只收输入"
+	}
+	return "失败免计费"
+}
+
 func (s *Server) billingGuide(c *gin.Context) {
 	tenantID, scoped := s.scopeTenantID(c)
 	if !scoped {
@@ -65,6 +72,8 @@ func (s *Server) billingGuide(c *gin.Context) {
 			"name":                t.Name,
 			"billing_mode":        t.BillingMode,
 			"billing_mode_label":  mode,
+			"fail_charge_policy":  t.FailChargePolicy,
+			"fail_charge_label":   failChargeLabel(t.FailChargePolicy),
 			"billing_cycle":       t.BillingCycle,
 			"metering_window":     t.MeteringWindow,
 			"settlement_currency": t.SettlementCurrency,
@@ -79,6 +88,10 @@ func (s *Server) billingGuide(c *gin.Context) {
 			"扣费顺序：赠送额度 → 套餐包 → 现金。未用完的免费额度到期作废，不结转到下一账期。",
 			"包月 GPU / 存储 / 网络只覆盖该规格本身。对话 Token 仍按量另计，不会因为买了包月机器而免 Token。",
 			"超出免费额度和套餐包之后，按已发布单价从余额 Freeze / Charge。",
+			"调用失败默认全额释放预冻结、不计费。可改为只收输入 Token，输出不计，多冻的额度退回。",
+			"成功调用按实际用量结算。低于预冻结的差额退回；超出部分在余额或后付信用额度内补扣，补不齐的记入异常。",
+			"账单出具后即作为开票依据。用量争议走红字调整，金额退回余额，不改原账单。",
+			"映射上的上游单价只进成本账单。成本系数仍只用于选路，不是客户售价。",
 		},
 	})
 }

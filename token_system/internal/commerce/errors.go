@@ -28,6 +28,7 @@ var (
 	ErrAmountExceedsUnverified = errors.New("amount exceeds unverified tenant limit")
 	ErrPaymentNotPaid          = errors.New("payment is not paid")
 	ErrInvalidPeriod           = errors.New("invalid billing period")
+	ErrAdjustmentExceedsBill   = errors.New("adjustment exceeds the remaining bill amount")
 )
 
 func MapError(err error) (int, string, string) {
@@ -46,7 +47,7 @@ func MapError(err error) (int, string, string) {
 		return http.StatusBadRequest, httperr.CodeInsufficientInventory, err.Error()
 	case errors.Is(err, catalog.ErrOffShelf):
 		return http.StatusBadRequest, httperr.CodeSKUOffShelf, err.Error()
-	case errors.Is(err, ErrInvalidAmount), errors.Is(err, ErrTenantRequired), errors.Is(err, ErrInvalidPeriod), errors.Is(err, ErrBillNotBilled), errors.Is(err, ErrBillPaymentRequired), errors.Is(err, ErrAmountExceedsUnverified), errors.Is(err, ErrPaymentNotPaid):
+	case errors.Is(err, ErrInvalidAmount), errors.Is(err, ErrTenantRequired), errors.Is(err, ErrInvalidPeriod), errors.Is(err, ErrBillNotBilled), errors.Is(err, ErrBillPaymentRequired), errors.Is(err, ErrAmountExceedsUnverified), errors.Is(err, ErrPaymentNotPaid), errors.Is(err, ErrAdjustmentExceedsBill):
 		return http.StatusBadRequest, "INVALID_REQUEST", err.Error()
 	case errors.Is(err, ErrIdempotencyConflict):
 		return http.StatusConflict, "IDEMPOTENCY_CONFLICT", err.Error()

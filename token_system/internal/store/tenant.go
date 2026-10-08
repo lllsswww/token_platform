@@ -16,6 +16,8 @@ const (
 	ReasonArrears     = "arrears"
 	TenantEnterprise  = "enterprise"
 	TenantPersonal    = "personal"
+	FailChargeWaive   = "waive"
+	FailChargeInput   = "input_only"
 	KYCNone           = "none"
 	KYCVerified       = "verified"
 )
@@ -30,6 +32,7 @@ type Tenant struct {
 	BillingMode        string     `json:"billing_mode"`
 	Kind               string     `json:"kind"`
 	KYCStatus          string     `json:"kyc_status"`
+	FailChargePolicy   string     `json:"fail_charge_policy"`
 	GraceDays          *int       `json:"grace_days,omitempty"`
 	GraceUntil         *time.Time `json:"grace_until,omitempty"`
 	StatusReason       string     `json:"status_reason,omitempty"`
@@ -40,7 +43,8 @@ type Tenant struct {
 const tenantSelect = `
 	SELECT id, name, status, billing_cycle, IFNULL(metering_window, 'hourly'), settlement_currency,
 	       IFNULL(billing_mode, 'prepaid'), grace_days, grace_until, IFNULL(status_reason, ''),
-	       created_at, updated_at, IFNULL(kind, 'enterprise'), IFNULL(kyc_status, 'none')
+	       created_at, updated_at, IFNULL(kind, 'enterprise'), IFNULL(kyc_status, 'none'),
+	       IFNULL(fail_charge_policy, 'waive')
 	FROM tenant`
 
 func (s *Store) ListTenants() ([]Tenant, error) {
@@ -167,14 +171,24 @@ func (s *Store) SetTenantStatus(id int64, status, reason string, graceUntil *tim
 	return err
 }
 
-func (s *Store) UpdateTenantBilling(id int64, mode string, graceDays *int) error {
+func (s *Store) UpdateTenantBilling(id int64, mode string, graceDays *int, failPolicy string) error {
 	mode = NormalizeBillingMode(mode)
+	failPolicy = NormalizeFailChargePolicy(failPolicy)
 	var days any
 	if graceDays != nil {
 		days = *graceDays
 	}
-	_, err := s.DB.Exec(`UPDATE tenant SET billing_mode = ?, grace_days = ? WHERE id = ?`, mode, days, id)
+	_, err := s.DB.Exec(`UPDATE tenant SET billing_mode = ?, grace_days = ?, fail_charge_policy = ? WHERE id = ?`, mode, days, failPolicy, id)
 	return err
+}
+
+func NormalizeFailChargePolicy(s string) string {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case FailChargeInput, "input", "input-only":
+		return FailChargeInput
+	default:
+		return FailChargeWaive
+	}
 }
 
 func scanTenant(sc interface{ Scan(dest ...any) error }) (Tenant, error) {
@@ -182,7 +196,7 @@ func scanTenant(sc interface{ Scan(dest ...any) error }) (Tenant, error) {
 	var days sql.NullInt64
 	var until sql.NullTime
 	err := sc.Scan(&t.ID, &t.Name, &t.Status, &t.BillingCycle, &t.MeteringWindow, &t.SettlementCurrency,
-		&t.BillingMode, &days, &until, &t.StatusReason, &t.CreatedAt, &t.UpdatedAt, &t.Kind, &t.KYCStatus)
+		&t.BillingMode, &days, &until, &t.StatusReason, &t.CreatedAt, &t.UpdatedAt, &t.Kind, &t.KYCStatus, &t.FailChargePolicy)
 	if err != nil {
 		return Tenant{}, err
 	}
@@ -192,6 +206,7 @@ func scanTenant(sc interface{ Scan(dest ...any) error }) (Tenant, error) {
 	if t.KYCStatus == "" {
 		t.KYCStatus = KYCNone
 	}
+	t.FailChargePolicy = NormalizeFailChargePolicy(t.FailChargePolicy)
 	t.Status = NormalizeTenantStatus(t.Status)
 	t.BillingMode = NormalizeBillingMode(t.BillingMode)
 	t.BillingCycle = NormalizeBillingCycle(t.BillingCycle)

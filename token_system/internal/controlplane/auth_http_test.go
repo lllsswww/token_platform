@@ -70,7 +70,13 @@ func doJSON(r *gin.Engine, method, path, body string, cookies []*http.Cookie) *h
 
 func loginCookie(t *testing.T, r *gin.Engine, name, password string) []*http.Cookie {
 	t.Helper()
-	w := doJSON(r, http.MethodPost, "/api/v1/auth/login", `{"name":"`+name+`","password":"`+password+`"}`, nil)
+	return loginEntry(t, r, name, password, "console")
+}
+
+func loginEntry(t *testing.T, r *gin.Engine, name, password, entry string) []*http.Cookie {
+	t.Helper()
+	body := `{"name":"` + name + `","password":"` + password + `","entry":"` + entry + `"}`
+	w := doJSON(r, http.MethodPost, "/api/v1/auth/login", body, nil)
 	if w.Code != http.StatusOK {
 		t.Fatalf("login status=%d body=%s", w.Code, w.Body.String())
 	}
@@ -181,7 +187,7 @@ func TestLoginSuccessSetsHttpOnlyCookie(t *testing.T) {
 		DataScope:    auth.DataScope{Type: "platform"},
 	}
 	r := testCP(ident, "secret1")
-	w := doJSON(r, http.MethodPost, "/api/v1/auth/login", `{"name":"admin","password":"secret1"}`, nil)
+	w := doJSON(r, http.MethodPost, "/api/v1/auth/login", `{"name":"admin","password":"secret1","entry":"console"}`, nil)
 	if w.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
 	}
@@ -193,5 +199,46 @@ func TestLoginSuccessSetsHttpOnlyCookie(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("cookie=%v", w.Result().Cookies())
+	}
+	for _, ck := range w.Result().Cookies() {
+		if ck.Name == landCookie {
+			t.Fatal("password login must not keep a session across refresh")
+		}
+	}
+}
+
+func TestLoginRejectsCrossEntry(t *testing.T) {
+	tid := int64(9)
+	platform := auth.Identity{
+		User:      auth.UserInfo{ID: 1, Name: "admin"},
+		Roles:     []string{"platform_admin"},
+		DataScope: auth.DataScope{Type: "platform"},
+	}
+	console := testCP(platform, "secret1")
+	wrongPortal := doJSON(console, http.MethodPost, "/api/v1/auth/login", `{"name":"admin","password":"secret1","entry":"portal"}`, nil)
+	if wrongPortal.Code != http.StatusForbidden || !strings.Contains(wrongPortal.Body.String(), "WRONG_ENTRY") {
+		t.Fatalf("platform on portal status=%d body=%s", wrongPortal.Code, wrongPortal.Body.String())
+	}
+	if len(wrongPortal.Result().Cookies()) != 0 {
+		t.Fatalf("wrong entry set cookies: %v", wrongPortal.Result().Cookies())
+	}
+
+	tenant := auth.Identity{
+		User:      auth.UserInfo{ID: 4, Name: "tenant@example.com"},
+		Roles:     []string{"tenant_admin"},
+		DataScope: auth.DataScope{Type: "tenant", TenantID: &tid},
+	}
+	portal := testCP(tenant, "secret1")
+	wrongConsole := doJSON(portal, http.MethodPost, "/api/v1/auth/login", `{"name":"tenant@example.com","password":"secret1","entry":"console"}`, nil)
+	if wrongConsole.Code != http.StatusForbidden || !strings.Contains(wrongConsole.Body.String(), "WRONG_ENTRY") {
+		t.Fatalf("tenant on console status=%d body=%s", wrongConsole.Code, wrongConsole.Body.String())
+	}
+	ok := doJSON(portal, http.MethodPost, "/api/v1/auth/login", `{"name":"tenant@example.com","password":"secret1","entry":"portal"}`, nil)
+	if ok.Code != http.StatusOK {
+		t.Fatalf("tenant portal status=%d body=%s", ok.Code, ok.Body.String())
+	}
+	missing := doJSON(console, http.MethodPost, "/api/v1/auth/login", `{"name":"admin","password":"secret1"}`, nil)
+	if missing.Code != http.StatusBadRequest {
+		t.Fatalf("missing entry status=%d body=%s", missing.Code, missing.Body.String())
 	}
 }

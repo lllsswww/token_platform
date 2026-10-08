@@ -20,8 +20,9 @@ type tenantWrite struct {
 }
 
 type tenantBillingWrite struct {
-	BillingMode string `json:"billing_mode"`
-	GraceDays   *int   `json:"grace_days"`
+	BillingMode      string `json:"billing_mode"`
+	GraceDays        *int   `json:"grace_days"`
+	FailChargePolicy string `json:"fail_charge_policy"`
 }
 
 func (s *Server) listTenants(c *gin.Context) {
@@ -209,7 +210,11 @@ func (s *Server) updateTenantBilling(c *gin.Context) {
 			return
 		}
 	}
-	if err := s.Store.UpdateTenantBilling(id, mode, in.GraceDays); err != nil {
+	policy := prev.FailChargePolicy
+	if strings.TrimSpace(in.FailChargePolicy) != "" {
+		policy = store.NormalizeFailChargePolicy(in.FailChargePolicy)
+	}
+	if err := s.Store.UpdateTenantBilling(id, mode, in.GraceDays, policy); err != nil {
 		fail(c, http.StatusInternalServerError, err.Error())
 		return
 	}

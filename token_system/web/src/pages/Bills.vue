@@ -8,7 +8,7 @@
     <article class="hero-card">
       <div class="stat-kicker">已出账张数</div>
       <div class="hero-money">{{ billedCount }}</div>
-      <p class="muted tiny">更正走下一期，不改已出账金额。</p>
+      <p class="muted tiny">红字调整退回余额，不改已出账金额。</p>
     </article>
     <article class="hero-card">
       <div class="stat-kicker">对账异常</div>
@@ -64,6 +64,7 @@
             <span class="badge" :class="row.reconciliation_status === 'matched' ? 'on' : (row.reconciliation_status === 'mismatched' ? 'danger-badge' : 'warn')">
               {{ reconLabel(row.reconciliation_status) }}
             </span>
+            <span class="badge off">{{ invoiceLabel(row.invoice_status) }}</span>
             <div class="stat-value money">{{ formatMoney(row.total_amount) }}</div>
           </div>
         </header>
@@ -86,7 +87,7 @@
               <strong class="money">{{ formatMoney(row.network_cost) }}</strong>
             </div>
           </div>
-          <p class="muted tiny">金额来自已经入账的扣费。包月开通按 GPU、存储、网络分开。预付核对不会再扣一次；后付要先在支付单收齐，才会销账并恢复租户。发票状态固定 none。</p>
+          <p class="muted tiny">金额来自已经入账的扣费。包月开通按 GPU、存储、网络分开。预付核对不会再扣一次；后付要先在支付单收齐，才会销账并恢复租户。出账即作为开票依据。红字调整把争议金额退回余额，原账单金额不动。</p>
 
           <h2 class="section-label">按模型明细</h2>
           <div class="table-wrap">
@@ -153,6 +154,30 @@
             <div><strong>账单金额</strong> {{ formatMoney(detail.recon.bill_amount) }}</div>
             <div><strong>金额差</strong> {{ formatMoney(detail.recon.amount_gap) }}</div>
             <div><strong>token 差</strong> {{ detail.recon.token_gap }}</div>
+            <div v-if="detail.recon.funds_status"><strong>资金</strong> {{ reconLabel(detail.recon.funds_status) }} · 实收 {{ formatMoney(detail.recon.funds_settled) }} / 应收 {{ formatMoney(detail.recon.funds_expected) }}</div>
+            <div v-if="Number(detail.adjustment_total) > 0"><strong>红字</strong> {{ formatMoney(detail.adjustment_total) }}</div>
+          </div>
+
+          <div v-if="(detail.adjustments || []).length">
+            <h2 class="section-label">红字调整</h2>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>单号</th>
+                    <th>原因</th>
+                    <th class="num">金额</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="adj in detail.adjustments" :key="adj.adjustment_no">
+                    <td class="mono tiny">{{ adj.adjustment_no }}</td>
+                    <td>{{ adj.reason }}</td>
+                    <td class="num money">{{ formatMoney(adj.amount) }}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
           </div>
 
           <div class="actions" style="justify-content:flex-start; margin-top: 12px;">
@@ -172,6 +197,13 @@
                 :disabled="busy === row.bill_no"
                 @click="markPaid(row)"
               >{{ needsCollection(row) ? '确认已收款' : '核对已出账' }}</button>
+            </Can>
+            <Can cap="bill.write">
+              <form v-if="canAdjust(row)" style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;" @submit.prevent="adjust(row)">
+                <input v-model="adjustAmount" type="number" min="0" step="0.0001" placeholder="红字金额" required style="width:140px" />
+                <input v-model="adjustReason" placeholder="原因，例如用量争议" required style="width:220px" />
+                <button class="btn secondary btn-sm" type="submit" :disabled="busy === row.bill_no">红字调整</button>
+              </form>
             </Can>
           </div>
         </div>
@@ -197,6 +229,8 @@ const notice = ref('')
 const loading = ref(false)
 const saving = ref(false)
 const busy = ref('')
+const adjustAmount = ref('')
+const adjustReason = ref('')
 const form = reactive({
   tenant_id: '',
   period: defaultPeriod('monthly'),
@@ -254,6 +288,7 @@ function meterLabel(meter) {
     cache_write: '缓存写',
     reasoning: '推理',
     tool_call: '工具调用',
+    settlement_gap: '超出预冻结补扣',
   }[meter] || meter || '—'
 }
 function statusLabel(s, row) {
@@ -274,6 +309,17 @@ function reconLabel(s) {
   if (s === 'matched') return '勾稽一致'
   if (s === 'mismatched') return '勾稽差异'
   return '待对账'
+}
+
+function invoiceLabel(s) {
+  if (s === 'issued') return '已开票'
+  if (s === 'red') return '红字发票'
+  if (s === 'partial_red') return '部分红字'
+  return '未开票'
+}
+
+function canAdjust(row) {
+  return ['billed', 'issued', 'overdue', 'paid'].includes(row?.status) && Number(row?.total_amount) > 0
 }
 
 async function reload() {
@@ -340,6 +386,26 @@ async function collect(row) {
   try {
     const pay = await api.collectBill(row.bill_no)
     notice.value = `已有收款单 ${pay.payment_no}。到支付单页结清后，账单才会销账。`
+    await reload()
+  } catch (e) {
+    error.value = e.message
+  } finally {
+    busy.value = ''
+  }
+}
+
+async function adjust(row) {
+  const amount = String(adjustAmount.value || '').trim()
+  const reason = String(adjustReason.value || '').trim()
+  if (!amount || !reason) return
+  if (!window.confirm(`按 ${amount} 为账单 ${row.bill_no} 开红字并退回余额？原账单金额不会改。`)) return
+  busy.value = row.bill_no
+  error.value = ''
+  try {
+    detail.value = await api.adjustBill(row.bill_no, { amount, reason })
+    notice.value = `已红字调整 ${detail.value.adjustment_total || amount}，余额已退回`
+    adjustAmount.value = ''
+    adjustReason.value = ''
     await reload()
   } catch (e) {
     error.value = e.message

@@ -51,6 +51,9 @@ const (
 	ReconMatched    = "matched"
 	ReconMismatched = "mismatched"
 	InvoiceNone     = "none"
+	InvoiceIssued   = "issued"
+	InvoiceRed      = "red"
+	InvoicePartial  = "partial_red"
 	CycleMinutely   = "minutely"
 	CycleHourly     = "hourly"
 	CycleDaily      = "daily"
@@ -365,6 +368,8 @@ type Bill struct {
 	Lines                []BillLine
 	Recon                ReconSnapshot
 	Ratings              []json.RawMessage
+	Adjustments          []BillAdjustment
+	AdjustmentTotal      decimal.Decimal
 }
 
 type BillLine struct {
@@ -384,34 +389,60 @@ type ReconSnapshot struct {
 	TokenGap      int64  `json:"token_gap"`
 	Status        string `json:"status"`
 	Matched       bool   `json:"matched"`
+	FundsSettled  string `json:"funds_settled,omitempty"`
+	FundsExpected string `json:"funds_expected,omitempty"`
+	FundsGap      string `json:"funds_gap,omitempty"`
+	FundsStatus   string `json:"funds_status,omitempty"`
+}
+
+type BillAdjustment struct {
+	AdjustmentNo  string
+	BillNo        string
+	TenantID      int64
+	Amount        decimal.Decimal
+	Reason        string
+	InvoiceStatus string
+	CreatedAt     time.Time
+}
+
+type BillAdjustmentDTO struct {
+	AdjustmentNo  string `json:"adjustment_no"`
+	BillNo        string `json:"bill_no"`
+	TenantID      int64  `json:"tenant_id"`
+	Amount        string `json:"amount"`
+	Reason        string `json:"reason"`
+	InvoiceStatus string `json:"invoice_status"`
+	CreatedAt     string `json:"created_at"`
 }
 
 type BillDTO struct {
-	BillNo               string            `json:"bill_no"`
-	TenantID             int64             `json:"tenant_id"`
-	TenantName           string            `json:"tenant_name,omitempty"`
-	BillingMode          string            `json:"billing_mode,omitempty"`
-	BillingCycle         string            `json:"billing_cycle"`
-	PeriodStart          string            `json:"period_start"`
-	PeriodEnd            string            `json:"period_end"`
-	PeriodLabel          string            `json:"period_label"`
-	Currency             string            `json:"currency"`
-	TokenCost            string            `json:"token_cost"`
-	ComputeCost          string            `json:"compute_cost"`
-	StorageCost          string            `json:"storage_cost"`
-	NetworkCost          string            `json:"network_cost"`
-	TotalAmount          string            `json:"total_amount"`
-	Status               string            `json:"status"`
-	PaidAt               string            `json:"paid_at,omitempty"`
-	ReconciliationStatus string            `json:"reconciliation_status"`
-	InvoiceStatus        string            `json:"invoice_status"`
-	DueAt                string            `json:"due_at,omitempty"`
-	OverdueAt            string            `json:"overdue_at,omitempty"`
-	CreatedAt            string            `json:"created_at"`
-	UpdatedAt            string            `json:"updated_at"`
-	Lines                []BillLineDTO     `json:"lines,omitempty"`
-	Recon                *ReconSnapshot    `json:"recon,omitempty"`
-	Ratings              []json.RawMessage `json:"ratings,omitempty"`
+	BillNo               string              `json:"bill_no"`
+	TenantID             int64               `json:"tenant_id"`
+	TenantName           string              `json:"tenant_name,omitempty"`
+	BillingMode          string              `json:"billing_mode,omitempty"`
+	BillingCycle         string              `json:"billing_cycle"`
+	PeriodStart          string              `json:"period_start"`
+	PeriodEnd            string              `json:"period_end"`
+	PeriodLabel          string              `json:"period_label"`
+	Currency             string              `json:"currency"`
+	TokenCost            string              `json:"token_cost"`
+	ComputeCost          string              `json:"compute_cost"`
+	StorageCost          string              `json:"storage_cost"`
+	NetworkCost          string              `json:"network_cost"`
+	TotalAmount          string              `json:"total_amount"`
+	Status               string              `json:"status"`
+	PaidAt               string              `json:"paid_at,omitempty"`
+	ReconciliationStatus string              `json:"reconciliation_status"`
+	InvoiceStatus        string              `json:"invoice_status"`
+	DueAt                string              `json:"due_at,omitempty"`
+	OverdueAt            string              `json:"overdue_at,omitempty"`
+	CreatedAt            string              `json:"created_at"`
+	UpdatedAt            string              `json:"updated_at"`
+	Lines                []BillLineDTO       `json:"lines,omitempty"`
+	Recon                *ReconSnapshot      `json:"recon,omitempty"`
+	Ratings              []json.RawMessage   `json:"ratings,omitempty"`
+	Adjustments          []BillAdjustmentDTO `json:"adjustments,omitempty"`
+	AdjustmentTotal      string              `json:"adjustment_total,omitempty"`
 }
 
 type BillLineDTO struct {
@@ -467,6 +498,23 @@ func (b Bill) ToDTO() BillDTO {
 	}
 	if len(b.Ratings) > 0 {
 		dto.Ratings = b.Ratings
+	}
+	if b.AdjustmentTotal.GreaterThan(decimal.Zero) {
+		dto.AdjustmentTotal = moneyString(b.AdjustmentTotal)
+	}
+	if len(b.Adjustments) > 0 {
+		dto.Adjustments = make([]BillAdjustmentDTO, 0, len(b.Adjustments))
+		for _, adj := range b.Adjustments {
+			dto.Adjustments = append(dto.Adjustments, BillAdjustmentDTO{
+				AdjustmentNo:  adj.AdjustmentNo,
+				BillNo:        adj.BillNo,
+				TenantID:      adj.TenantID,
+				Amount:        moneyString(adj.Amount),
+				Reason:        adj.Reason,
+				InvoiceStatus: adj.InvoiceStatus,
+				CreatedAt:     adj.CreatedAt.Format(time.RFC3339Nano),
+			})
+		}
 	}
 	return dto
 }

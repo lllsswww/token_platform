@@ -32,19 +32,21 @@ type Channel struct {
 }
 
 type ModelRoute struct {
-	ID            int64     `json:"id"`
-	PublicModel   string    `json:"public_model"`
-	ChannelID     int64     `json:"channel_id"`
-	ChannelName   string    `json:"channel_name,omitempty"`
-	ChannelStatus string    `json:"channel_status,omitempty"`
-	UpstreamModel string    `json:"upstream_model"`
-	Status        string    `json:"status"`
-	Weight        int       `json:"weight"`
-	Priority      int       `json:"priority,omitempty"`
-	TenantID      int64     `json:"tenant_id,omitempty"`
-	CostCoef      *float64  `json:"cost_coef,omitempty"`
-	CreatedAt     time.Time `json:"created_at"`
-	UpdatedAt     time.Time `json:"updated_at"`
+	ID              int64     `json:"id"`
+	PublicModel     string    `json:"public_model"`
+	ChannelID       int64     `json:"channel_id"`
+	ChannelName     string    `json:"channel_name,omitempty"`
+	ChannelStatus   string    `json:"channel_status,omitempty"`
+	UpstreamModel   string    `json:"upstream_model"`
+	Status          string    `json:"status"`
+	Weight          int       `json:"weight"`
+	Priority        int       `json:"priority,omitempty"`
+	TenantID        int64     `json:"tenant_id,omitempty"`
+	CostCoef        *float64  `json:"cost_coef,omitempty"`
+	CostInputPrice  *string   `json:"cost_input_price,omitempty"`
+	CostOutputPrice *string   `json:"cost_output_price,omitempty"`
+	CreatedAt       time.Time `json:"created_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
 }
 
 type SnapshotRow struct {
@@ -236,7 +238,7 @@ func (s *Store) DeleteChannel(id int64) error {
 func (s *Store) ListRoutes() ([]ModelRoute, error) {
 	rows, err := s.DB.Query(`
 		SELECT r.id, r.public_model, r.channel_id, c.name, c.status, r.upstream_model, r.status,
-		       r.weight, IFNULL(r.priority, 0), IFNULL(r.tenant_id, 0), r.cost_coef, r.created_at, r.updated_at
+		       r.weight, IFNULL(r.priority, 0), IFNULL(r.tenant_id, 0), r.cost_coef, r.cost_input_price, r.cost_output_price, r.created_at, r.updated_at
 		FROM model_route r
 		JOIN channel c ON c.id = r.channel_id
 		ORDER BY r.public_model ASC, r.id ASC`)
@@ -258,7 +260,7 @@ func (s *Store) ListRoutes() ([]ModelRoute, error) {
 func (s *Store) GetRoute(id int64) (ModelRoute, error) {
 	row := s.DB.QueryRow(`
 		SELECT r.id, r.public_model, r.channel_id, c.name, c.status, r.upstream_model, r.status,
-		       r.weight, IFNULL(r.priority, 0), IFNULL(r.tenant_id, 0), r.cost_coef, r.created_at, r.updated_at
+		       r.weight, IFNULL(r.priority, 0), IFNULL(r.tenant_id, 0), r.cost_coef, r.cost_input_price, r.cost_output_price, r.created_at, r.updated_at
 		FROM model_route r
 		JOIN channel c ON c.id = r.channel_id
 		WHERE r.id = ?`, id)
@@ -286,9 +288,9 @@ func (s *Store) CreateRoute(m ModelRoute) (int64, error) {
 		return 0, fmt.Errorf("this model already maps to the selected channel")
 	}
 	res, err := s.DB.Exec(`
-		INSERT INTO model_route (public_model, channel_id, upstream_model, status, weight, priority, tenant_id, cost_coef)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		m.PublicModel, m.ChannelID, m.UpstreamModel, m.Status, normalizeWeight(m.Weight), nullInt(m.Priority), nullTenant(m.TenantID), nullCoef(m.CostCoef))
+		INSERT INTO model_route (public_model, channel_id, upstream_model, status, weight, priority, tenant_id, cost_coef, cost_input_price, cost_output_price)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		m.PublicModel, m.ChannelID, m.UpstreamModel, m.Status, normalizeWeight(m.Weight), nullInt(m.Priority), nullTenant(m.TenantID), nullCoef(m.CostCoef), nullPrice(m.CostInputPrice), nullPrice(m.CostOutputPrice))
 	if err != nil {
 		if isDupErr(err) {
 			return 0, fmt.Errorf("this model already maps to the selected channel")
@@ -326,9 +328,9 @@ func (s *Store) UpdateRoute(m ModelRoute) error {
 	}
 	res, err := s.DB.Exec(`
 		UPDATE model_route
-		SET public_model = ?, channel_id = ?, upstream_model = ?, status = ?, weight = ?, priority = ?, tenant_id = ?, cost_coef = ?
+		SET public_model = ?, channel_id = ?, upstream_model = ?, status = ?, weight = ?, priority = ?, tenant_id = ?, cost_coef = ?, cost_input_price = ?, cost_output_price = ?
 		WHERE id = ?`,
-		m.PublicModel, m.ChannelID, m.UpstreamModel, m.Status, normalizeWeight(m.Weight), nullInt(m.Priority), nullTenant(m.TenantID), nullCoef(m.CostCoef), m.ID)
+		m.PublicModel, m.ChannelID, m.UpstreamModel, m.Status, normalizeWeight(m.Weight), nullInt(m.Priority), nullTenant(m.TenantID), nullCoef(m.CostCoef), nullPrice(m.CostInputPrice), nullPrice(m.CostOutputPrice), m.ID)
 	if err != nil {
 		if isDupErr(err) {
 			return fmt.Errorf("this model already maps to the selected channel")
@@ -454,15 +456,18 @@ func scanChannel(sc scanner) (Channel, error) {
 func scanRoute(sc scanner) (ModelRoute, error) {
 	var m ModelRoute
 	var coef sql.NullFloat64
+	var inPrice, outPrice sql.NullString
 	err := sc.Scan(
 		&m.ID, &m.PublicModel, &m.ChannelID, &m.ChannelName, &m.ChannelStatus, &m.UpstreamModel, &m.Status,
-		&m.Weight, &m.Priority, &m.TenantID, &coef, &m.CreatedAt, &m.UpdatedAt,
+		&m.Weight, &m.Priority, &m.TenantID, &coef, &inPrice, &outPrice, &m.CreatedAt, &m.UpdatedAt,
 	)
 	if err != nil {
 		return ModelRoute{}, err
 	}
 	m.Weight = normalizeWeight(m.Weight)
 	m.CostCoef = floatPtr(coef)
+	m.CostInputPrice = stringPtr(inPrice)
+	m.CostOutputPrice = stringPtr(outPrice)
 	return m, nil
 }
 
@@ -517,6 +522,28 @@ func nullCoef(v *float64) any {
 		return nil
 	}
 	return *v
+}
+
+func nullPrice(v *string) any {
+	if v == nil {
+		return nil
+	}
+	s := strings.TrimSpace(*v)
+	if s == "" {
+		return nil
+	}
+	return s
+}
+
+func stringPtr(v sql.NullString) *string {
+	if !v.Valid {
+		return nil
+	}
+	s := strings.TrimSpace(v.String)
+	if s == "" {
+		return nil
+	}
+	return &s
 }
 
 type TenantOfflineModels struct {

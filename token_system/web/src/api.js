@@ -166,6 +166,7 @@ export const api = {
   collectBill: (no) => request(`/api/v1/bills/${encodeURIComponent(no)}/collect`, { method: 'POST', body: '{}' }),
   markBillPaid: (no) => request(`/api/v1/bills/${encodeURIComponent(no)}/pay`, { method: 'POST', body: '{}' }),
   reconcileBill: (no) => request(`/api/v1/bills/${encodeURIComponent(no)}/reconcile`, { method: 'POST', body: '{}' }),
+  adjustBill: (no, body) => request(`/api/v1/bills/${encodeURIComponent(no)}/adjust`, { method: 'POST', body: JSON.stringify(body) }),
   listComputePools: () => request('/api/v1/compute/pools'),
   createComputePool: (body) => request('/api/v1/compute/pools', { method: 'POST', body: JSON.stringify(body) }),
   updateComputePool: (id, body) => request(`/api/v1/compute/pools/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
