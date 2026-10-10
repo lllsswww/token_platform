@@ -1,15 +1,14 @@
 <template>
   <section class="card">
-    <p class="lead tight">可用是还能花的钱，冻结是请求还没结算的估额。入账请到充值或订单页，确认到账后账本会出现 TOPUP。计费模式和信用额度在这里只读，改模式走独立写码。</p>
+    <p v-if="!portal" class="lead tight">可用是还能花的钱，冻结是未结算估额。计费模式与信用额度在此只读。</p>
     <div v-if="error" class="alert err">{{ error }}</div>
     <div v-if="notice" class="alert ok">{{ notice }}</div>
-    <div class="hint-row">
-      余额只认账户表。后付费超信用由 Freeze 返回 403，不会在限流闸门拦截。
-      <router-link v-if="canRecharge" class="usage-link" to="/recharges">去充值</router-link>
+    <div v-if="canRecharge" class="hint-row">
+      <router-link class="usage-link" to="/recharges">去充值</router-link>
     </div>
 
     <div v-if="!items.length && !loading" class="empty-board" style="padding: 28px 8px;">
-      <p class="lead">还没有账户。先建一个租户，或等第一次 Freeze 时自动开户（余额为 0）。</p>
+      <p class="lead">{{ portal ? '还没有账户。首次请求时会自动开户。' : '还没有账户。先建租户，或等首次 Freeze 自动开户。' }}</p>
     </div>
 
     <div class="account-grid">
@@ -34,7 +33,7 @@
         <div class="hold-mix" :title="'账面 ' + formatMoney(item.available_credit)">
           <span class="avail-part" :style="{ width: mixPct(item) + '%' }"></span>
         </div>
-        <div class="muted tiny">账面 {{ formatMoney(item.available_credit) }} · 可花 = 账面 − 冻结 · 信用额度 {{ formatMoney(item.credit_limit) }}</div>
+        <div class="muted tiny">账面 {{ formatMoney(item.available_credit) }} · 冻结 {{ formatMoney(item.frozen_credit) }} · 信用额度 {{ formatMoney(item.credit_limit) }}</div>
         <form v-if="canBilling && editing === item.account_id" class="inset-form" style="margin-top:12px;" @submit.prevent="saveCredit(item)">
           <label>信用额度</label>
           <input v-model="creditForm" required />
@@ -52,7 +51,7 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
 import { api } from '../api'
-import { hasCap } from '../auth'
+import { hasCap, isTenantScope } from '../auth'
 
 const items = ref([])
 const error = ref('')
@@ -61,6 +60,7 @@ const loading = ref(false)
 const saving = ref(false)
 const editing = ref(0)
 const creditForm = ref('')
+const portal = computed(() => isTenantScope())
 const canRecharge = computed(() => hasCap('recharge.write'))
 const canBilling = computed(() => hasCap('tenant.billing.write'))
 

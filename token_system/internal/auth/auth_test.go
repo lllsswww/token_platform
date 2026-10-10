@@ -39,6 +39,7 @@ func TestMemorySession(t *testing.T) {
 
 type fakeDir struct {
 	users    map[string]UserRow
+	phones   map[string]UserRow
 	byID     map[int64]UserRow
 	roles    map[int64][]RoleRow
 	bindings map[int64][]BindRow
@@ -47,6 +48,14 @@ type fakeDir struct {
 
 func (f *fakeDir) GetAdminUserByName(name string) (UserRow, error) {
 	u, ok := f.users[name]
+	if !ok {
+		return UserRow{}, sql.ErrNoRows
+	}
+	return u, nil
+}
+
+func (f *fakeDir) GetAdminUserByPhone(phone string) (UserRow, error) {
+	u, ok := f.phones[phone]
 	if !ok {
 		return UserRow{}, sql.ErrNoRows
 	}
@@ -146,6 +155,50 @@ func TestLocalMemberPending(t *testing.T) {
 	_, err := p.CurrentUser(context.Background(), 3)
 	if !errors.Is(err, ErrMemberPending) {
 		t.Fatalf("pending member err=%v", err)
+	}
+}
+
+func TestNormalizePhone(t *testing.T) {
+	got, err := NormalizePhone(" +86 138-0013-8000 ")
+	if err != nil || got != "13800138000" {
+		t.Fatalf("got %q err %v", got, err)
+	}
+	if _, err := NormalizePhone("12800138000"); err == nil {
+		t.Fatal("expected invalid phone")
+	}
+}
+
+func TestLocalPhonePasswordKeepsTenantBinding(t *testing.T) {
+	hash, err := HashPassword("secret1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := UserRow{ID: 8, Name: "13800138000", PasswordHash: hash, Status: "active", Phone: "13800138000"}
+	p := NewLocal(&fakeDir{
+		phones: map[string]UserRow{"13800138000": row},
+		byID:   map[int64]UserRow{8: row},
+		roles: map[int64][]RoleRow{
+			8: {{ID: 3, Code: "individual", Status: "active"}},
+		},
+		bindings: map[int64][]BindRow{
+			8: {{TenantID: 15, RoleCode: "individual", IsDefault: true, Status: "active", TenantKind: "personal"}},
+		},
+		caps: []string{"token.issue", "order.write"},
+	})
+	pr, err := p.Authenticate(context.Background(), "13800138000", "secret1")
+	if err != nil || pr.UserID != 8 {
+		t.Fatalf("principal %+v err=%v", pr, err)
+	}
+	ident, err := p.CurrentUser(context.Background(), pr.UserID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tid, ok := ident.TenantScoped()
+	if !ok || tid != 15 || ident.DataScope.TenantKind != "personal" || ident.User.Phone != "13800138000" {
+		t.Fatalf("ident=%+v", ident)
+	}
+	if !ident.Has("token.issue") || !AllowsEntry("portal", ident) || AllowsEntry("console", ident) {
+		t.Fatal("phone account must stay on the portal with its client capabilities")
 	}
 }
 

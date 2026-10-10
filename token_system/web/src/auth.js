@@ -37,7 +37,10 @@ export function clearSession() {
 export function scopeLabel() {
   const ds = session.data_scope
   if (!ds) return ''
-  if (ds.type === 'tenant') return `租户 #${ds.tenant_id}`
+  if (ds.type === 'tenant') {
+    const kind = ds.tenant_kind === 'personal' ? '个人' : '组织'
+    return `${kind} #${ds.tenant_id}`
+  }
   return '平台'
 }
 

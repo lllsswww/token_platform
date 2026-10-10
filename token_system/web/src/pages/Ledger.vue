@@ -1,6 +1,6 @@
 <template>
   <section class="card">
-    <p class="lead tight">冻结、扣费、释放、充值、退款。同一 request_id 下 GIFT_CHARGE、BUNDLE_CHARGE、CHARGE 分别是赠送、套餐和现金。金额等宽。充值是 TOPUP，退款是 REFUND。</p>
+    <p v-if="!portal" class="lead tight">同一 request_id 下赠送 / 套餐 / 现金分桶扣费；充值 TOPUP，退款 REFUND。</p>
     <div v-if="error" class="alert err">{{ error }}</div>
 
     <form class="filter-board" @submit.prevent="applyFilters">
@@ -12,13 +12,13 @@
         类型
         <select v-model="filters.type">
           <option value="">全部</option>
-          <option value="HOLD">HOLD 冻结</option>
-          <option value="CHARGE">CHARGE 现金</option>
-          <option value="GIFT_CHARGE">GIFT_CHARGE 赠送</option>
-          <option value="BUNDLE_CHARGE">BUNDLE_CHARGE 套餐</option>
-          <option value="RELEASE">RELEASE 释放</option>
-          <option value="TOPUP">TOPUP 充值</option>
-          <option value="REFUND">REFUND 退款</option>
+          <option value="HOLD">冻结</option>
+          <option value="CHARGE">现金扣费</option>
+          <option value="GIFT_CHARGE">赠送扣费</option>
+          <option value="BUNDLE_CHARGE">套餐扣费</option>
+          <option value="RELEASE">释放</option>
+          <option value="TOPUP">充值</option>
+          <option value="REFUND">退款</option>
         </select>
       </label>
       <label class="filter-span">
@@ -46,12 +46,12 @@
         </thead>
         <tbody>
           <tr v-if="!loading && items.length === 0">
-            <td colspan="7" class="muted">还没有流水。成功请求会先 HOLD，结算后按赠送 → 套餐 → 现金拆成 GIFT_CHARGE / BUNDLE_CHARGE / CHARGE，再 RELEASE。</td>
+            <td colspan="7" class="muted">{{ portal ? '还没有流水。' : '还没有流水。成功请求先 HOLD，结算后按赠送 → 套餐 → 现金扣费，再 RELEASE。' }}</td>
           </tr>
           <template v-for="item in items" :key="item.id">
             <tr>
               <td>{{ formatTime(item.created_at) }}</td>
-              <td><span class="badge" :class="typeClass(item.type)">{{ item.type }}</span></td>
+              <td><span class="badge" :class="typeClass(item.type)" :title="item.type">{{ typeLabel(item.type) }}</span></td>
               <td class="num money" :class="amountClass(item.type)">{{ formatMoney(item.amount) }}</td>
               <td class="muted">{{ item.currency }}</td>
               <td class="num mono">{{ item.input_tokens }} + {{ item.output_tokens }}</td>
@@ -67,7 +67,7 @@
             </tr>
             <tr v-if="ratingOf(item)">
               <td colspan="7">
-                <p class="muted tiny">入账批价 · 结算 {{ ratingOf(item).cost_real }} · 标价 {{ ratingOf(item).list_amount }} {{ ratingOf(item).list_currency }} · 汇率 {{ ratingOf(item).fx_rate }}</p>
+                <p class="muted tiny">结算 {{ ratingOf(item).cost_real }} · 标价 {{ ratingOf(item).list_amount }} {{ ratingOf(item).list_currency }} · 汇率 {{ ratingOf(item).fx_rate }}</p>
                 <table>
                   <thead>
                     <tr>
@@ -108,7 +108,7 @@
 
   <section class="card" v-if="anomalies.length">
     <h2 class="section-label" style="margin-top:0;">待核异常</h2>
-    <p class="muted tiny">真实费用超过冻结估额时，入账封顶为估额，差额记在这里，不会悄悄超冻扣款。</p>
+    <p class="muted tiny">{{ portal ? '真实费用高于冻结估额时，差额记在这里。' : '真实费用超冻时入账封顶为估额，差额记在这里，不会超冻扣款。' }}</p>
     <div class="table-wrap">
       <table>
         <thead>
@@ -138,7 +138,7 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { api } from '../api'
-import { hasCap, session } from '../auth'
+import { hasCap, isTenantScope, session } from '../auth'
 import TenantSelect from '../components/TenantSelect.vue'
 
 const route = useRoute()
@@ -152,6 +152,7 @@ const loading = ref(false)
 const error = ref('')
 const filters = reactive({ tenant_id: '', type: '', request_id: '' })
 
+const portal = computed(() => isTenantScope())
 const canPickTenant = computed(() => hasCap('tenant.read') && session.data_scope?.type !== 'tenant')
 const canUsage = computed(() => hasCap('usage.read'))
 const pages = computed(() => Math.max(1, Math.ceil(total.value / pageSize)))
@@ -173,6 +174,18 @@ function formatTime(iso) {
 function shortId(id) {
   if (!id) return '—'
   return id.length > 12 ? `${id.slice(0, 8)}…` : id
+}
+
+function typeLabel(type) {
+  return {
+    HOLD: '冻结',
+    CHARGE: '现金扣费',
+    GIFT_CHARGE: '赠送扣费',
+    BUNDLE_CHARGE: '套餐扣费',
+    RELEASE: '释放',
+    TOPUP: '充值',
+    REFUND: '退款',
+  }[type] || type || '—'
 }
 
 function typeClass(type) {

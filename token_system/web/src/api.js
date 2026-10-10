@@ -14,7 +14,7 @@ async function request(path, opts = {}) {
     const err = new Error(msg)
     err.status = res.status
     err.code = typeof data.code === 'string' ? data.code : ''
-    const publicAuth = ['/api/v1/auth/login', '/api/v1/auth/register', '/api/v1/auth/verify-email', '/api/v1/auth/me', '/api/v1/auth/methods']
+    const publicAuth = ['/api/v1/auth/login', '/api/v1/auth/register', '/api/v1/auth/phone/status', '/api/v1/auth/sms/send', '/api/v1/auth/verify-email', '/api/v1/auth/me', '/api/v1/auth/methods']
     const sessionEnded = res.status === 401 || data.code === 'ACCOUNT_DISABLED' || data.code === 'MEMBER_PENDING'
     if (sessionEnded && !publicAuth.includes(path)) {
       window.dispatchEvent(new CustomEvent('cp:unauthorized', { detail: data.code || '' }))
@@ -27,6 +27,8 @@ async function request(path, opts = {}) {
 export const api = {
   login: (body) => request('/api/v1/auth/login', { method: 'POST', body: JSON.stringify(body) }),
   register: (body) => request('/api/v1/auth/register', { method: 'POST', body: JSON.stringify(body) }),
+  phoneStatus: (phone) => request('/api/v1/auth/phone/status', { method: 'POST', body: JSON.stringify({ phone }) }),
+  sendLoginCode: (phone) => request('/api/v1/auth/sms/send', { method: 'POST', body: JSON.stringify({ phone }) }),
   verifyEmail: (token) => request('/api/v1/auth/verify-email', { method: 'POST', body: JSON.stringify({ token }) }),
   resendVerify: () => request('/api/v1/auth/verify-email/resend', { method: 'POST', body: '{}' }),
   logout: () => request('/api/v1/auth/logout', { method: 'POST' }),

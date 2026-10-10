@@ -3,17 +3,17 @@
     <article class="hero-card">
       <div class="stat-kicker">可用余额合计</div>
       <div class="hero-money amt-available">{{ formatMoney(spendableSum) }}</div>
-      <p class="muted tiny">支付成功后才会增加。同一事务写入 TOPUP。</p>
+      <p v-if="!portal" class="muted tiny">支付成功后入账。</p>
     </article>
     <article class="hero-card">
       <div class="stat-kicker">待支付</div>
       <div class="hero-money">{{ pendingCount }}</div>
-      <p class="muted tiny">展示二维码或跳转链接；丢回调用补单。</p>
+      <p v-if="!portal" class="muted tiny">扫码或打开支付链接。</p>
     </article>
     <article class="hero-card">
-      <div class="stat-kicker">已入账笔数</div>
+      <div class="stat-kicker">{{ portal ? '已入账' : '已入账笔数' }}</div>
       <div class="hero-money">{{ confirmedCount }}</div>
-      <p class="muted tiny">和流水页的 TOPUP 一一对应。</p>
+      <p v-if="!portal" class="muted tiny">对应流水中的 TOPUP。</p>
     </article>
   </section>
 
@@ -44,7 +44,7 @@
             />
           </div>
         </div>
-        <p class="muted tiny" style="margin-top:10px;">创建后到支付单页补单或沙箱支付，到账后才写 TOPUP。测试充值入口已关闭。</p>
+        <p class="muted tiny" style="margin-top:10px;">{{ portal ? '创建后去支付；到账后余额增加。' : '创建后到支付单页补单或沙箱支付；到账后写 TOPUP。' }}</p>
         <div class="actions" style="margin-top: 14px;">
           <button class="btn" type="submit" :disabled="saving">创建充值单</button>
         </div>
@@ -128,7 +128,7 @@
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue'
 import { api } from '../api'
-import { hasCap, session } from '../auth'
+import { hasCap, isTenantScope, session } from '../auth'
 import Can from '../components/Can.vue'
 import TenantSelect from '../components/TenantSelect.vue'
 import SearchSelect from '../components/SearchSelect.vue'
@@ -147,6 +147,7 @@ const filters = reactive({ tenant_id: '', status: '' })
 const form = reactive({ tenant_id: '', amount: '', psp: 'wechat' })
 const pspOptions = PSP_OPTIONS
 
+const portal = computed(() => isTenantScope())
 const canPickTenant = computed(() => hasCap('tenant.read') && session.data_scope?.type !== 'tenant')
 const emailUnverified = computed(() => session.requireVerifiedEmail && session.user?.email_status === 'unverified')
 

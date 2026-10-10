@@ -18,6 +18,9 @@ const landCookie = "cp_land"
 type loginBody struct {
 	Name     string `json:"name"`
 	Password string `json:"password"`
+	Phone    string `json:"phone"`
+	Code     string `json:"code"`
+	Method   string `json:"method"`
 	Entry    string `json:"entry"`
 }
 
@@ -169,12 +172,32 @@ func (s *Server) login(c *gin.Context) {
 		fail(c, http.StatusBadRequest, "invalid json")
 		return
 	}
-	p, err := s.Auth.Authenticate(c.Request.Context(), strings.TrimSpace(in.Name), in.Password)
-	if err != nil {
-		fail(c, http.StatusUnauthorized, "invalid credentials")
-		return
+	method := strings.ToLower(strings.TrimSpace(in.Method))
+	var userID int64
+	if method == "sms" {
+		id, ok := s.loginBySMS(c, in)
+		if !ok {
+			return
+		}
+		userID = id
+	} else {
+		name := strings.TrimSpace(in.Name)
+		if name == "" && strings.TrimSpace(in.Phone) != "" {
+			phone, err := auth.NormalizePhone(in.Phone)
+			if err != nil {
+				fail(c, http.StatusUnauthorized, "invalid credentials")
+				return
+			}
+			name = phone
+		}
+		p, err := s.Auth.Authenticate(c.Request.Context(), name, in.Password)
+		if err != nil {
+			fail(c, http.StatusUnauthorized, "invalid credentials")
+			return
+		}
+		userID = p.UserID
 	}
-	ident, err := s.Auth.CurrentUser(c.Request.Context(), p.UserID)
+	ident, err := s.Auth.CurrentUser(c.Request.Context(), userID)
 	if err != nil {
 		if errors.Is(err, auth.ErrMemberPending) {
 			failCode(c, http.StatusForbidden, "member pending", "MEMBER_PENDING")
@@ -196,7 +219,7 @@ func (s *Server) login(c *gin.Context) {
 		failCode(c, http.StatusForbidden, "wrong entry", "WRONG_ENTRY")
 		return
 	}
-	sid, err := s.Sessions.Create(c.Request.Context(), p.UserID)
+	sid, err := s.Sessions.Create(c.Request.Context(), userID)
 	if err != nil {
 		fail(c, http.StatusInternalServerError, "session failed")
 		return

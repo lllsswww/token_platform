@@ -18,6 +18,7 @@ type UserInfo struct {
 	Name        string `json:"name"`
 	Email       string `json:"email,omitempty"`
 	EmailStatus string `json:"email_status,omitempty"`
+	Phone       string `json:"phone,omitempty"`
 }
 
 type DataScope struct {
@@ -110,6 +111,7 @@ type UserRow struct {
 	Status        string
 	Email         string
 	EmailStatus   string
+	Phone         string
 	SigningEntity string
 	IdPID         *int64
 	IdPSub        string

@@ -68,6 +68,8 @@ type Server struct {
 	DisableLocalRegister bool
 	Mailer               Mailer
 	Notes                *notify.Service
+	Phones               PhoneGate
+	Codes                CodeSender
 }
 
 func (s *Server) Engine() *gin.Engine {

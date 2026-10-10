@@ -57,6 +57,7 @@ func (s *Store) migrateColumns() error {
 		{"admin_user", "email_status", "ALTER TABLE admin_user ADD COLUMN email_status VARCHAR(16) NOT NULL DEFAULT 'verified'"},
 		{"admin_user", "signing_entity", "ALTER TABLE admin_user ADD COLUMN signing_entity VARCHAR(255) NULL"},
 		{"admin_user", "display_name", "ALTER TABLE admin_user ADD COLUMN display_name VARCHAR(128) NULL"},
+		{"admin_user", "phone", "ALTER TABLE admin_user ADD COLUMN phone VARCHAR(20) NULL"},
 		{"tenant", "kind", "ALTER TABLE tenant ADD COLUMN kind VARCHAR(16) NOT NULL DEFAULT 'enterprise'"},
 		{"tenant", "kyc_status", "ALTER TABLE tenant ADD COLUMN kyc_status VARCHAR(16) NOT NULL DEFAULT 'none'"},
 		{"tenant", "fail_charge_policy", "ALTER TABLE tenant ADD COLUMN fail_charge_policy VARCHAR(16) NOT NULL DEFAULT 'waive'"},
@@ -332,6 +333,37 @@ func (s *Store) ensureIdentityTables() error {
 func (s *Store) migratePortal() error {
 	if _, err := s.DB.Exec(`UPDATE admin_user SET email = NULL WHERE email = ''`); err != nil {
 		return fmt.Errorf("migrate admin_user.email empty: %w", err)
+	}
+	if _, err := s.DB.Exec(`UPDATE admin_user SET phone = NULL WHERE phone = ''`); err != nil {
+		return fmt.Errorf("migrate admin_user.phone empty: %w", err)
+	}
+	hasPhone, err := s.hasIndex("admin_user", "uk_admin_user_phone")
+	if err != nil {
+		return err
+	}
+	if !hasPhone {
+		if _, err := s.DB.Exec(`ALTER TABLE admin_user ADD UNIQUE KEY uk_admin_user_phone (phone)`); err != nil {
+			return fmt.Errorf("migrate admin_user.uk_admin_user_phone: %w", err)
+		}
+	}
+	hasCodes, err := s.hasTable("phone_login_code")
+	if err != nil {
+		return err
+	}
+	if !hasCodes {
+		if _, err := s.DB.Exec(`
+			CREATE TABLE IF NOT EXISTS phone_login_code (
+			  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+			  phone VARCHAR(20) NOT NULL,
+			  code_hash CHAR(64) NOT NULL,
+			  expire_at DATETIME(3) NOT NULL,
+			  consumed_at DATETIME(3) NULL,
+			  attempts INT NOT NULL DEFAULT 0,
+			  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+			  INDEX idx_phone_login_code_phone (phone, created_at)
+			) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`); err != nil {
+			return fmt.Errorf("migrate phone_login_code: %w", err)
+		}
 	}
 	hasIdx, err := s.hasIndex("admin_user", "uk_admin_user_email")
 	if err != nil {

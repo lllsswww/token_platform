@@ -3,17 +3,14 @@
     <article class="hero-card">
       <div class="stat-kicker">赠送剩余</div>
       <div class="hero-money">{{ formatMoney(giftSum) }}</div>
-      <p class="muted tiny">未用完到期作废，不结转到下一账期。</p>
     </article>
     <article class="hero-card">
       <div class="stat-kicker">套餐剩余</div>
       <div class="hero-money">{{ formatMoney(bundleSum) }}</div>
-      <p class="muted tiny">未过期、未用尽，先到期先用。Freeze 不把套餐算进可售额度。</p>
     </article>
     <article class="hero-card">
-      <div class="stat-kicker">有效额度条数</div>
+      <div class="stat-kicker">有效条数</div>
       <div class="hero-money">{{ activeCount }}</div>
-      <p class="muted tiny">Freeze 仍冻现金+信用，避免赠送虚高超卖。</p>
     </article>
   </section>
 
@@ -42,7 +39,7 @@
         <div>
           <label>到期时间</label>
           <input v-model="form.expire_at" type="datetime-local" required />
-          <p class="muted tiny">必须设置到期。过期剩余清零，不会滚入下一账期。</p>
+          <p class="muted tiny">必须设置到期；过期剩余清零。</p>
         </div>
       </div>
       <div class="actions" style="margin-top:14px;">
@@ -64,7 +61,7 @@
         </thead>
         <tbody>
           <tr v-if="!items.length">
-            <td colspan="6" class="muted">还没有赠送或套餐额度。有额度时 CHARGE 先耗赠送。</td>
+            <td colspan="6" class="muted">还没有赠送或套餐额度。</td>
           </tr>
           <tr v-for="item in items" :key="item.id">
             <td>{{ kindLabel(item.kind) }}</td>

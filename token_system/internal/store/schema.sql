@@ -99,10 +99,12 @@ CREATE TABLE IF NOT EXISTS admin_user (
   email_status VARCHAR(16) NOT NULL DEFAULT 'verified',
   signing_entity VARCHAR(255) NULL,
   display_name VARCHAR(128) NULL,
+  phone VARCHAR(20) NULL,
   created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   UNIQUE KEY uk_admin_user_name (name),
   UNIQUE KEY uk_admin_user_idp (idp_id, idp_sub),
-  UNIQUE KEY uk_admin_user_email (email)
+  UNIQUE KEY uk_admin_user_email (email),
+  UNIQUE KEY uk_admin_user_phone (phone)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- Phase 20: email verification token. Plaintext is only handed to the mailer.
@@ -116,6 +118,18 @@ CREATE TABLE IF NOT EXISTS email_verify_token (
   UNIQUE KEY uk_email_verify_hash (token_hash),
   INDEX idx_email_verify_user (user_id),
   CONSTRAINT fk_email_verify_user FOREIGN KEY (user_id) REFERENCES admin_user (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- Portal phone login. Plaintext code is only returned when verify tokens are exposed for local dev.
+CREATE TABLE IF NOT EXISTS phone_login_code (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  phone VARCHAR(20) NOT NULL,
+  code_hash CHAR(64) NOT NULL,
+  expire_at DATETIME(3) NOT NULL,
+  consumed_at DATETIME(3) NULL,
+  attempts INT NOT NULL DEFAULT 0,
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  INDEX idx_phone_login_code_phone (phone, created_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE IF NOT EXISTS admin_role (

@@ -67,7 +67,7 @@
         </header>
         <p v-if="!walletReady" class="muted tiny">{{ settled ? '资金没有加载。' : '正在汇总…' }}</p>
         <HBarList v-else :items="walletBars" money aria="可用、冻结、赠送、套餐" />
-        <p class="muted tiny">扣费顺序是赠送、套餐，然后现金。未用完到期作废。</p>
+        <p class="muted tiny">现金在「可用余额」；赠送/套餐另计。扣费顺序：赠送 → 套餐 → 现金。</p>
       </section>
 
       <section v-if="canUsage" class="dash-panel span-6">
@@ -252,9 +252,9 @@ const kpis = computed(() => {
   }
   if (seen.credits) {
     out.push({
-      label: '额度剩余',
+      label: '赠送/套餐',
       value: money(gift.value + bundle.value),
-      hint: `赠送 ${money(gift.value)} · 套餐 ${money(bundle.value)}`,
+      hint: `赠送 ${money(gift.value)} · 套餐 ${money(bundle.value)} · 不含现金`,
       money: true,
     })
   }
@@ -268,7 +268,7 @@ const kpis = computed(() => {
     })
   }
   if (seen.month && monthRequests.value != null) {
-    out.push({ label: '本月请求', value: intFmt(monthRequests.value), hint: '成功调用' })
+    out.push({ label: '本月请求', value: intFmt(monthRequests.value), hint: '成功调用 · 不含 4xx/5xx' })
   }
   if (keyStats.value) {
     const n = keyStats.value.active + keyStats.value.pending

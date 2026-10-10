@@ -22,11 +22,12 @@ type AdminUser struct {
 	IdPSub        string    `json:"idp_sub,omitempty"`
 	Email         string    `json:"email,omitempty"`
 	EmailStatus   string    `json:"email_status,omitempty"`
+	Phone         string    `json:"phone,omitempty"`
 	SigningEntity string    `json:"-"`
 	CreatedAt     time.Time `json:"created_at"`
 }
 
-const adminUserCols = `id, name, password_hash, status, idp_id, idp_sub, email, IFNULL(email_status, 'verified'), IFNULL(signing_entity, '')`
+const adminUserCols = `id, name, password_hash, status, idp_id, idp_sub, email, IFNULL(email_status, 'verified'), IFNULL(signing_entity, ''), IFNULL(phone, '')`
 
 type AdminRole struct {
 	ID        int64  `json:"id"`
@@ -57,14 +58,15 @@ func scanAdminUserRow(scanner interface {
 	Scan(dest ...any) error
 }) (auth.UserRow, error) {
 	var u auth.UserRow
-	var hash, email, sub sql.NullString
+	var hash, email, sub, phone sql.NullString
 	var idpID sql.NullInt64
-	err := scanner.Scan(&u.ID, &u.Name, &hash, &u.Status, &idpID, &sub, &email, &u.EmailStatus, &u.SigningEntity)
+	err := scanner.Scan(&u.ID, &u.Name, &hash, &u.Status, &idpID, &sub, &email, &u.EmailStatus, &u.SigningEntity, &phone)
 	if err != nil {
 		return auth.UserRow{}, err
 	}
 	u.PasswordHash = hash.String
 	u.Email = email.String
+	u.Phone = phone.String
 	u.IdPSub = sub.String
 	if idpID.Valid {
 		v := idpID.Int64
@@ -77,14 +79,15 @@ func scanAdminUserRecord(scanner interface {
 	Scan(dest ...any) error
 }) (AdminUser, error) {
 	var u AdminUser
-	var hash, email, sub sql.NullString
+	var hash, email, sub, phone sql.NullString
 	var idpID sql.NullInt64
-	err := scanner.Scan(&u.ID, &u.Name, &hash, &u.Status, &idpID, &sub, &email, &u.EmailStatus, &u.SigningEntity, &u.CreatedAt)
+	err := scanner.Scan(&u.ID, &u.Name, &hash, &u.Status, &idpID, &sub, &email, &u.EmailStatus, &u.SigningEntity, &phone, &u.CreatedAt)
 	if err != nil {
 		return AdminUser{}, err
 	}
 	u.PasswordHash = hash.String
 	u.Email = email.String
+	u.Phone = phone.String
 	u.IdPSub = sub.String
 	if idpID.Valid {
 		v := idpID.Int64
@@ -102,6 +105,12 @@ func (s *Store) GetAdminUserByName(name string) (auth.UserRow, error) {
 func (s *Store) GetAdminUserByEmail(email string) (auth.UserRow, error) {
 	row := s.DB.QueryRow(`
 		SELECT `+adminUserCols+` FROM admin_user WHERE email = ?`, email)
+	return scanAdminUserRow(row)
+}
+
+func (s *Store) GetAdminUserByPhone(phone string) (auth.UserRow, error) {
+	row := s.DB.QueryRow(`
+		SELECT `+adminUserCols+` FROM admin_user WHERE phone = ?`, phone)
 	return scanAdminUserRow(row)
 }
 

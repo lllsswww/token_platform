@@ -77,6 +77,8 @@ export function usageQuery(days, pageSize = 100) {
   q.set('page_size', String(pageSize))
   q.set('from', from.toISOString())
   q.set('to', to.toISOString())
+  // Dashboard charts / KPIs only count billable successful calls.
+  q.set('success_only', '1')
   return q.toString()
 }
 
@@ -88,6 +90,7 @@ export function monthUsageQuery() {
   q.set('page_size', '1')
   q.set('from', from.toISOString())
   q.set('to', to.toISOString())
+  q.set('success_only', '1')
   return q.toString()
 }
 

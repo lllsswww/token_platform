@@ -45,12 +45,14 @@ func (m *FakeMailer) SendNotice(to, subject, _ string) error {
 }
 
 type registerBody struct {
-	Path        string `json:"path"`
-	TenantName  string `json:"tenant_name"`
-	DisplayName string `json:"display_name"`
-	Email       string `json:"email"`
-	Password    string `json:"password"`
-	Invite      string `json:"invite"`
+	Path            string `json:"path"`
+	TenantName      string `json:"tenant_name"`
+	DisplayName     string `json:"display_name"`
+	Email           string `json:"email"`
+	Password        string `json:"password"`
+	PasswordConfirm string `json:"password_confirm"`
+	Phone           string `json:"phone"`
+	Invite          string `json:"invite"`
 }
 
 type verifyBody struct {
@@ -73,6 +75,10 @@ func (s *Server) register(c *gin.Context) {
 	var in registerBody
 	if err := c.ShouldBindJSON(&in); err != nil {
 		fail(c, http.StatusBadRequest, "invalid json")
+		return
+	}
+	if strings.TrimSpace(in.Phone) != "" {
+		s.registerByPhone(c, in)
 		return
 	}
 	path := strings.ToLower(strings.TrimSpace(in.Path))
@@ -209,6 +215,8 @@ func (s *Server) failRegister(c *gin.Context, err error) {
 	switch {
 	case errors.Is(err, store.ErrEmailTaken):
 		failCode(c, http.StatusConflict, "email already registered", "EMAIL_TAKEN")
+	case errors.Is(err, store.ErrPhoneTaken):
+		failCode(c, http.StatusConflict, "phone already registered", "PHONE_TAKEN")
 	case errors.Is(err, store.ErrEnterpriseEmail):
 		failCode(c, http.StatusConflict, "email belongs to a verified enterprise domain", "ENTERPRISE_EMAIL")
 	case errors.Is(err, store.ErrInviteExpired):

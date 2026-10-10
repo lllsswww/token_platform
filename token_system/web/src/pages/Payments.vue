@@ -3,17 +3,17 @@
     <article class="hero-card">
       <div class="stat-kicker">支付单</div>
       <div class="hero-money">{{ items.length }}</div>
-      <p class="muted tiny">对账列表：payment_no、PSP、状态、回调时间。</p>
+      <p v-if="!portal" class="muted tiny">对账：单号、渠道、状态、回调时间。</p>
     </article>
     <article class="hero-card">
-      <div class="stat-kicker">待支付 / 支付中</div>
+      <div class="stat-kicker">{{ portal ? '待支付' : '待支付 / 支付中' }}</div>
       <div class="hero-money">{{ openCount }}</div>
-      <p class="muted tiny">超时未回调由补单进程查 PSP，禁止补单自己写 ledger。</p>
+      <p v-if="!portal" class="muted tiny">超时未回调可补单查 PSP。</p>
     </article>
     <article class="hero-card">
       <div class="stat-kicker">已结算</div>
       <div class="hero-money">{{ paidCount }}</div>
-      <p class="muted tiny">重复回调对 PSP 仍 200，不重复入账。</p>
+      <p v-if="!portal" class="muted tiny">重复回调不重复入账。</p>
     </article>
   </section>
 
@@ -118,7 +118,7 @@
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue'
 import { api } from '../api'
-import { hasCap, session } from '../auth'
+import { hasCap, isTenantScope, session } from '../auth'
 import Can from '../components/Can.vue'
 import TenantSelect from '../components/TenantSelect.vue'
 
@@ -130,6 +130,7 @@ const loading = ref(false)
 const busy = ref('')
 const filters = reactive({ tenant_id: '', psp: '', status: '' })
 
+const portal = computed(() => isTenantScope())
 const canPickTenant = computed(() => hasCap('tenant.read') && session.data_scope?.type !== 'tenant')
 const canConfirm = computed(() => hasCap('payment.settle'))
 const canRefund = computed(() => hasCap('payment.refund'))

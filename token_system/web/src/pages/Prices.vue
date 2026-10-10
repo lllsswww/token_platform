@@ -1,12 +1,11 @@
 <template>
   <section class="card">
-    <p class="lead tight">Token 标价按 <strong>元 / 百万 tokens</strong> 填写，保存时换成元 / 千 tokens。工具调用按元 / 次。峰谷、阶梯和缓存、推理单价写在规则里。已发布价不能改。门户只看到解析后的生效价，看不到草稿。</p>
+    <p v-if="!portal" class="lead tight">Token 按元 / 百万 tokens 填写（保存为元 / 千 tokens）。峰谷、阶梯写在规则里；已发布价不可改。</p>
     <div v-if="error" class="alert err">{{ error }}</div>
     <div v-if="notice" class="alert ok">{{ notice }}</div>
 
     <div v-if="portal">
-      <h2 class="section-label">生效价</h2>
-      <p class="muted tiny">有合同价时显示合同，否则显示刊例。草稿不可见。</p>
+      <p class="muted tiny" style="margin-bottom:12px;">单位：元 / 百万 tokens · 合同价优先于刊例</p>
       <div class="table-wrap">
         <table>
           <thead>

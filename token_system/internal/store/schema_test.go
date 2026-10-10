@@ -531,6 +531,16 @@ func TestPhase25ModelRouteTenantPackage(t *testing.T) {
 	}
 }
 
+func TestPhoneLoginSchema(t *testing.T) {
+	user := tableDDL(schemaSQL, "admin_user")
+	if !strings.Contains(user, "phone") || !strings.Contains(user, "uk_admin_user_phone") {
+		t.Fatal("admin_user must store a unique phone")
+	}
+	if tableDDL(schemaSQL, "phone_login_code") == "" {
+		t.Fatal("phone_login_code missing")
+	}
+}
+
 func tableDDL(sql, name string) string {
 	needle := "CREATE TABLE IF NOT EXISTS " + name + " ("
 	i := strings.Index(sql, needle)

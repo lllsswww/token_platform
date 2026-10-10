@@ -59,7 +59,7 @@
         <div v-if="menuOpen" class="who-menu" role="menu">
           <div class="who-id">
             <strong>{{ session.user?.name }}</strong>
-            <span class="muted tiny">{{ session.user?.email || '未填写邮箱' }}</span>
+            <span class="muted tiny">{{ session.user?.phone || session.user?.email || '未填写联系方式' }}</span>
           </div>
           <router-link v-if="hasCap('account.read')" to="/accounts" role="menuitem" @click="menuOpen = false">账户余额</router-link>
           <router-link v-if="hasCap('recharge.read')" to="/recharges" role="menuitem" @click="menuOpen = false">充值</router-link>

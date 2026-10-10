@@ -79,6 +79,7 @@ func (s *Service) CurrentUser(ctx context.Context, userID int64) (Identity, erro
 	}
 	ident.User.Email = u.Email
 	ident.User.EmailStatus = u.EmailStatus
+	ident.User.Phone = u.Phone
 	if u.IdPID != nil {
 		idp, err := s.Dir.GetIdPConfig(*u.IdPID)
 		if err == nil {

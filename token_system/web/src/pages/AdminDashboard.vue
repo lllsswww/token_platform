@@ -279,7 +279,7 @@ const kpis = computed(() => {
     out.push({
       label: '本月请求',
       value: intFmt(monthRequests.value),
-      hint: '成功调用，不含金额',
+      hint: '成功调用 · 不含 4xx/5xx',
     })
   }
   if (seen.alerts) {

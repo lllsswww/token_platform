@@ -18,12 +18,12 @@
     <article class="hero-card">
       <div class="stat-kicker">出账周期</div>
       <div class="hero-money">{{ cycleLabel(guide.tenant.billing_cycle) }}</div>
-      <p class="muted tiny">计量 {{ windowLabel(guide.tenant.metering_window) }}，不是每小时一张账单。</p>
+      <p class="muted tiny">计量窗口 {{ windowLabel(guide.tenant.metering_window) }}。</p>
     </article>
     <article class="hero-card">
       <div class="stat-kicker">宽限</div>
       <div class="hero-money">{{ guide.tenant.grace_days == null ? '默认' : guide.tenant.grace_days + ' 天' }}</div>
-      <p class="muted tiny">宽限期内仍可过闸门；停用后不能 Freeze。</p>
+      <p class="muted tiny">期内可调用；停用后不可新请求。</p>
     </article>
   </section>
 
@@ -67,8 +67,8 @@
   </section>
 
   <section class="card" v-if="(guide.wallets || []).length">
-    <h2 class="section-label" style="margin-top:0;">当前免费 / 套餐额度</h2>
-    <p class="muted tiny">剩余金额到期清零。超额按上面的单位继续按量计费。</p>
+    <h2 class="section-label" style="margin-top:0;">当前额度</h2>
+    <p class="muted tiny">到期清零；超额按量计费。</p>
     <div class="table-wrap">
       <table>
         <thead>

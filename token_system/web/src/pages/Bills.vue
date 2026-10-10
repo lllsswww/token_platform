@@ -1,19 +1,19 @@
 <template>
   <section class="hero-row">
     <article class="hero-card">
-      <div class="stat-kicker">本期应付（已出账未付）</div>
+      <div class="stat-kicker">{{ portal ? '待付合计' : '本期应付（已出账未付）' }}</div>
       <div class="hero-money amt-frozen">{{ formatMoney(payableSum) }}</div>
-      <p class="muted tiny">账单从 CHARGE 汇总，不能手填金额。</p>
+      <p v-if="!portal" class="muted tiny">由 CHARGE 汇总，不可手填。</p>
     </article>
     <article class="hero-card">
-      <div class="stat-kicker">已出账张数</div>
+      <div class="stat-kicker">{{ portal ? '账单数' : '已出账张数' }}</div>
       <div class="hero-money">{{ billedCount }}</div>
-      <p class="muted tiny">红字调整退回余额，不改已出账金额。</p>
+      <p v-if="!portal" class="muted tiny">红字调整不改已出账金额。</p>
     </article>
     <article class="hero-card">
       <div class="stat-kicker">对账异常</div>
       <div class="hero-money" :class="{ 'amt-frozen': mismatchCount }">{{ mismatchCount }}</div>
-      <p class="muted tiny">差异只告警和标记 mismatched，系统不会自动改账。</p>
+      <p class="muted tiny">{{ portal ? '需人工核对' : '仅标记 mismatched，不自动改账。' }}</p>
     </article>
   </section>
 
@@ -21,7 +21,7 @@
     <div v-if="error" class="alert err">{{ error }}</div>
     <div v-if="notice" class="alert ok">{{ notice }}</div>
 
-    <p class="muted tiny"><router-link class="usage-link" to="/billing-guide">查看本租户的计费口径</router-link></p>
+    <p class="muted tiny"><router-link class="usage-link" to="/billing-guide">计费口径</router-link></p>
     <Can cap="bill.write">
     <form class="inset-form" @submit.prevent="generate">
       <div class="grid2">
@@ -42,7 +42,7 @@
           <input v-else v-model="form.period" type="month" required />
         </div>
       </div>
-      <p class="muted tiny" style="margin-top:10px;">{{ cycleHint(selectedCycle) }} 后台每 15 分钟也会扫已结束的完整账期。同一账期重复出账会返回已有账单，金额不会被改掉。</p>
+      <p class="muted tiny" style="margin-top:10px;">{{ cycleHint(selectedCycle) }} 完整账期也会自动扫；重复出账返回已有账单。</p>
       <div class="actions" style="margin-top: 14px;">
         <button class="btn" type="submit" :disabled="saving">按账期出账</button>
       </div>
@@ -51,7 +51,7 @@
 
     <div class="bill-list">
       <article v-if="!loading && items.length === 0" class="empty-board" style="padding: 28px 8px;">
-        <p class="lead">还没有账单。等有 CHARGE 流水后，选一个账期出账。</p>
+        <p class="lead">{{ portal ? '还没有账单。' : '还没有账单。有 CHARGE 后按账期出账。' }}</p>
       </article>
       <article v-for="row in items" :key="row.bill_no" class="bill-card" :class="{ open: open === row.bill_no }">
         <header class="bill-card-head" @click="toggle(row)">
@@ -87,7 +87,7 @@
               <strong class="money">{{ formatMoney(row.network_cost) }}</strong>
             </div>
           </div>
-          <p class="muted tiny">金额来自已经入账的扣费。包月开通按 GPU、存储、网络分开。预付核对不会再扣一次；后付要先在支付单收齐，才会销账并恢复租户。出账即作为开票依据。红字调整把争议金额退回余额，原账单金额不动。</p>
+          <p class="muted tiny">{{ portal ? '预付仅核对；后付需在支付单结清后销账。' : '金额来自已入账扣费；包月按 GPU / 存储 / 网络分列。预付不重扣；后付结清后销账。出账可作开票依据；红字调整退余额，原单金额不动。' }}</p>
 
           <h2 class="section-label">按模型明细</h2>
           <div class="table-wrap">
@@ -116,7 +116,7 @@
 
           <div v-if="ratingRows(detail).length">
             <h2 class="section-label">批价明细</h2>
-            <p class="muted tiny">金额来自入账时记下的批价，这里不再乘价。</p>
+            <p class="muted tiny">入账时批价快照，此处不再乘价。</p>
             <div class="table-wrap">
               <table>
                 <thead>
@@ -215,7 +215,7 @@
 <script setup>
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { api } from '../api'
-import { hasCap, session } from '../auth'
+import { hasCap, isTenantScope, session } from '../auth'
 import Can from '../components/Can.vue'
 import TenantSelect from '../components/TenantSelect.vue'
 import { cycleHint, cycleLabel, defaultPeriod, quarterOptions } from '../billing-cycle'
@@ -235,6 +235,7 @@ const form = reactive({
   tenant_id: '',
   period: defaultPeriod('monthly'),
 })
+const portal = computed(() => isTenantScope())
 const canPickTenant = computed(() => hasCap('tenant.read') && session.data_scope?.type !== 'tenant')
 const selectedCycle = computed(() => {
   const id = Number(form.tenant_id || session.data_scope?.tenant_id)

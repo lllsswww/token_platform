@@ -31,6 +31,15 @@ func (p *Local) Authenticate(ctx context.Context, name, password string) (Princi
 			u, err = lookup.GetAdminUserByEmail(strings.ToLower(name))
 		}
 	}
+	if err != nil && errors.Is(err, sql.ErrNoRows) {
+		if phone, perr := NormalizePhone(name); perr == nil {
+			if lookup, ok := p.Dir.(interface {
+				GetAdminUserByPhone(phone string) (UserRow, error)
+			}); ok {
+				u, err = lookup.GetAdminUserByPhone(phone)
+			}
+		}
+	}
 	if err != nil {
 		dummyVerify(password)
 		return Principal{}, ErrInvalidCredentials
@@ -145,7 +154,7 @@ func (p *Local) CurrentUser(ctx context.Context, userID int64) (Identity, error)
 	}
 
 	return Identity{
-		User:         UserInfo{ID: u.ID, Name: u.Name, Email: u.Email, EmailStatus: u.EmailStatus},
+		User:         UserInfo{ID: u.ID, Name: u.Name, Email: u.Email, EmailStatus: u.EmailStatus, Phone: u.Phone},
 		Roles:        roleCodes,
 		Capabilities: caps,
 		DataScope:    scope,

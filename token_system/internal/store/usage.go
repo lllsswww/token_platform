@@ -34,16 +34,18 @@ type UsageRow struct {
 }
 
 type UsageQuery struct {
-	TenantID  int64
-	TokenID   int64
-	ChannelID int64
-	Model     string
-	RequestID string
-	From      time.Time
-	To        time.Time
+	TenantID    int64
+	TokenID     int64
+	ChannelID   int64
+	Model       string
+	RequestID   string
+	From        time.Time
+	To          time.Time
 	Page        int
 	PageSize    int
 	OwnerUserID int64
+	// SuccessOnly keeps 2xx/3xx rows with complete usage (same gate as billing settle).
+	SuccessOnly bool
 }
 
 func (s *Store) InsertUsageEvent(ev usage.Event) error {
@@ -136,6 +138,10 @@ func usageWhere(q UsageQuery) (string, []any) {
 	if !q.To.IsZero() {
 		parts = append(parts, "e.created_at <= ?")
 		args = append(args, q.To.UTC())
+	}
+	if q.SuccessOnly {
+		parts = append(parts, "e.status_code >= 200 AND e.status_code < 400")
+		parts = append(parts, "e.usage_incomplete = 0")
 	}
 	if len(parts) == 0 {
 		return "", args

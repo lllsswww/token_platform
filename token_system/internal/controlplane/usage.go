@@ -150,6 +150,10 @@ func (s *Server) parseUsageQuery(c *gin.Context) (store.UsageQuery, bool) {
 	if owner, restricted := employeeOwner(c); restricted {
 		q.OwnerUserID = owner
 	}
+	switch strings.ToLower(strings.TrimSpace(c.Query("success_only"))) {
+	case "1", "true", "yes":
+		q.SuccessOnly = true
+	}
 	return q, true
 }
 
