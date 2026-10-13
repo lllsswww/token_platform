@@ -5,17 +5,15 @@ Matches the portal Call Guide:
   Authorization: Bearer sk-...
 
 Usage:
-  set TOKEN_API_KEY=sk-...
   python test_glm47_flash.py
-
-  python test_glm47_flash.py --key sk-... --stream
+  python test_glm47_flash.py --stream
+  python test_glm47_flash.py --prompt "hello"
 """
 
 from __future__ import annotations
 
 import argparse
 import json
-import os
 import sys
 
 try:
@@ -24,8 +22,9 @@ except ImportError:
     print("请先安装: pip install requests", file=sys.stderr)
     sys.exit(1)
 
-DEFAULT_GATEWAY = os.environ.get("TOKEN_GATEWAY_URL", "http://127.0.0.1:8080")
+DEFAULT_GATEWAY = "http://127.0.0.1:8080"
 DEFAULT_MODEL = "glm-4.7-flash"
+DEFAULT_API_KEY = "sk-19f475c18182ea5908026c913a294c0250c074301a184398"
 
 
 def build_payload(model: str, prompt: str, stream: bool) -> dict:
@@ -90,7 +89,7 @@ def call_stream(url: str, api_key: str, payload: dict, timeout: int) -> None:
 def main() -> None:
     p = argparse.ArgumentParser(description="Test glm-4.7-flash via token platform gateway")
     p.add_argument("--gateway", default=DEFAULT_GATEWAY, help="Gateway base URL")
-    p.add_argument("--key", default=os.environ.get("TOKEN_API_KEY", ""), help="Platform API Key")
+    p.add_argument("--key", default=DEFAULT_API_KEY, help="Platform API Key")
     p.add_argument("--model", default=DEFAULT_MODEL)
     p.add_argument("--prompt", default="Introduce yourself in one short sentence.")
     p.add_argument("--stream", action="store_true")
@@ -98,7 +97,7 @@ def main() -> None:
     args = p.parse_args()
 
     if not args.key:
-        print("缺少 API Key：设置 TOKEN_API_KEY 或传 --key", file=sys.stderr)
+        print("缺少 API Key：请在脚本 DEFAULT_API_KEY 中填写", file=sys.stderr)
         sys.exit(2)
 
     url = args.gateway.rstrip("/") + "/v1/chat/completions"

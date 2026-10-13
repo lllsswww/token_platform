@@ -3,16 +3,15 @@
 # Authorization: Bearer sk-...
 #
 # Usage:
-#   $env:TOKEN_API_KEY = "sk-..."
 #   .\test_glm47_flash.ps1
-#   .\test_glm47_flash.ps1 -ApiKey "sk-..." -Prompt "hello"
+#   .\test_glm47_flash.ps1 -Prompt "hello"
 #   .\test_glm47_flash.ps1 -Stream
 
 param(
-    [string]$Gateway = $(if ($env:TOKEN_GATEWAY_URL) { $env:TOKEN_GATEWAY_URL } else { "http://127.0.0.1:8080" }),
-    [string]$ApiKey = $(if ($env:TOKEN_API_KEY) { $env:TOKEN_API_KEY } else { "" }),
+    [string]$Gateway = "http://127.0.0.1:8080",
+    [string]$ApiKey = "sk-19f475c18182ea5908026c913a294c0250c074301a184398",
     [string]$Model = "glm-4.7-flash",
-    [string]$Prompt = "hello",
+    [string]$Prompt = "你好，你是谁？",
     [switch]$Stream,
     [int]$TimeoutSec = 120
 )
@@ -21,7 +20,7 @@ $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
 
 if (-not $ApiKey) {
-    Write-Error "Missing API Key. Set TOKEN_API_KEY or pass -ApiKey."
+    Write-Error "Missing API Key. Edit ApiKey default in this script."
     exit 2
 }
 
