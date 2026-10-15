@@ -44,6 +44,8 @@ func RPCErrCode(err error) string {
 	switch {
 	case errors.Is(err, ErrInsufficientBalance):
 		return httperr.CodeInsufficientBalance
+	case errors.Is(err, ErrBudgetExceeded):
+		return httperr.CodeBudgetExceeded
 	case errors.Is(err, ErrCreditLimitExceeded):
 		return httperr.CodeCreditLimitExceeded
 	case errors.Is(err, ErrPriceUnavailable):

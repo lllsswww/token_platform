@@ -41,10 +41,14 @@ func (s *Store) seedSKUs() error {
 	}
 	ids := map[string]int64{}
 	for _, sku := range skus {
+		ready := 1
+		if sku.typ == TypeStorage || sku.typ == TypeNetwork {
+			ready = 0
+		}
 		res, err := s.DB.Exec(`
-			INSERT INTO resource_sku (sku_code, name, resource_type, delivery_mode, spec_json, billing_mode, bill_unit, status)
-			VALUES (?, ?, ?, ?, ?, ?, ?, 'on_sale')`,
-			sku.code, sku.name, sku.typ, sku.delivery, sku.spec, sku.billing, sku.unit)
+			INSERT INTO resource_sku (sku_code, name, resource_type, delivery_mode, spec_json, billing_mode, bill_unit, status, delivery_ready)
+			VALUES (?, ?, ?, ?, ?, ?, ?, 'on_sale', ?)`,
+			sku.code, sku.name, sku.typ, sku.delivery, sku.spec, sku.billing, sku.unit, ready)
 		if err != nil {
 			return err
 		}

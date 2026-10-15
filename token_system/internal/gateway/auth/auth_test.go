@@ -175,6 +175,28 @@ func TestAuthCIDR(t *testing.T) {
 	}
 }
 
+func TestAuthIPBlacklistBeforeAllowlist(t *testing.T) {
+	plain := "sk-unit-test-key-gggggggggggg"
+	mem := tokenstore.NewMemory()
+	mem.Put(tokenhash.SumHex(plain), tokenstore.Record{
+		TokenID: 1, TenantID: 1, Status: tokenstore.StatusActive, TenantStatus: tokenstore.TenantActive,
+		CIDRs: []string{"10.0.0.0/8"},
+	})
+	bl := FuncIPBlacklist(func(_ context.Context, ip string) bool {
+		return ip == "10.1.2.3"
+	})
+	r := testRouterOpts(mem, Options{ClientIPSource: "xff", IPBlacklist: bl})
+	// Would pass per-key allowlist, but global IP blacklist wins (先黑后白).
+	w := doIP(r, "Bearer "+plain, "192.0.2.1:1234", "10.1.2.3")
+	if w.Code != http.StatusForbidden || !contains(w.Body.String(), httperr.CodeBlacklisted) {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	ok := doIP(r, "Bearer "+plain, "192.0.2.1:1234", "10.9.8.7")
+	if ok.Code != http.StatusOK {
+		t.Fatalf("non-blacklisted allowlist hit status=%d body=%s", ok.Code, ok.Body.String())
+	}
+}
+
 func TestAuthClientIPRemoteNotXFF(t *testing.T) {
 	plain := "sk-unit-test-key-ffffffffffff"
 	mem := tokenstore.NewMemory()

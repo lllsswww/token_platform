@@ -75,6 +75,10 @@ func (s *Store) migrateColumns() error {
 		{"rate_limit_policy", "window_sec", "ALTER TABLE rate_limit_policy ADD COLUMN window_sec INT NOT NULL DEFAULT 60"},
 		{"rate_limit_policy", "max_wait_ms", "ALTER TABLE rate_limit_policy ADD COLUMN max_wait_ms INT NOT NULL DEFAULT 0"},
 		{"rate_limit_policy", "priority", "ALTER TABLE rate_limit_policy ADD COLUMN priority INT NOT NULL DEFAULT 0"},
+		{"resource_sku", "delivery_ready", "ALTER TABLE resource_sku ADD COLUMN delivery_ready TINYINT(1) NOT NULL DEFAULT 1"},
+		{"holds", "token_id", "ALTER TABLE holds ADD COLUMN token_id BIGINT NULL"},
+		{"compute_pool", "idle_ttl_sec", "ALTER TABLE compute_pool ADD COLUMN idle_ttl_sec INT NOT NULL DEFAULT 0"},
+		{"compute_instance", "last_active_at", "ALTER TABLE compute_instance ADD COLUMN last_active_at DATETIME(3) NULL"},
 	}
 	for _, a := range adds {
 		ok, err := s.hasColumn(a.table, a.column)
@@ -87,8 +91,16 @@ func (s *Store) migrateColumns() error {
 		if _, err := s.DB.Exec(a.ddl); err != nil {
 			return fmt.Errorf("migrate %s.%s: %w", a.table, a.column, err)
 		}
+		if a.table == "resource_sku" && a.column == "delivery_ready" {
+			if _, err := s.DB.Exec(`UPDATE resource_sku SET delivery_ready = 0 WHERE resource_type IN ('storage', 'network')`); err != nil {
+				return fmt.Errorf("backfill resource_sku.delivery_ready: %w", err)
+			}
+		}
 	}
 	if err := s.ensureTokenBlacklistTable(); err != nil {
+		return err
+	}
+	if err := s.ensureIPBlacklistTable(); err != nil {
 		return err
 	}
 	if err := s.ensureCreditWalletTable(); err != nil {
@@ -133,7 +145,117 @@ func (s *Store) migrateColumns() error {
 	if err := s.ensureModelRouteTenantKey(); err != nil {
 		return err
 	}
+	if err := s.ensureInvoiceTables(); err != nil {
+		return err
+	}
+	if err := s.ensureReconTicketTable(); err != nil {
+		return err
+	}
+	if err := s.ensureSpendBudgetTables(); err != nil {
+		return err
+	}
 	return s.relaxKBPublicModel()
+}
+
+func (s *Store) ensureSpendBudgetTables() error {
+	stmts := []string{
+		`CREATE TABLE IF NOT EXISTS spend_budget (
+		  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+		  tenant_id BIGINT NOT NULL,
+		  scope VARCHAR(16) NOT NULL,
+		  scope_id BIGINT NOT NULL,
+		  period VARCHAR(16) NOT NULL DEFAULT 'monthly',
+		  limit_amount DECIMAL(20,8) NOT NULL,
+		  action VARCHAR(16) NOT NULL DEFAULT 'deny',
+		  status VARCHAR(16) NOT NULL DEFAULT 'enabled',
+		  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+		  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+		  UNIQUE KEY uk_spend_budget_scope (tenant_id, scope, scope_id, period),
+		  INDEX idx_spend_budget_tenant (tenant_id, status),
+		  CONSTRAINT fk_spend_budget_tenant FOREIGN KEY (tenant_id) REFERENCES tenant (id)
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+		`CREATE TABLE IF NOT EXISTS spend_budget_usage (
+		  budget_id BIGINT NOT NULL,
+		  period_key VARCHAR(7) NOT NULL,
+		  spent DECIMAL(20,8) NOT NULL DEFAULT 0,
+		  PRIMARY KEY (budget_id, period_key),
+		  CONSTRAINT fk_spend_budget_usage_budget FOREIGN KEY (budget_id) REFERENCES spend_budget (id) ON DELETE CASCADE
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+	}
+	for _, stmt := range stmts {
+		if _, err := s.DB.Exec(stmt); err != nil {
+			return fmt.Errorf("migrate spend_budget: %w", err)
+		}
+	}
+	return nil
+}
+
+func (s *Store) ensureInvoiceTables() error {
+	stmts := []string{
+		`CREATE TABLE IF NOT EXISTS invoice_profile (
+		  tenant_id BIGINT PRIMARY KEY,
+		  title VARCHAR(255) NOT NULL DEFAULT '',
+		  tax_no VARCHAR(64) NOT NULL DEFAULT '',
+		  email VARCHAR(255) NOT NULL DEFAULT '',
+		  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+		  CONSTRAINT fk_invoice_profile_tenant FOREIGN KEY (tenant_id) REFERENCES tenant (id)
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+		`CREATE TABLE IF NOT EXISTS invoice (
+		  invoice_no VARCHAR(64) PRIMARY KEY,
+		  tenant_id BIGINT NOT NULL,
+		  amount DECIMAL(20,8) NOT NULL DEFAULT 0,
+		  tax_no VARCHAR(64) NOT NULL DEFAULT '',
+		  title VARCHAR(255) NOT NULL DEFAULT '',
+		  status VARCHAR(16) NOT NULL DEFAULT 'requested',
+		  pdf_object_key VARCHAR(512) NULL,
+		  issued_at DATETIME(3) NULL,
+		  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+		  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+		  INDEX idx_invoice_tenant (tenant_id, created_at),
+		  INDEX idx_invoice_status (status),
+		  CONSTRAINT fk_invoice_tenant FOREIGN KEY (tenant_id) REFERENCES tenant (id)
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+		`CREATE TABLE IF NOT EXISTS invoice_line (
+		  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+		  invoice_no VARCHAR(64) NOT NULL,
+		  bill_no VARCHAR(64) NOT NULL,
+		  UNIQUE KEY uk_invoice_line_bill (bill_no),
+		  INDEX idx_invoice_line_invoice (invoice_no),
+		  CONSTRAINT fk_invoice_line_invoice FOREIGN KEY (invoice_no) REFERENCES invoice (invoice_no),
+		  CONSTRAINT fk_invoice_line_bill FOREIGN KEY (bill_no) REFERENCES billing_record (bill_no)
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+	}
+	for _, stmt := range stmts {
+		if _, err := s.DB.Exec(stmt); err != nil {
+			return fmt.Errorf("migrate invoice table: %w", err)
+		}
+	}
+	return nil
+}
+
+func (s *Store) ensureReconTicketTable() error {
+	_, err := s.DB.Exec(`CREATE TABLE IF NOT EXISTS recon_ticket (
+		  ticket_no VARCHAR(64) PRIMARY KEY,
+		  bill_no VARCHAR(64) NOT NULL,
+		  tenant_id BIGINT NOT NULL,
+		  status VARCHAR(16) NOT NULL DEFAULT 'open',
+		  amount_gap DECIMAL(20,8) NOT NULL DEFAULT 0,
+		  token_gap BIGINT NOT NULL DEFAULT 0,
+		  funds_gap DECIMAL(20,8) NOT NULL DEFAULT 0,
+		  detail JSON NULL,
+		  assignee VARCHAR(128) NULL,
+		  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+		  closed_at DATETIME(3) NULL,
+		  close_reason VARCHAR(255) NULL,
+		  INDEX idx_recon_ticket_bill (bill_no, status),
+		  INDEX idx_recon_ticket_tenant (tenant_id, status),
+		  CONSTRAINT fk_recon_ticket_bill FOREIGN KEY (bill_no) REFERENCES billing_record (bill_no),
+		  CONSTRAINT fk_recon_ticket_tenant FOREIGN KEY (tenant_id) REFERENCES tenant (id)
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`)
+	if err != nil {
+		return fmt.Errorf("migrate recon_ticket: %w", err)
+	}
+	return nil
 }
 
 func (s *Store) ensureModelRouteTenantKey() error {
@@ -586,6 +708,26 @@ func (s *Store) ensureTokenBlacklistTable() error {
 		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`)
 	if err != nil {
 		return fmt.Errorf("migrate token_blacklist: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) ensureIPBlacklistTable() error {
+	ok, err := s.hasTable("ip_blacklist")
+	if err != nil || ok {
+		return err
+	}
+	_, err = s.DB.Exec(`
+		CREATE TABLE IF NOT EXISTS ip_blacklist (
+		  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+		  cidr VARCHAR(64) NOT NULL,
+		  reason VARCHAR(255) NULL,
+		  expire_at DATETIME(3) NULL,
+		  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+		  INDEX idx_ip_bl_expire (expire_at)
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`)
+	if err != nil {
+		return fmt.Errorf("migrate ip_blacklist: %w", err)
 	}
 	return nil
 }

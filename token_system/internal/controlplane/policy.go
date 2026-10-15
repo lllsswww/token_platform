@@ -13,6 +13,7 @@ import (
 	"token_system/internal/store"
 
 	"github.com/gin-gonic/gin"
+	"github.com/shopspring/decimal"
 )
 
 type rateLimitWrite struct {
@@ -36,6 +37,16 @@ type quotaWrite struct {
 	Period     string `json:"period"`
 	LimitValue int64  `json:"limit_value"`
 	Status     string `json:"status"`
+}
+
+type spendBudgetWrite struct {
+	TenantID    int64  `json:"tenant_id"`
+	Scope       string `json:"scope"`
+	ScopeID     int64  `json:"scope_id"`
+	Period      string `json:"period"`
+	LimitAmount string `json:"limit_amount"`
+	Action      string `json:"action"`
+	Status      string `json:"status"`
 }
 
 func (s *Server) admissionMeta(c *gin.Context) {
@@ -268,6 +279,120 @@ func (s *Server) deleteQuota(c *gin.Context) {
 		return
 	}
 	if err := s.Store.DeleteQuota(id); err != nil {
+		notFoundOr500(c, err)
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
+
+func (s *Server) listSpendBudgets(c *gin.Context) {
+	items, err := s.Store.ListSpendBudgets()
+	if err != nil {
+		fail(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if scopeID, scoped := s.scopeTenantID(c); scoped {
+		filtered := make([]store.SpendBudget, 0)
+		tokenIDs := s.tokenIDsOfTenant(scopeID)
+		userIDs := s.userIDsOfTenant(scopeID)
+		for _, p := range items {
+			if s.spendBudgetVisible(p, scopeID, tokenIDs, userIDs) {
+				filtered = append(filtered, p)
+			}
+		}
+		items = filtered
+	}
+	c.JSON(http.StatusOK, gin.H{"items": items})
+}
+
+func (s *Server) createSpendBudget(c *gin.Context) {
+	var in spendBudgetWrite
+	if err := c.ShouldBindJSON(&in); err != nil {
+		fail(c, http.StatusBadRequest, "invalid json")
+		return
+	}
+	p, err := s.normalizeSpendBudget(c, in)
+	if err != nil {
+		fail(c, http.StatusBadRequest, err.Error())
+		return
+	}
+	if s.denySpendBudgetWrite(c, p) {
+		return
+	}
+	id, err := s.Store.CreateSpendBudget(p)
+	if err != nil {
+		if errors.Is(err, store.ErrDuplicate) {
+			fail(c, http.StatusConflict, "same tenant, scope and period already exists")
+			return
+		}
+		fail(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	out, err := s.Store.GetSpendBudget(id)
+	if err != nil {
+		fail(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	c.JSON(http.StatusCreated, out)
+}
+
+func (s *Server) updateSpendBudget(c *gin.Context) {
+	id, ok := pathID(c)
+	if !ok {
+		return
+	}
+	cur, err := s.Store.GetSpendBudget(id)
+	if err != nil {
+		notFoundOr500(c, err)
+		return
+	}
+	if s.denySpendBudgetWrite(c, cur) {
+		return
+	}
+	var in spendBudgetWrite
+	if err := c.ShouldBindJSON(&in); err != nil {
+		fail(c, http.StatusBadRequest, "invalid json")
+		return
+	}
+	p, err := s.normalizeSpendBudget(c, in)
+	if err != nil {
+		fail(c, http.StatusBadRequest, err.Error())
+		return
+	}
+	p.ID = id
+	if s.denySpendBudgetWrite(c, p) {
+		return
+	}
+	if err := s.Store.UpdateSpendBudget(p); err != nil {
+		if errors.Is(err, store.ErrDuplicate) {
+			fail(c, http.StatusConflict, "same tenant, scope and period already exists")
+			return
+		}
+		notFoundOr500(c, err)
+		return
+	}
+	out, err := s.Store.GetSpendBudget(id)
+	if err != nil {
+		fail(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}
+
+func (s *Server) deleteSpendBudget(c *gin.Context) {
+	id, ok := pathID(c)
+	if !ok {
+		return
+	}
+	cur, err := s.Store.GetSpendBudget(id)
+	if err != nil {
+		notFoundOr500(c, err)
+		return
+	}
+	if s.denySpendBudgetWrite(c, cur) {
+		return
+	}
+	if err := s.Store.DeleteSpendBudget(id); err != nil {
 		notFoundOr500(c, err)
 		return
 	}
@@ -567,6 +692,125 @@ func (s *Server) normalizeQuota(in quotaWrite) (store.QuotaPolicy, error) {
 		LimitValue: in.LimitValue,
 		Status:     normalizeEnabled(in.Status),
 	}, nil
+}
+
+func (s *Server) normalizeSpendBudget(c *gin.Context, in spendBudgetWrite) (store.SpendBudget, error) {
+	scope := strings.ToLower(strings.TrimSpace(in.Scope))
+	period := strings.ToLower(strings.TrimSpace(in.Period))
+	if period == "" {
+		period = store.BudgetPeriodMonth
+	}
+	action := strings.ToLower(strings.TrimSpace(in.Action))
+	if action == "" {
+		action = store.BudgetActionDeny
+	}
+	switch scope {
+	case store.BudgetScopeTenant, store.BudgetScopeToken, store.BudgetScopeMember:
+	default:
+		return store.SpendBudget{}, errors.New("scope must be tenant, token or member")
+	}
+	if period != store.BudgetPeriodMonth {
+		return store.SpendBudget{}, errors.New("period must be monthly")
+	}
+	if action != store.BudgetActionDeny && action != store.BudgetActionWarn {
+		return store.SpendBudget{}, errors.New("action must be deny or warn")
+	}
+	if in.ScopeID <= 0 {
+		return store.SpendBudget{}, errors.New("scope_id is required")
+	}
+	limit, err := decimal.NewFromString(strings.TrimSpace(in.LimitAmount))
+	if err != nil || !limit.GreaterThan(decimal.Zero) {
+		return store.SpendBudget{}, errors.New("limit_amount must be a positive decimal")
+	}
+	tenantID := in.TenantID
+	switch scope {
+	case store.BudgetScopeTenant:
+		tenantID = in.ScopeID
+		if err := s.ensureScopeExists(admission.ScopeTenant, in.ScopeID); err != nil {
+			return store.SpendBudget{}, err
+		}
+	case store.BudgetScopeToken:
+		tok, err := s.Store.GetToken(in.ScopeID)
+		if err != nil {
+			return store.SpendBudget{}, errors.New("token not found")
+		}
+		if tenantID <= 0 {
+			tenantID = tok.TenantID
+		} else if tenantID != tok.TenantID {
+			return store.SpendBudget{}, errors.New("token does not belong to tenant")
+		}
+	case store.BudgetScopeMember:
+		if err := s.ensureScopeExists(admission.ScopeUser, in.ScopeID); err != nil {
+			return store.SpendBudget{}, err
+		}
+		if tenantID <= 0 {
+			if scopeTenant, scoped := s.scopeTenantID(c); scoped {
+				tenantID = scopeTenant
+			}
+		}
+		if tenantID <= 0 {
+			return store.SpendBudget{}, errors.New("tenant_id is required for member scope")
+		}
+		ok, err := s.Store.UserInTenant(in.ScopeID, tenantID)
+		if err != nil {
+			return store.SpendBudget{}, err
+		}
+		if !ok {
+			return store.SpendBudget{}, errors.New("member does not belong to tenant")
+		}
+	}
+	if tenantID <= 0 {
+		return store.SpendBudget{}, errors.New("tenant_id is required")
+	}
+	return store.SpendBudget{
+		TenantID:    tenantID,
+		Scope:       scope,
+		ScopeID:     in.ScopeID,
+		Period:      period,
+		LimitAmount: limit,
+		Action:      action,
+		Status:      normalizeEnabled(in.Status),
+	}, nil
+}
+
+func (s *Server) denySpendBudgetWrite(c *gin.Context, p store.SpendBudget) bool {
+	scopeTenant, scoped := s.scopeTenantID(c)
+	if !scoped {
+		return false
+	}
+	if p.TenantID != scopeTenant {
+		fail(c, http.StatusForbidden, "outside data scope")
+		return true
+	}
+	switch p.Scope {
+	case store.BudgetScopeTenant:
+		return s.denyPolicyWrite(c, admission.ScopeTenant, p.ScopeID)
+	case store.BudgetScopeToken:
+		return s.denyPolicyWrite(c, admission.ScopeToken, p.ScopeID)
+	case store.BudgetScopeMember:
+		return s.denyPolicyWrite(c, admission.ScopeUser, p.ScopeID)
+	default:
+		fail(c, http.StatusBadRequest, "invalid scope")
+		return true
+	}
+}
+
+func (s *Server) spendBudgetVisible(p store.SpendBudget, tenantID int64, tokenIDs, userIDs map[int64]struct{}) bool {
+	if p.TenantID != tenantID {
+		return false
+	}
+	switch p.Scope {
+	case store.BudgetScopeTenant:
+		return p.ScopeID == tenantID
+	case store.BudgetScopeToken:
+		_, ok := tokenIDs[p.ScopeID]
+		return ok
+	case store.BudgetScopeMember:
+		_, ok := userIDs[p.ScopeID]
+		return ok
+	default:
+		return false
+	}
 }
 
 func (s *Server) ensureScopeExists(scope string, id int64) error {

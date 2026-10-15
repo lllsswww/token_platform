@@ -34,6 +34,8 @@ const (
 	CodeBundleBindingViolation   = "BUNDLE_BINDING_VIOLATION"
 	CodeInsufficientInventory    = "INSUFFICIENT_RESOURCE_INVENTORY"
 	CodeSKUOffShelf              = "SKU_OFF_SHELF"
+	CodeDeliveryNotReady         = "DELIVERY_NOT_READY"
+	CodeBudgetExceeded           = "BUDGET_EXCEEDED"
 	CodeModelNotAuthorized       = "MODEL_NOT_AUTHORIZED"
 	CodeValidationError          = "VALIDATION_ERROR"
 	CodeModelOffline             = "MODEL_OFFLINE"
@@ -120,7 +122,7 @@ func IPNotAllowed(c *gin.Context, requestID string) {
 }
 
 func Blacklisted(c *gin.Context, requestID string) {
-	Abort(c, http.StatusForbidden, CodeBlacklisted, "token or prefix is blacklisted", requestID)
+	Abort(c, http.StatusForbidden, CodeBlacklisted, "token, prefix, or client ip is blacklisted", requestID)
 }
 
 func RateLimited(c *gin.Context, requestID string, retryAfter int) {
@@ -183,6 +185,14 @@ func InsufficientInventory(c *gin.Context, requestID string) {
 
 func SKUOffShelf(c *gin.Context, requestID string) {
 	Abort(c, http.StatusBadRequest, CodeSKUOffShelf, "sku is off sale", requestID)
+}
+
+func DeliveryNotReady(c *gin.Context, requestID string) {
+	Abort(c, http.StatusBadRequest, CodeDeliveryNotReady, "sku delivery is not ready", requestID)
+}
+
+func BudgetExceeded(c *gin.Context, requestID string) {
+	Abort(c, http.StatusPaymentRequired, CodeBudgetExceeded, "spend budget exceeded for this period", requestID)
 }
 
 func ModelNotAuthorized(c *gin.Context, requestID string) {

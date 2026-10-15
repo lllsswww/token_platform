@@ -64,7 +64,9 @@ func (r *Reporter) Sample(ctx context.Context) int {
 		return 0
 	}
 	n := 0
+	now := r.now()
 	for _, inst := range items {
+		_ = r.Book.TouchComputeLastActive(inst.InstanceID, now)
 		if err := r.reportOne(ctx, inst); err != nil {
 			log.Printf("compute sample instance=%s: %v", inst.InstanceID, err)
 			continue

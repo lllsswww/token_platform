@@ -12,6 +12,7 @@ var (
 	ErrBindingViolation = errors.New("bundle binding rule not satisfied")
 	ErrInventory        = errors.New("insufficient resource inventory")
 	ErrOffShelf         = errors.New("sku is off sale")
+	ErrNotDeliveryReady = errors.New("sku delivery is not ready")
 	ErrNotFound         = errors.New("not found")
 	ErrInvalid          = errors.New("invalid request")
 	ErrJobStatus        = errors.New("provisioning job cannot be retried")
@@ -29,6 +30,8 @@ func MapError(err error) (int, string, string) {
 		return http.StatusBadRequest, httperr.CodeInsufficientInventory, err.Error()
 	case errors.Is(err, ErrOffShelf):
 		return http.StatusBadRequest, httperr.CodeSKUOffShelf, err.Error()
+	case errors.Is(err, ErrNotDeliveryReady):
+		return http.StatusBadRequest, httperr.CodeDeliveryNotReady, err.Error()
 	case errors.Is(err, ErrNotFound):
 		return http.StatusNotFound, "NOT_FOUND", err.Error()
 	case errors.Is(err, ErrAlreadyReleased):

@@ -3,7 +3,7 @@
 # Authorization: Bearer sk-...
 #
 # Usage:
-#   .\test_glm47_flash.ps1
+#   .\token_system\examples\test_glm47_flash.ps1
 #   .\test_glm47_flash.ps1 -Prompt "hello"
 #   .\test_glm47_flash.ps1 -Stream
 

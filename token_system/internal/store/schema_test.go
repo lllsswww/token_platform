@@ -102,6 +102,9 @@ func TestPhase08FundsTables(t *testing.T) {
 	if !strings.Contains(holds, " model ") && !strings.Contains(holds, "\n  model ") {
 		t.Fatal("holds must have model column")
 	}
+	if !strings.Contains(holds, "token_id") {
+		t.Fatal("holds must have token_id")
+	}
 	if tableDDL(schemaSQL, "accounts") == "" || tableDDL(schemaSQL, "ledger") == "" || tableDDL(schemaSQL, "price_plan") == "" {
 		t.Fatal("accounts / ledger / price_plan required")
 	}
@@ -158,7 +161,7 @@ func TestPhase10ComputeTables(t *testing.T) {
 	if strings.Contains(lower, "price") {
 		t.Fatal("compute_pool must not have price")
 	}
-	for _, col := range []string{"name", "cluster_ref", "gpu_type", "capacity", "status"} {
+	for _, col := range []string{"name", "cluster_ref", "gpu_type", "capacity", "idle_ttl_sec", "status"} {
 		if !strings.Contains(pool, col) {
 			t.Fatalf("compute_pool missing %s", col)
 		}
@@ -167,7 +170,7 @@ func TestPhase10ComputeTables(t *testing.T) {
 	if inst == "" {
 		t.Fatal("compute_instance missing")
 	}
-	for _, col := range []string{"instance_id", "pool_id", "model", "status", "gpu_count", "started_at", "released_at"} {
+	for _, col := range []string{"instance_id", "pool_id", "model", "status", "gpu_count", "started_at", "released_at", "last_active_at"} {
 		if !strings.Contains(inst, col) {
 			t.Fatalf("compute_instance missing %s", col)
 		}
@@ -188,7 +191,7 @@ func TestPhase12CatalogTables(t *testing.T) {
 	if sku == "" {
 		t.Fatal("resource_sku missing")
 	}
-	for _, col := range []string{"sku_code", "name", "resource_type", "delivery_mode", "spec_json", "billing_mode", "status", "effective_from", "effective_to"} {
+	for _, col := range []string{"sku_code", "name", "resource_type", "delivery_mode", "spec_json", "billing_mode", "status", "delivery_ready", "effective_from", "effective_to"} {
 		if !strings.Contains(sku, col) {
 			t.Fatalf("resource_sku missing %s", col)
 		}
@@ -222,6 +225,19 @@ func TestPhase12CatalogTables(t *testing.T) {
 	}
 	if tableDDL(schemaSQL, "resource_binding") == "" {
 		t.Fatal("resource_binding missing")
+	}
+	budget := tableDDL(schemaSQL, "spend_budget")
+	if budget == "" {
+		t.Fatal("spend_budget missing")
+	}
+	for _, col := range []string{"tenant_id", "scope", "scope_id", "period", "limit_amount", "action", "status"} {
+		if !strings.Contains(budget, col) {
+			t.Fatalf("spend_budget missing %s", col)
+		}
+	}
+	usage := tableDDL(schemaSQL, "spend_budget_usage")
+	if usage == "" || !strings.Contains(usage, "period_key") || !strings.Contains(usage, "spent") {
+		t.Fatal("spend_budget_usage missing")
 	}
 	if tableDDL(schemaSQL, "bundle") == "" || tableDDL(schemaSQL, "bundle_item") == "" {
 		t.Fatal("bundle / bundle_item missing")
@@ -322,6 +338,18 @@ func TestPhase16TokenLifecycle(t *testing.T) {
 		if !strings.Contains(bl, col) {
 			t.Fatalf("token_blacklist missing %s", col)
 		}
+	}
+	ip := tableDDL(schemaSQL, "ip_blacklist")
+	if ip == "" {
+		t.Fatal("ip_blacklist missing")
+	}
+	for _, col := range []string{"cidr", "reason", "expire_at", "created_at"} {
+		if !strings.Contains(ip, col) {
+			t.Fatalf("ip_blacklist missing %s", col)
+		}
+	}
+	if !strings.Contains(ip, "idx_ip_bl_expire") {
+		t.Fatal("ip_blacklist missing expire index")
 	}
 }
 
@@ -506,7 +534,7 @@ func TestMixedBillingSettlementColumns(t *testing.T) {
 			t.Fatalf("model_route missing %s", col)
 		}
 	}
-	for _, name := range []string{"billing_adjustment", "upstream_cost", "cost_bill"} {
+	for _, name := range []string{"billing_adjustment", "upstream_cost", "cost_bill", "invoice_profile", "invoice", "invoice_line", "recon_ticket"} {
 		if tableDDL(schemaSQL, name) == "" {
 			t.Fatalf("%s missing", name)
 		}

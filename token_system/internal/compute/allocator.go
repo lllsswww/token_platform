@@ -43,8 +43,15 @@ type Book interface {
 	FindRunningByModel(model string) (store.ComputeInstance, error)
 	InsertComputeInstance(in store.ComputeInstance) error
 	SetComputeInstanceStatus(id, status string, started, released *time.Time) error
+	TouchComputeLastActive(id string, at time.Time) error
 	ListComputeInstances(q store.ComputeInstanceQuery) ([]store.ComputeInstance, error)
 	ListComputePools() ([]store.ComputePool, error)
+}
+
+// ActiveResourceGuard reports whether a compute instance_id is still bound to a
+// non-RELEASED catalog resource_instance (customer order). Used by IdleReaper.
+type ActiveResourceGuard interface {
+	HasActiveResourceInstance(ctx context.Context, instanceID string) (bool, error)
 }
 
 // Local is a single-cluster resident-replica allocator.
@@ -57,6 +64,7 @@ type Local struct {
 
 var _ Book = (*store.Store)(nil)
 var _ Allocator = (*Local)(nil)
+var _ ActiveResourceGuard = (*store.Store)(nil)
 
 func (a *Local) now() time.Time {
 	if a != nil && a.Now != nil {
@@ -90,6 +98,9 @@ func (a *Local) Allocate(ctx context.Context, model string, hints Hints) (store.
 		return store.ComputeInstance{}, ErrPoolMaintenance
 	}
 	if existing, err := a.Book.FindRunningInstance(pool.ID, model); err == nil {
+		now := a.now()
+		_ = a.Book.TouchComputeLastActive(existing.InstanceID, now)
+		existing.LastActiveAt = &now
 		return existing, nil
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return store.ComputeInstance{}, err
@@ -103,15 +114,16 @@ func (a *Local) Allocate(ctx context.Context, model string, hints Hints) (store.
 	}
 	now := a.now()
 	inst := store.ComputeInstance{
-		InstanceID: a.newID(),
-		PoolID:     pool.ID,
-		PoolName:   pool.Name,
-		GPUType:    pool.GPUType,
-		Model:      model,
-		Status:     store.InstCreating,
-		GPUCount:   gpuCount,
-		CreatedAt:  now,
-		UpdatedAt:  now,
+		InstanceID:   a.newID(),
+		PoolID:       pool.ID,
+		PoolName:     pool.Name,
+		GPUType:      pool.GPUType,
+		Model:        model,
+		Status:       store.InstCreating,
+		GPUCount:     gpuCount,
+		LastActiveAt: &now,
+		CreatedAt:    now,
+		UpdatedAt:    now,
 	}
 	if err := a.Book.InsertComputeInstance(inst); err != nil {
 		return store.ComputeInstance{}, err
@@ -121,6 +133,7 @@ func (a *Local) Allocate(ctx context.Context, model string, hints Hints) (store.
 		_ = a.Book.SetComputeInstanceStatus(inst.InstanceID, store.InstFailed, nil, nil)
 		return store.ComputeInstance{}, err
 	}
+	_ = a.Book.TouchComputeLastActive(inst.InstanceID, now)
 	out, err := a.Book.GetComputeInstance(inst.InstanceID)
 	if err != nil {
 		inst.Status = store.InstRunning

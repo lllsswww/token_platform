@@ -21,6 +21,7 @@ type poolDTO struct {
 	Capacity   int    `json:"capacity"`
 	Used       int    `json:"used"`
 	Available  int    `json:"available"`
+	IdleTTLSec int    `json:"idle_ttl_sec"`
 	Status     string `json:"status"`
 	NodeReady  bool   `json:"node_ready"`
 	CreatedAt  string `json:"created_at"`
@@ -46,6 +47,7 @@ type poolWrite struct {
 	ClusterRef string `json:"cluster_ref"`
 	GPUType    string `json:"gpu_type"`
 	Capacity   int    `json:"capacity"`
+	IdleTTLSec int    `json:"idle_ttl_sec"`
 	Status     string `json:"status"`
 }
 
@@ -78,6 +80,7 @@ func (s *Server) createComputePool(c *gin.Context) {
 		ClusterRef: strings.TrimSpace(in.ClusterRef),
 		GPUType:    strings.TrimSpace(in.GPUType),
 		Capacity:   in.Capacity,
+		IdleTTLSec: in.IdleTTLSec,
 		Status:     store.NormalizePoolStatus(in.Status),
 	})
 	if err != nil {
@@ -116,6 +119,7 @@ func (s *Server) updateComputePool(c *gin.Context) {
 		ClusterRef: strings.TrimSpace(in.ClusterRef),
 		GPUType:    strings.TrimSpace(in.GPUType),
 		Capacity:   in.Capacity,
+		IdleTTLSec: in.IdleTTLSec,
 		Status:     store.NormalizePoolStatus(in.Status),
 	})
 	if err != nil {
@@ -237,6 +241,7 @@ func toPoolDTO(p store.ComputePool, ready bool) poolDTO {
 		Capacity:   p.Capacity,
 		Used:       p.Used,
 		Available:  p.Available,
+		IdleTTLSec: p.IdleTTLSec,
 		Status:     p.Status,
 		NodeReady:  ready && p.Status == store.PoolActive,
 		CreatedAt:  p.CreatedAt.Format("2006-01-02 15:04:05"),
@@ -280,6 +285,9 @@ func validatePool(in poolWrite, creating bool) error {
 	}
 	if creating && in.Capacity < 1 {
 		return errors.New("capacity must be at least 1")
+	}
+	if in.IdleTTLSec < 0 {
+		return errors.New("idle_ttl_sec must be >= 0")
 	}
 	if in.Status != "" && in.Status != store.PoolActive && in.Status != store.PoolMaintenance {
 		return errors.New("status must be active or maintenance")

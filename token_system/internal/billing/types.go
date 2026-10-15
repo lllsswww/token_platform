@@ -45,6 +45,7 @@ const (
 var (
 	ErrInsufficientBalance = errors.New("insufficient balance")
 	ErrCreditLimitExceeded = errors.New("credit limit exceeded")
+	ErrBudgetExceeded      = errors.New("spend budget exceeded")
 	ErrPriceUnavailable    = errors.New("price unavailable")
 	ErrAccountSuspended    = errors.New("account suspended")
 	ErrHoldNotFound        = errors.New("hold not found")
@@ -118,6 +119,7 @@ type Hold struct {
 	HoldID         string
 	AccountID      int64
 	TenantID       int64
+	TokenID        int64
 	RequestID      string
 	Model          string
 	PricePlanID    int64

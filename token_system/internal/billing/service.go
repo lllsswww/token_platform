@@ -55,6 +55,7 @@ func (s *Service) deduct() Deductor {
 
 type FreezeReq struct {
 	TenantID         int64  `json:"tenant_id"`
+	TokenID          int64  `json:"token_id"`
 	RequestID        string `json:"request_id"`
 	Model            string `json:"model"`
 	PromptTokens     int64  `json:"prompt_tokens"`
@@ -154,6 +155,10 @@ func (s *Service) Freeze(ctx context.Context, in FreezeReq) (FreezeReply, error)
 	}
 	room := FreezeCreditRoom(mode, acct.CreditLimit)
 
+	if err := s.CheckBudgets(ctx, in.TenantID, in.TokenID, costEst); err != nil {
+		return FreezeReply{}, err
+	}
+
 	ttl := s.ttl()
 	if in.TTLSeconds > 0 {
 		ttl = time.Duration(in.TTLSeconds) * time.Second
@@ -182,9 +187,9 @@ func (s *Service) Freeze(ctx context.Context, in FreezeReq) (FreezeReply, error)
 	}
 
 	_, err = tx.ExecContext(ctx, `
-		INSERT INTO holds (hold_id, account_id, tenant_id, request_id, model, cost_est, status, expire_at, price_plan_id, exchange_rate_id)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		holdID, acct.AccountID, in.TenantID, in.RequestID, in.Model, costEst.StringFixed(8), HoldActive, expireAt,
+		INSERT INTO holds (hold_id, account_id, tenant_id, token_id, request_id, model, cost_est, status, expire_at, price_plan_id, exchange_rate_id)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		holdID, acct.AccountID, in.TenantID, nullID(in.TokenID), in.RequestID, in.Model, costEst.StringFixed(8), HoldActive, expireAt,
 		price.ID, nullID(fx.ID))
 	if err != nil {
 		if isDup(err) {
@@ -411,7 +416,11 @@ func (s *Service) Charge(ctx context.Context, in ChargeReq) error {
 	if err := s.Store.AddSettled(ctx, tx, hold.TenantID, accModel, start, result.BillableTokens); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.AddBudgetSpent(ctx, hold.TenantID, hold.TokenID, result.CostReal)
+	return nil
 }
 
 // collectGapTx books the amount above the freeze when gift, bundle, or remaining
@@ -1510,6 +1519,8 @@ func MapRPCError(err error) (int, string) {
 	case err == nil:
 		return 200, ""
 	case errors.Is(err, ErrInsufficientBalance):
+		return 402, err.Error()
+	case errors.Is(err, ErrBudgetExceeded):
 		return 402, err.Error()
 	case errors.Is(err, ErrCreditLimitExceeded):
 		return 403, err.Error()

@@ -270,6 +270,8 @@ func auditMeta(c *gin.Context) (action, targetType, targetID string) {
 		return "token.rotate", "token", id
 	case strings.Contains(path, "/token-blacklist"):
 		return verbAction(c.Request.Method, "token.blacklist"), "token_blacklist", id
+	case strings.Contains(path, "/ip-blacklist"):
+		return verbAction(c.Request.Method, "ip.blacklist"), "ip_blacklist", id
 	case strings.Contains(path, "/tokens") && strings.Contains(path, "/blacklist"):
 		return "token.blacklist", "token", id
 	case strings.Contains(path, "/tokens"):
@@ -300,6 +302,8 @@ func auditMeta(c *gin.Context) (action, targetType, targetID string) {
 		return verbAction(c.Request.Method, "ratelimit"), "rate_limit", id
 	case strings.Contains(path, "/quotas"):
 		return verbAction(c.Request.Method, "quota"), "quota", id
+	case strings.Contains(path, "/spend-budgets"):
+		return verbAction(c.Request.Method, "budget"), "spend_budget", id
 	case strings.Contains(path, "/validate-policies"):
 		return verbAction(c.Request.Method, "validate"), "validate_policy", id
 	case strings.Contains(path, "/safety/"):

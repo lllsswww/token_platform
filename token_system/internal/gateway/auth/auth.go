@@ -17,10 +17,17 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+// IPBlacklist is the global IP deny list (exact IP or CIDR). Checked after client IP
+// is resolved and before the per-key CIDR allowlist (先黑后白).
+type IPBlacklist interface {
+	Blocked(ctx context.Context, ip string) bool
+}
+
 type Options struct {
 	InternalKey    string
 	Parents        usage.ParentBook
 	Blacklist      tokenstore.BlacklistChecker
+	IPBlacklist    IPBlacklist
 	ClientIPSource string
 	DenyPending    bool
 }
@@ -121,6 +128,10 @@ func MiddlewareOpts(tokens tokenstore.Store, touch tokenstore.Toucher, opts Opti
 		}
 
 		ip := clientIP(c, ipSource)
+		if opts.IPBlacklist != nil && opts.IPBlacklist.Blocked(c.Request.Context(), ip) {
+			httperr.Blacklisted(c, rid)
+			return
+		}
 		if !ipAllowed(ip, rec.CIDRs) {
 			httperr.IPNotAllowed(c, rid)
 			return

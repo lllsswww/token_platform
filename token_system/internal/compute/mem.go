@@ -1,6 +1,7 @@
 package compute
 
 import (
+	"context"
 	"database/sql"
 	"sync"
 	"time"
@@ -135,6 +136,39 @@ func (m *memBook) SetComputeInstanceStatus(id, status string, started, released 
 	}
 	m.inst[id] = in
 	return nil
+}
+
+func (m *memBook) TouchComputeLastActive(id string, at time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	in, ok := m.inst[id]
+	if !ok {
+		return sql.ErrNoRows
+	}
+	t := at.UTC()
+	in.LastActiveAt = &t
+	m.inst[id] = in
+	return nil
+}
+
+// memGuard tracks instance IDs bound to non-RELEASED catalog resources (tests).
+type memGuard struct {
+	mu   sync.Mutex
+	active map[string]bool
+}
+
+func newMemGuard(ids ...string) *memGuard {
+	g := &memGuard{active: map[string]bool{}}
+	for _, id := range ids {
+		g.active[id] = true
+	}
+	return g
+}
+
+func (g *memGuard) HasActiveResourceInstance(_ context.Context, instanceID string) (bool, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.active[instanceID], nil
 }
 
 func (m *memBook) ListComputeInstances(q store.ComputeInstanceQuery) ([]store.ComputeInstance, error) {

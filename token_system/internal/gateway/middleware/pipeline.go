@@ -300,6 +300,7 @@ func Freeze(rpc billing.RPC, rdb *redis.Client, ttl, beat time.Duration) gin.Han
 		}
 		reply, err := rpc.Freeze(c.Request.Context(), billing.FreezeReq{
 			TenantID:         gwctx.TenantID(c),
+			TokenID:          gwctx.TokenID(c),
 			RequestID:        rid,
 			Model:            gwctx.PublicModel(c),
 			PromptTokens:     prompt,
@@ -310,6 +311,8 @@ func Freeze(rpc billing.RPC, rdb *redis.Client, ttl, beat time.Duration) gin.Han
 			switch {
 			case errors.Is(err, billing.ErrInsufficientBalance):
 				httperr.InsufficientBalance(c, rid)
+			case errors.Is(err, billing.ErrBudgetExceeded):
+				httperr.BudgetExceeded(c, rid)
 			case errors.Is(err, billing.ErrCreditLimitExceeded):
 				httperr.CreditLimitExceeded(c, rid)
 			case errors.Is(err, billing.ErrPriceUnavailable):

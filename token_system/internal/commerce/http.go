@@ -24,6 +24,11 @@ func Register(mux *http.ServeMux, svc *Service) {
 	mux.HandleFunc("/internal/v1/payments/", h.paymentItem)
 	mux.HandleFunc("/internal/v1/bills", h.bills)
 	mux.HandleFunc("/internal/v1/bills/", h.billItem)
+	mux.HandleFunc("/internal/v1/invoices", h.invoices)
+	mux.HandleFunc("/internal/v1/invoices/", h.invoiceItem)
+	mux.HandleFunc("/internal/v1/invoice-profile", h.invoiceProfile)
+	mux.HandleFunc("/internal/v1/recon-tickets", h.reconTickets)
+	mux.HandleFunc("/internal/v1/recon-tickets/", h.reconTicketItem)
 }
 
 func (h *HTTPAPI) recharges(w http.ResponseWriter, r *http.Request) {
@@ -408,6 +413,194 @@ func (h *HTTPAPI) billItem(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusOK, out.ToDTO())
 			return
 		}
+	}
+	http.NotFound(w, r)
+}
+
+func (h *HTTPAPI) invoices(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		items, total, err := h.Svc.ListInvoices(r.Context(), queryFilter(r))
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "INTERNAL", err.Error())
+			return
+		}
+		out := make([]InvoiceDTO, 0, len(items))
+		for _, it := range items {
+			out = append(out, it.ToDTO())
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"items": out, "total": total, "page": pageOf(r), "page_size": sizeOf(r)})
+	case http.MethodPost:
+		var in RequestInvoiceIn
+		if err := decodeJSON(r, &in); err != nil {
+			writeErr(w, http.StatusBadRequest, "INVALID_REQUEST", "invalid json")
+			return
+		}
+		out, err := h.Svc.RequestInvoice(r.Context(), in)
+		if err != nil {
+			code, name, msg := MapError(err)
+			writeErr(w, code, name, msg)
+			return
+		}
+		writeJSON(w, http.StatusCreated, out.ToDTO())
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func (h *HTTPAPI) invoiceItem(w http.ResponseWriter, r *http.Request) {
+	rest := strings.TrimPrefix(r.URL.Path, "/internal/v1/invoices/")
+	parts := strings.Split(strings.Trim(rest, "/"), "/")
+	if len(parts) == 0 || parts[0] == "" {
+		http.NotFound(w, r)
+		return
+	}
+	no := parts[0]
+	if len(parts) == 1 && r.Method == http.MethodGet {
+		out, err := h.Svc.GetInvoice(r.Context(), no)
+		if err != nil {
+			code, name, msg := MapError(wrapNotFound(err))
+			writeErr(w, code, name, msg)
+			return
+		}
+		writeJSON(w, http.StatusOK, out.ToDTO())
+		return
+	}
+	if len(parts) == 2 && r.Method == http.MethodPost {
+		switch parts[1] {
+		case "issue":
+			out, err := h.Svc.FakeIssue(r.Context(), no)
+			if err != nil {
+				code, name, msg := MapError(err)
+				writeErr(w, code, name, msg)
+				return
+			}
+			writeJSON(w, http.StatusOK, out.ToDTO())
+			return
+		case "credit":
+			out, err := h.Svc.CreditInvoice(r.Context(), no)
+			if err != nil {
+				code, name, msg := MapError(err)
+				writeErr(w, code, name, msg)
+				return
+			}
+			writeJSON(w, http.StatusOK, out.ToDTO())
+			return
+		}
+	}
+	http.NotFound(w, r)
+}
+
+func (h *HTTPAPI) invoiceProfile(w http.ResponseWriter, r *http.Request) {
+	tenantID, _ := strconv.ParseInt(r.URL.Query().Get("tenant_id"), 10, 64)
+	switch r.Method {
+	case http.MethodGet:
+		if tenantID <= 0 {
+			writeErr(w, http.StatusBadRequest, "INVALID_REQUEST", "tenant_id is required")
+			return
+		}
+		out, err := h.Svc.GetInvoiceProfile(r.Context(), tenantID)
+		if err != nil {
+			code, name, msg := MapError(err)
+			writeErr(w, code, name, msg)
+			return
+		}
+		writeJSON(w, http.StatusOK, out.ToDTO())
+	case http.MethodPut:
+		var in UpdateInvoiceProfileIn
+		if err := decodeJSON(r, &in); err != nil {
+			writeErr(w, http.StatusBadRequest, "INVALID_REQUEST", "invalid json")
+			return
+		}
+		if in.TenantID <= 0 {
+			in.TenantID = tenantID
+		}
+		out, err := h.Svc.UpdateInvoiceProfile(r.Context(), in)
+		if err != nil {
+			code, name, msg := MapError(err)
+			writeErr(w, code, name, msg)
+			return
+		}
+		writeJSON(w, http.StatusOK, out.ToDTO())
+	case http.MethodPost:
+		// Sync from KYC.
+		var in struct {
+			TenantID int64 `json:"tenant_id"`
+		}
+		_ = decodeJSON(r, &in)
+		if in.TenantID <= 0 {
+			in.TenantID = tenantID
+		}
+		out, err := h.Svc.SyncProfile(r.Context(), in.TenantID)
+		if err != nil {
+			code, name, msg := MapError(err)
+			writeErr(w, code, name, msg)
+			return
+		}
+		writeJSON(w, http.StatusOK, out.ToDTO())
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func (h *HTTPAPI) reconTickets(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	q := r.URL.Query()
+	tenantID, _ := strconv.ParseInt(q.Get("tenant_id"), 10, 64)
+	page, _ := strconv.Atoi(q.Get("page"))
+	size, _ := strconv.Atoi(q.Get("page_size"))
+	items, total, err := h.Svc.ListReconTickets(r.Context(), ReconTicketFilter{
+		TenantID: tenantID,
+		BillNo:   strings.TrimSpace(q.Get("bill_no")),
+		Status:   strings.TrimSpace(q.Get("status")),
+		Page:     page,
+		PageSize: size,
+	})
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "INTERNAL", err.Error())
+		return
+	}
+	out := make([]ReconTicketDTO, 0, len(items))
+	for _, it := range items {
+		out = append(out, it.ToDTO())
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": out, "total": total, "page": pageOf(r), "page_size": sizeOf(r)})
+}
+
+func (h *HTTPAPI) reconTicketItem(w http.ResponseWriter, r *http.Request) {
+	rest := strings.TrimPrefix(r.URL.Path, "/internal/v1/recon-tickets/")
+	parts := strings.Split(strings.Trim(rest, "/"), "/")
+	if len(parts) == 0 || parts[0] == "" {
+		http.NotFound(w, r)
+		return
+	}
+	no := parts[0]
+	if len(parts) == 1 && r.Method == http.MethodGet {
+		out, err := h.Svc.GetReconTicket(r.Context(), no)
+		if err != nil {
+			code, name, msg := MapError(wrapNotFound(err))
+			writeErr(w, code, name, msg)
+			return
+		}
+		writeJSON(w, http.StatusOK, out.ToDTO())
+		return
+	}
+	if len(parts) == 2 && parts[1] == "close" && r.Method == http.MethodPost {
+		var in struct {
+			Reason string `json:"reason"`
+		}
+		_ = decodeJSON(r, &in)
+		out, err := h.Svc.CloseReconTicket(r.Context(), no, in.Reason)
+		if err != nil {
+			code, name, msg := MapError(err)
+			writeErr(w, code, name, msg)
+			return
+		}
+		writeJSON(w, http.StatusOK, out.ToDTO())
+		return
 	}
 	http.NotFound(w, r)
 }

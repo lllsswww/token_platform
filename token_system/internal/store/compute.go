@@ -27,23 +27,25 @@ type ComputePool struct {
 	Capacity   int       `json:"capacity"`
 	Used       int       `json:"used"`
 	Available  int       `json:"available"`
+	IdleTTLSec int       `json:"idle_ttl_sec"`
 	Status     string    `json:"status"`
 	CreatedAt  time.Time `json:"created_at"`
 	UpdatedAt  time.Time `json:"updated_at"`
 }
 
 type ComputeInstance struct {
-	InstanceID string     `json:"instance_id"`
-	PoolID     int64      `json:"pool_id"`
-	PoolName   string     `json:"pool_name,omitempty"`
-	GPUType    string     `json:"gpu_type,omitempty"`
-	Model      string     `json:"model"`
-	Status     string     `json:"status"`
-	GPUCount   int        `json:"gpu_count"`
-	StartedAt  *time.Time `json:"started_at,omitempty"`
-	ReleasedAt *time.Time `json:"released_at,omitempty"`
-	CreatedAt  time.Time  `json:"created_at"`
-	UpdatedAt  time.Time  `json:"updated_at"`
+	InstanceID   string     `json:"instance_id"`
+	PoolID       int64      `json:"pool_id"`
+	PoolName     string     `json:"pool_name,omitempty"`
+	GPUType      string     `json:"gpu_type,omitempty"`
+	Model        string     `json:"model"`
+	Status       string     `json:"status"`
+	GPUCount     int        `json:"gpu_count"`
+	StartedAt    *time.Time `json:"started_at,omitempty"`
+	ReleasedAt   *time.Time `json:"released_at,omitempty"`
+	LastActiveAt *time.Time `json:"last_active_at,omitempty"`
+	CreatedAt    time.Time  `json:"created_at"`
+	UpdatedAt    time.Time  `json:"updated_at"`
 }
 
 type ComputeInstanceQuery struct {
@@ -61,14 +63,14 @@ func (s *Store) SeedCompute() error {
 		return nil
 	}
 	_, err := s.DB.Exec(`
-		INSERT INTO compute_pool (name, cluster_ref, gpu_type, capacity, status)
-		VALUES ('local-gpu', 'local', 'sim-A100', 4, 'active')`)
+		INSERT INTO compute_pool (name, cluster_ref, gpu_type, capacity, idle_ttl_sec, status)
+		VALUES ('local-gpu', 'local', 'sim-A100', 4, 0, 'active')`)
 	return err
 }
 
 func (s *Store) ListComputePools() ([]ComputePool, error) {
 	rows, err := s.DB.Query(`
-		SELECT p.id, p.name, p.cluster_ref, p.gpu_type, p.capacity, p.status, p.created_at, p.updated_at,
+		SELECT p.id, p.name, p.cluster_ref, p.gpu_type, p.capacity, IFNULL(p.idle_ttl_sec, 0), p.status, p.created_at, p.updated_at,
 		       IFNULL((
 		         SELECT SUM(i.gpu_count) FROM compute_instance i
 		         WHERE i.pool_id = p.id AND i.status IN ('creating', 'running')
@@ -92,7 +94,7 @@ func (s *Store) ListComputePools() ([]ComputePool, error) {
 
 func (s *Store) GetComputePool(id int64) (ComputePool, error) {
 	row := s.DB.QueryRow(`
-		SELECT p.id, p.name, p.cluster_ref, p.gpu_type, p.capacity, p.status, p.created_at, p.updated_at,
+		SELECT p.id, p.name, p.cluster_ref, p.gpu_type, p.capacity, IFNULL(p.idle_ttl_sec, 0), p.status, p.created_at, p.updated_at,
 		       IFNULL((
 		         SELECT SUM(i.gpu_count) FROM compute_instance i
 		         WHERE i.pool_id = p.id AND i.status IN ('creating', 'running')
@@ -104,9 +106,9 @@ func (s *Store) GetComputePool(id int64) (ComputePool, error) {
 
 func (s *Store) CreateComputePool(p ComputePool) (int64, error) {
 	res, err := s.DB.Exec(`
-		INSERT INTO compute_pool (name, cluster_ref, gpu_type, capacity, status)
-		VALUES (?, ?, ?, ?, ?)`,
-		p.Name, p.ClusterRef, p.GPUType, p.Capacity, p.Status)
+		INSERT INTO compute_pool (name, cluster_ref, gpu_type, capacity, idle_ttl_sec, status)
+		VALUES (?, ?, ?, ?, ?, ?)`,
+		p.Name, p.ClusterRef, p.GPUType, p.Capacity, p.IdleTTLSec, p.Status)
 	if err != nil {
 		return 0, err
 	}
@@ -116,9 +118,9 @@ func (s *Store) CreateComputePool(p ComputePool) (int64, error) {
 func (s *Store) UpdateComputePool(p ComputePool) error {
 	res, err := s.DB.Exec(`
 		UPDATE compute_pool
-		SET name = ?, cluster_ref = ?, gpu_type = ?, capacity = ?, status = ?
+		SET name = ?, cluster_ref = ?, gpu_type = ?, capacity = ?, idle_ttl_sec = ?, status = ?
 		WHERE id = ?`,
-		p.Name, p.ClusterRef, p.GPUType, p.Capacity, p.Status, p.ID)
+		p.Name, p.ClusterRef, p.GPUType, p.Capacity, p.IdleTTLSec, p.Status, p.ID)
 	if err != nil {
 		return err
 	}
@@ -164,7 +166,7 @@ func (s *Store) ListComputeInstances(q ComputeInstanceQuery) ([]ComputeInstance,
 	}
 	rows, err := s.DB.Query(`
 		SELECT i.instance_id, i.pool_id, p.name, p.gpu_type, i.model, i.status, i.gpu_count,
-		       i.started_at, i.released_at, i.created_at, i.updated_at
+		       i.started_at, i.released_at, i.last_active_at, i.created_at, i.updated_at
 		FROM compute_instance i
 		JOIN compute_pool p ON p.id = i.pool_id`+where+`
 		ORDER BY i.created_at DESC, i.instance_id DESC`, args...)
@@ -186,7 +188,7 @@ func (s *Store) ListComputeInstances(q ComputeInstanceQuery) ([]ComputeInstance,
 func (s *Store) GetComputeInstance(id string) (ComputeInstance, error) {
 	row := s.DB.QueryRow(`
 		SELECT i.instance_id, i.pool_id, p.name, p.gpu_type, i.model, i.status, i.gpu_count,
-		       i.started_at, i.released_at, i.created_at, i.updated_at
+		       i.started_at, i.released_at, i.last_active_at, i.created_at, i.updated_at
 		FROM compute_instance i
 		JOIN compute_pool p ON p.id = i.pool_id
 		WHERE i.instance_id = ?`, id)
@@ -196,7 +198,7 @@ func (s *Store) GetComputeInstance(id string) (ComputeInstance, error) {
 func (s *Store) FindRunningInstance(poolID int64, model string) (ComputeInstance, error) {
 	row := s.DB.QueryRow(`
 		SELECT i.instance_id, i.pool_id, p.name, p.gpu_type, i.model, i.status, i.gpu_count,
-		       i.started_at, i.released_at, i.created_at, i.updated_at
+		       i.started_at, i.released_at, i.last_active_at, i.created_at, i.updated_at
 		FROM compute_instance i
 		JOIN compute_pool p ON p.id = i.pool_id
 		WHERE i.pool_id = ? AND i.model = ? AND i.status = 'running'
@@ -208,7 +210,7 @@ func (s *Store) FindRunningInstance(poolID int64, model string) (ComputeInstance
 func (s *Store) FindRunningByModel(model string) (ComputeInstance, error) {
 	row := s.DB.QueryRow(`
 		SELECT i.instance_id, i.pool_id, p.name, p.gpu_type, i.model, i.status, i.gpu_count,
-		       i.started_at, i.released_at, i.created_at, i.updated_at
+		       i.started_at, i.released_at, i.last_active_at, i.created_at, i.updated_at
 		FROM compute_instance i
 		JOIN compute_pool p ON p.id = i.pool_id
 		WHERE i.model = ? AND i.status = 'running'
@@ -219,9 +221,10 @@ func (s *Store) FindRunningByModel(model string) (ComputeInstance, error) {
 
 func (s *Store) InsertComputeInstance(in ComputeInstance) error {
 	_, err := s.DB.Exec(`
-		INSERT INTO compute_instance (instance_id, pool_id, model, status, gpu_count, started_at, released_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		in.InstanceID, in.PoolID, in.Model, in.Status, in.GPUCount, nullTime(in.StartedAt), nullTime(in.ReleasedAt))
+		INSERT INTO compute_instance (instance_id, pool_id, model, status, gpu_count, started_at, released_at, last_active_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		in.InstanceID, in.PoolID, in.Model, in.Status, in.GPUCount,
+		nullTime(in.StartedAt), nullTime(in.ReleasedAt), nullTime(in.LastActiveAt))
 	return err
 }
 
@@ -241,11 +244,35 @@ func (s *Store) SetComputeInstanceStatus(id, status string, started, released *t
 	return nil
 }
 
+func (s *Store) TouchComputeLastActive(id string, at time.Time) error {
+	res, err := s.DB.Exec(`
+		UPDATE compute_instance SET last_active_at = ? WHERE instance_id = ?`, at.UTC(), id)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+func (s *Store) HasActiveResourceInstance(ctx context.Context, instanceID string) (bool, error) {
+	var n int
+	err := s.DB.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM resource_instance
+		WHERE instance_id = ? AND status <> 'RELEASED'`, instanceID).Scan(&n)
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
 func (s *Store) FirstActivePool(gpuType string) (ComputePool, error) {
 	gpuType = strings.TrimSpace(gpuType)
 	if gpuType != "" {
 		row := s.DB.QueryRow(`
-			SELECT p.id, p.name, p.cluster_ref, p.gpu_type, p.capacity, p.status, p.created_at, p.updated_at,
+			SELECT p.id, p.name, p.cluster_ref, p.gpu_type, p.capacity, IFNULL(p.idle_ttl_sec, 0), p.status, p.created_at, p.updated_at,
 			       IFNULL((
 			         SELECT SUM(i.gpu_count) FROM compute_instance i
 			         WHERE i.pool_id = p.id AND i.status IN ('creating', 'running')
@@ -262,7 +289,7 @@ func (s *Store) FirstActivePool(gpuType string) (ComputePool, error) {
 		}
 	}
 	row := s.DB.QueryRow(`
-		SELECT p.id, p.name, p.cluster_ref, p.gpu_type, p.capacity, p.status, p.created_at, p.updated_at,
+		SELECT p.id, p.name, p.cluster_ref, p.gpu_type, p.capacity, IFNULL(p.idle_ttl_sec, 0), p.status, p.created_at, p.updated_at,
 		       IFNULL((
 		         SELECT SUM(i.gpu_count) FROM compute_instance i
 		         WHERE i.pool_id = p.id AND i.status IN ('creating', 'running')
@@ -275,7 +302,7 @@ func (s *Store) FirstActivePool(gpuType string) (ComputePool, error) {
 
 func scanPool(sc scanner) (ComputePool, error) {
 	var p ComputePool
-	err := sc.Scan(&p.ID, &p.Name, &p.ClusterRef, &p.GPUType, &p.Capacity, &p.Status, &p.CreatedAt, &p.UpdatedAt, &p.Used)
+	err := sc.Scan(&p.ID, &p.Name, &p.ClusterRef, &p.GPUType, &p.Capacity, &p.IdleTTLSec, &p.Status, &p.CreatedAt, &p.UpdatedAt, &p.Used)
 	if err != nil {
 		return ComputePool{}, err
 	}
@@ -288,10 +315,10 @@ func scanPool(sc scanner) (ComputePool, error) {
 
 func scanInstance(sc scanner) (ComputeInstance, error) {
 	var in ComputeInstance
-	var started, released sql.NullTime
+	var started, released, lastActive sql.NullTime
 	err := sc.Scan(
 		&in.InstanceID, &in.PoolID, &in.PoolName, &in.GPUType, &in.Model, &in.Status, &in.GPUCount,
-		&started, &released, &in.CreatedAt, &in.UpdatedAt,
+		&started, &released, &lastActive, &in.CreatedAt, &in.UpdatedAt,
 	)
 	if err != nil {
 		return ComputeInstance{}, err
@@ -303,6 +330,10 @@ func scanInstance(sc scanner) (ComputeInstance, error) {
 	if released.Valid {
 		t := released.Time
 		in.ReleasedAt = &t
+	}
+	if lastActive.Valid {
+		t := lastActive.Time
+		in.LastActiveAt = &t
 	}
 	return in, nil
 }

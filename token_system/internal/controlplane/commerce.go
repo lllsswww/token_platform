@@ -205,6 +205,135 @@ func (s *Server) adjustBill(c *gin.Context) {
 	s.proxyBillingPost(c, "/internal/v1/bills/"+c.Param("no")+"/adjust", in)
 }
 
+func (s *Server) listInvoices(c *gin.Context) {
+	s.proxyBillingGet(c, "/internal/v1/invoices", true)
+}
+
+func (s *Server) requestInvoice(c *gin.Context) {
+	cli := s.requireBilling(c)
+	if cli == nil {
+		return
+	}
+	var in map[string]any
+	if err := c.ShouldBindJSON(&in); err != nil {
+		fail(c, http.StatusBadRequest, "invalid json")
+		return
+	}
+	if id, scoped := s.scopeTenantID(c); scoped {
+		in["tenant_id"] = id
+	}
+	if s.denyCommerceTenant(c, in["tenant_id"]) {
+		return
+	}
+	var out gin.H
+	if err := cli.Post(c.Request.Context(), "/internal/v1/invoices", in, &out); err != nil {
+		failBilling(c, err)
+		return
+	}
+	c.JSON(http.StatusCreated, out)
+}
+
+func (s *Server) getInvoice(c *gin.Context) {
+	s.proxyBillingItem(c, "/internal/v1/invoices/"+c.Param("no"), true)
+}
+
+func (s *Server) issueInvoice(c *gin.Context) {
+	s.proxyBillingPost(c, "/internal/v1/invoices/"+c.Param("no")+"/issue", map[string]any{})
+}
+
+func (s *Server) creditInvoice(c *gin.Context) {
+	s.proxyBillingPost(c, "/internal/v1/invoices/"+c.Param("no")+"/credit", map[string]any{})
+}
+
+func (s *Server) getInvoiceProfile(c *gin.Context) {
+	cli := s.requireBilling(c)
+	if cli == nil {
+		return
+	}
+	q := c.Request.URL.Query()
+	if id, scoped := s.scopeTenantID(c); scoped {
+		q.Set("tenant_id", strconv.FormatInt(id, 10))
+	}
+	if q.Get("tenant_id") == "" {
+		fail(c, http.StatusBadRequest, "tenant_id is required")
+		return
+	}
+	if s.denyCommerceTenant(c, q.Get("tenant_id")) {
+		return
+	}
+	var out gin.H
+	if err := cli.Get(c.Request.Context(), "/internal/v1/invoice-profile", q, &out); err != nil {
+		failBilling(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}
+
+func (s *Server) updateInvoiceProfile(c *gin.Context) {
+	cli := s.requireBilling(c)
+	if cli == nil {
+		return
+	}
+	var in map[string]any
+	if err := c.ShouldBindJSON(&in); err != nil {
+		fail(c, http.StatusBadRequest, "invalid json")
+		return
+	}
+	if id, scoped := s.scopeTenantID(c); scoped {
+		in["tenant_id"] = id
+	}
+	if s.denyCommerceTenant(c, in["tenant_id"]) {
+		return
+	}
+	var out gin.H
+	if err := cli.Put(c.Request.Context(), "/internal/v1/invoice-profile", in, &out); err != nil {
+		failBilling(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}
+
+func (s *Server) syncInvoiceProfile(c *gin.Context) {
+	cli := s.requireBilling(c)
+	if cli == nil {
+		return
+	}
+	var in map[string]any
+	_ = c.ShouldBindJSON(&in)
+	if in == nil {
+		in = map[string]any{}
+	}
+	if id, scoped := s.scopeTenantID(c); scoped {
+		in["tenant_id"] = id
+	}
+	if s.denyCommerceTenant(c, in["tenant_id"]) {
+		return
+	}
+	var out gin.H
+	if err := cli.Post(c.Request.Context(), "/internal/v1/invoice-profile", in, &out); err != nil {
+		failBilling(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}
+
+func (s *Server) listReconTickets(c *gin.Context) {
+	s.proxyBillingGet(c, "/internal/v1/recon-tickets", true)
+}
+
+func (s *Server) getReconTicket(c *gin.Context) {
+	s.proxyBillingItem(c, "/internal/v1/recon-tickets/"+c.Param("no"), true)
+}
+
+func (s *Server) closeReconTicket(c *gin.Context) {
+	var in map[string]any
+	_ = c.ShouldBindJSON(&in)
+	if in == nil {
+		in = map[string]any{}
+	}
+	s.proxyBillingPost(c, "/internal/v1/recon-tickets/"+c.Param("no")+"/close", in)
+}
+
 func (s *Server) proxyBillingItem(c *gin.Context, path string, scoped bool) {
 	cli := s.requireBilling(c)
 	if cli == nil {

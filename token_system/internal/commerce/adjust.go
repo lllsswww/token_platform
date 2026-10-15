@@ -13,18 +13,16 @@ import (
 	"token_system/internal/billing"
 )
 
+// invoiceForStatus is used when generating a bill. E-invoice "issued" means a tax
+// invoice was cut; a newly billed period stays none until RequestInvoice/FakeIssue.
 func invoiceForStatus(status string) string {
-	switch status {
-	case BillBilled, BillIssued, BillPaid, BillOverdue:
-		return InvoiceIssued
-	default:
-		return InvoiceNone
-	}
+	_ = status
+	return InvoiceNone
 }
 
 func invoiceOrNone(status string) string {
 	switch status {
-	case InvoiceIssued, InvoiceRed, InvoicePartial:
+	case InvoiceIssued, InvoiceRequested, InvoiceCredited, InvoiceRed, InvoicePartial:
 		return status
 	default:
 		return InvoiceNone

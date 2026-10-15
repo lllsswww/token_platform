@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -13,7 +14,9 @@ import (
 )
 
 type Store struct {
-	DB *sql.DB
+	DB        *sql.DB
+	ipBLOnce  sync.Once
+	ipBLCache *ipBlacklistCache
 }
 
 type Channel struct {

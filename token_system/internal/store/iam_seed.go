@@ -29,6 +29,8 @@ var capabilityCatalog = []capSeed{
 	{"ratelimit.write", "编辑限流", "ratelimit"},
 	{"quota.read", "查看配额", "quota"},
 	{"quota.write", "编辑配额", "quota"},
+	{"budget.read", "查看消费预算", "budget"},
+	{"budget.write", "编辑消费预算", "budget"},
 	{"validate.read", "查看请求校验规则", "validate"},
 	{"validate.write", "编辑请求校验规则", "validate"},
 	{"safety.read", "查看内容安全", "safety"},
@@ -54,6 +56,9 @@ var capabilityCatalog = []capSeed{
 	{"order.write", "创建与关闭订单", "commerce"},
 	{"bill.read", "查看账单", "commerce"},
 	{"bill.write", "出账与核对账单", "commerce"},
+	{"invoice.read", "查看发票", "commerce"},
+	{"invoice.write", "申请发票与开票资料", "commerce"},
+	{"invoice.issue", "开具与红冲发票", "commerce"},
 	{"compute.pool.read", "查看计算池", "compute"},
 	{"compute.pool.write", "编辑计算池", "compute"},
 	{"compute.instance.read", "查看算力实例", "compute"},
@@ -112,7 +117,7 @@ func readAndPlaygroundCodes() []string {
 
 func tenantUserCodes() []string {
 	return []string{
-		"token.read", "playground.execute", "usage.read", "quota.read",
+		"token.read", "playground.execute", "usage.read", "quota.read", "budget.read",
 		"kb.read", "agent.read", "sku.read", "notify.read",
 	}
 }
@@ -122,9 +127,11 @@ func tenantAdminCodes() []string {
 		"token.read", "token.issue", "token.revoke", "token.write",
 		"playground.execute",
 		"quota.read",
+		"budget.read", "budget.write",
 		"usage.read",
 		"account.read", "ledger.read", "credit.read",
 		"recharge.read", "recharge.write", "order.read", "order.write", "bill.read",
+		"invoice.read", "invoice.write",
 		"kb.read", "kb.write", "tool.read", "agent.read", "agent.write",
 		"sku.read", "provisioning.read", "provisioning.release",
 		"member.read", "member.write", "kyc.read", "kyc.write",
@@ -137,6 +144,7 @@ func individualCodes() []string {
 		"token.read", "token.issue", "token.revoke", "token.write",
 		"playground.execute",
 		"quota.read",
+		"budget.read",
 		"usage.read",
 		"account.read", "ledger.read", "credit.read",
 		"recharge.read", "recharge.write", "order.read", "order.write", "bill.read",
@@ -151,9 +159,10 @@ func operatorCodes() []string {
 	return []string{
 		"channel.read", "route.read", "tenant.read", "token.read", "usage.read", "metering.read",
 		"account.read", "ledger.read", "credit.read", "price.read", "recharge.read", "order.read", "bill.read",
-		"sku.read", "provisioning.read", "kb.read", "tool.read", "agent.read", "quota.read", "audit.read",
+		"invoice.read", "invoice.issue",
+		"sku.read", "provisioning.read", "kb.read", "tool.read", "agent.read", "quota.read", "budget.read", "audit.read",
 		"kyc.read", "playground.execute",
-		"sku.write", "bundle.write", "price.publish", "credit.grant", "quota.write",
+		"sku.write", "bundle.write", "price.publish", "credit.grant", "quota.write", "budget.write",
 		"notify.admin.read",
 	}
 }
@@ -161,7 +170,7 @@ func operatorCodes() []string {
 func opsCodes() []string {
 	return []string{
 		"channel.read", "route.read", "channel.health.read", "tenant.read", "token.read", "usage.read", "metering.read",
-		"ratelimit.read", "quota.read", "validate.read", "safety.read", "health.read", "trace.read", "alert.read", "audit.read",
+		"ratelimit.read", "quota.read", "budget.read", "validate.read", "safety.read", "health.read", "trace.read", "alert.read", "audit.read",
 		"compute.pool.read", "compute.instance.read", "provisioning.read", "kb.read", "tool.read", "agent.read", "playground.execute",
 		"route.weight.write", "metering.replay", "token.write", "token.revoke", "provisioning.retry", "compute.instance.write",
 		"notify.admin.read",

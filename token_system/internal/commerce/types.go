@@ -50,10 +50,28 @@ const (
 	ReconPending    = "pending"
 	ReconMatched    = "matched"
 	ReconMismatched = "mismatched"
-	InvoiceNone     = "none"
-	InvoiceIssued   = "issued"
-	InvoiceRed      = "red"
-	InvoicePartial  = "partial_red"
+	// ReconDrifted: bill amount frozen while live ledger grew (post-issue spend in same period).
+	// Not a integrity failure; do not open recon tickets.
+	ReconDrifted = "drifted"
+	InvoiceNone      = "none"
+	InvoiceRequested = "requested"
+	InvoiceIssued    = "issued"
+	InvoiceCredited  = "credited"
+	InvoiceRed       = "red"
+	InvoicePartial   = "partial_red"
+
+	// E-invoice document statuses (invoice.status).
+	InvRequested = "requested"
+	InvIssuing   = "issuing"
+	InvIssued    = "issued"
+	InvRejected  = "rejected"
+	InvCredited  = "credited"
+
+	ReconTicketOpen   = "open"
+	ReconTicketClosed = "closed"
+
+	TenantKindEnterprise = "enterprise"
+	TenantKindPersonal   = "personal"
 	CycleMinutely   = "minutely"
 	CycleHourly     = "hourly"
 	CycleDaily      = "daily"
@@ -389,6 +407,7 @@ type ReconSnapshot struct {
 	TokenGap      int64  `json:"token_gap"`
 	Status        string `json:"status"`
 	Matched       bool   `json:"matched"`
+	Reason        string `json:"reason,omitempty"` // matched | period_spend_drift | token_mismatch | amount_mismatch | funds_mismatch
 	FundsSettled  string `json:"funds_settled,omitempty"`
 	FundsExpected string `json:"funds_expected,omitempty"`
 	FundsGap      string `json:"funds_gap,omitempty"`

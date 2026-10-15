@@ -395,7 +395,7 @@ const errors = [
   { http: 429, code: 'RATE_LIMITED', text: '超过限流。' },
   { http: 402, code: 'INSUFFICIENT_BALANCE', text: '账户余额不足。' },
   { http: 403, code: 'IP_NOT_ALLOWED', text: '来源 IP 不在该 Key 的允许列表。' },
-  { http: 403, code: 'BLACKLISTED', text: 'Key 或前缀在平台黑名单。' },
+  { http: 403, code: 'BLACKLISTED', text: 'Key、前缀或客户端 IP 在平台黑名单。' },
   { http: 403, code: 'CONTENT_BLOCKED', text: '输入或输出被安全策略拦截。' },
   { http: 503, code: 'SERVICE_UNAVAILABLE', text: '没有健康的上游渠道。' },
 ]

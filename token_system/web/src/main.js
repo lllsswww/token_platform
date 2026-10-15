@@ -21,6 +21,7 @@ import Roles from './pages/Roles.vue'
 import CapabilityMap from './pages/CapabilityMap.vue'
 import RateLimits from './pages/RateLimits.vue'
 import Quotas from './pages/Quotas.vue'
+import Budgets from './pages/Budgets.vue'
 import Validate from './pages/Validate.vue'
 import Safety from './pages/Safety.vue'
 import Counters from './pages/Counters.vue'
@@ -32,6 +33,8 @@ import Recharges from './pages/Recharges.vue'
 import Payments from './pages/Payments.vue'
 import Orders from './pages/Orders.vue'
 import Bills from './pages/Bills.vue'
+import Invoices from './pages/Invoices.vue'
+import ReconTickets from './pages/ReconTickets.vue'
 import BillingGuide from './pages/BillingGuide.vue'
 import Credits from './pages/Credits.vue'
 import ComputePools from './pages/ComputePools.vue'
@@ -83,6 +86,7 @@ const router = createRouter({
     { path: '/capabilities', component: CapabilityMap, meta: { caps: ['iam.write'] } },
     { path: '/rate-limits', component: RateLimits, meta: { caps: ['ratelimit.read'] } },
     { path: '/quotas', component: Quotas, meta: { caps: ['quota.read'] } },
+    { path: '/budgets', component: Budgets, meta: { caps: ['budget.read'] } },
     { path: '/validate', component: Validate, meta: { caps: ['validate.read'] } },
     { path: '/safety', component: Safety, meta: { caps: ['safety.read'] } },
     { path: '/counters', component: Counters, meta: { caps: ['ratelimit.read', 'quota.read'] } },
@@ -95,6 +99,8 @@ const router = createRouter({
     { path: '/payments', component: Payments, meta: { caps: ['recharge.read'] } },
     { path: '/orders', component: Orders, meta: { caps: ['order.read'] } },
     { path: '/bills', component: Bills, meta: { caps: ['bill.read'] } },
+    { path: '/invoices', component: Invoices, meta: { caps: ['invoice.read'] } },
+    { path: '/recon-tickets', component: ReconTickets, meta: { caps: ['bill.read'] } },
     { path: '/billing-guide', component: BillingGuide, meta: { caps: ['bill.read'] } },
     { path: '/compute/pools', component: ComputePools, meta: { caps: ['compute.pool.read'] } },
     { path: '/compute/instances', component: ComputeInstances, meta: { caps: ['compute.instance.read'] } },

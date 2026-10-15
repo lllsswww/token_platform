@@ -53,6 +53,7 @@ type SKU struct {
 	BillUnit      string
 	Status        string
 	Audience      string
+	DeliveryReady bool
 	EffectiveFrom time.Time
 	HasFrom       bool
 	EffectiveTo   time.Time
@@ -114,6 +115,7 @@ type SKUDTO struct {
 	BillUnitLabel string          `json:"bill_unit_label,omitempty"`
 	Status        string          `json:"status"`
 	Audience      string          `json:"audience"`
+	DeliveryReady bool            `json:"delivery_ready"`
 	EffectiveFrom string          `json:"effective_from,omitempty"`
 	EffectiveTo   string          `json:"effective_to,omitempty"`
 	CreatedAt     string          `json:"created_at"`
@@ -163,6 +165,7 @@ func (s SKU) ToDTO() SKUDTO {
 		BillUnitLabel: BillUnitLabel(s.BillUnit),
 		Status:        s.Status,
 		Audience:      NormalizeAudience(s.Audience),
+		DeliveryReady: s.DeliveryReady,
 		CreatedAt:     s.CreatedAt.Format(time.RFC3339Nano),
 		UpdatedAt:     s.UpdatedAt.Format(time.RFC3339Nano),
 		Price:         s.Price,

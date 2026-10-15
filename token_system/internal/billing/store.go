@@ -406,8 +406,10 @@ func (s *Store) SumUsage(ctx context.Context, tenantID int64, start, end time.Ti
 	return tokens, requests, nil
 }
 
-// SumChargeableUsage totals successful, complete usage events. Failed and incomplete
-// requests stay in usage_record for traffic stats, and are not compared with the ledger.
+// SumChargeableUsage totals LLM usage that settleFromUsage would Charge.
+// Aligns with settle_policy: OK status charges even if incomplete when tokens exist;
+// excludes resource metering request_ids (compute:/storage:/network:) which bill under separate kinds.
+// Failed input_only charges are reflected on the ledger side only (policy is per-tenant).
 func (s *Store) SumChargeableUsage(ctx context.Context, tenantID int64, start, end time.Time) (tokens, requests int64, err error) {
 	var tok, req sql.NullInt64
 	err = s.DB.QueryRowContext(ctx, `
@@ -415,7 +417,11 @@ func (s *Store) SumChargeableUsage(ctx context.Context, tenantID int64, start, e
 		FROM usage_event
 		WHERE tenant_id = ? AND created_at >= ? AND created_at < ?
 		  AND status_code >= 200 AND status_code < 400
-		  AND usage_incomplete = 0`,
+		  AND (usage_incomplete = 0 OR (IFNULL(prompt_tokens,0) + IFNULL(completion_tokens,0)) > 0)
+		  AND request_id NOT LIKE 'compute:%'
+		  AND request_id NOT LIKE 'storage:%'
+		  AND request_id NOT LIKE 'network:%'
+		  AND request_id NOT LIKE 'gap:%'`,
 		tenantID, start, end).Scan(&tok, &req)
 	if err != nil {
 		return 0, 0, err
@@ -427,6 +433,33 @@ func (s *Store) SumChargeableUsage(ctx context.Context, tenantID int64, start, e
 		requests = req.Int64
 	}
 	return tokens, requests, nil
+}
+
+// SumReconLedgerTokens sums tokens only from LLM product charges (excludes compute/storage/network/gap).
+func (s *Store) SumReconLedgerTokens(ctx context.Context, tenantID int64, start, end time.Time) (int64, error) {
+	var tokens sql.NullInt64
+	err := s.DB.QueryRowContext(ctx, `
+		SELECT COALESCE((
+		  SELECT SUM(tok) FROM (
+		    SELECT MAX(input_tokens + output_tokens) AS tok
+		    FROM ledger
+		    WHERE tenant_id = ? AND type IN (?, ?, ?) AND status = ?
+		      AND created_at >= ? AND created_at < ?
+		      AND request_id NOT LIKE 'compute:%'
+		      AND request_id NOT LIKE 'storage:%'
+		      AND request_id NOT LIKE 'network:%'
+		      AND request_id NOT LIKE 'gap:%'
+		    GROUP BY request_id
+		  ) per_request
+		), 0)`,
+		tenantID, LedgerCharge, LedgerGiftCharge, LedgerBundleCharge, LedgerConfirmed, start, end).Scan(&tokens)
+	if err != nil {
+		return 0, err
+	}
+	if tokens.Valid {
+		return tokens.Int64, nil
+	}
+	return 0, nil
 }
 
 func (s *Store) ListTenantIDs(ctx context.Context) ([]int64, error) {
@@ -730,7 +763,7 @@ const accountSelect = `
 	LEFT JOIN tenant t ON t.id = a.tenant_id`
 
 const holdSelect = `
-	SELECT h.hold_id, h.account_id, h.tenant_id, h.request_id, IFNULL(h.model, ''),
+	SELECT h.hold_id, h.account_id, h.tenant_id, IFNULL(h.token_id, 0), h.request_id, IFNULL(h.model, ''),
 	       IFNULL(h.price_plan_id, 0), IFNULL(h.exchange_rate_id, 0),
 	       h.cost_est, h.cost_real, h.status, h.expire_at, h.created_at
 	FROM holds h`
@@ -773,7 +806,7 @@ func scanAccount(sc scanner) (Account, error) {
 func scanHold(sc scanner) (Hold, error) {
 	var h Hold
 	var real sql.NullString
-	err := sc.Scan(&h.HoldID, &h.AccountID, &h.TenantID, &h.RequestID, &h.Model,
+	err := sc.Scan(&h.HoldID, &h.AccountID, &h.TenantID, &h.TokenID, &h.RequestID, &h.Model,
 		&h.PricePlanID, &h.ExchangeRateID,
 		decimalScan(&h.CostEst), &real, &h.Status, &h.ExpireAt, &h.CreatedAt)
 	if err != nil {

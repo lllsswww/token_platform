@@ -88,6 +88,15 @@ CREATE TABLE IF NOT EXISTS token_blacklist (
   INDEX idx_token_bl_prefix (token_prefix)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
+CREATE TABLE IF NOT EXISTS ip_blacklist (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  cidr VARCHAR(64) NOT NULL,
+  reason VARCHAR(255) NULL,
+  expire_at DATETIME(3) NULL,
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  INDEX idx_ip_bl_expire (expire_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
 CREATE TABLE IF NOT EXISTS admin_user (
   id BIGINT PRIMARY KEY AUTO_INCREMENT,
   name VARCHAR(128) NOT NULL,
@@ -209,6 +218,31 @@ CREATE TABLE IF NOT EXISTS quota_policy (
   UNIQUE KEY uk_quota_scope_period (scope, scope_id, period)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
+-- Spend budget: monthly money caps on the shared tenant wallet (no second accounts row).
+CREATE TABLE IF NOT EXISTS spend_budget (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  tenant_id BIGINT NOT NULL,
+  scope VARCHAR(16) NOT NULL,
+  scope_id BIGINT NOT NULL,
+  period VARCHAR(16) NOT NULL DEFAULT 'monthly',
+  limit_amount DECIMAL(20,8) NOT NULL,
+  action VARCHAR(16) NOT NULL DEFAULT 'deny',
+  status VARCHAR(16) NOT NULL DEFAULT 'enabled',
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  UNIQUE KEY uk_spend_budget_scope (tenant_id, scope, scope_id, period),
+  INDEX idx_spend_budget_tenant (tenant_id, status),
+  CONSTRAINT fk_spend_budget_tenant FOREIGN KEY (tenant_id) REFERENCES tenant (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS spend_budget_usage (
+  budget_id BIGINT NOT NULL,
+  period_key VARCHAR(7) NOT NULL,
+  spent DECIMAL(20,8) NOT NULL DEFAULT 0,
+  PRIMARY KEY (budget_id, period_key),
+  CONSTRAINT fk_spend_budget_usage_budget FOREIGN KEY (budget_id) REFERENCES spend_budget (id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
 -- Phase 14: request pre-validation. Hot path reads the snapshot, not this table.
 CREATE TABLE IF NOT EXISTS request_validate_policy (
   id BIGINT PRIMARY KEY AUTO_INCREMENT,
@@ -325,6 +359,7 @@ CREATE TABLE IF NOT EXISTS holds (
   hold_id VARCHAR(64) PRIMARY KEY,
   account_id BIGINT NOT NULL,
   tenant_id BIGINT NOT NULL,
+  token_id BIGINT NULL,
   request_id VARCHAR(64) NOT NULL,
   model VARCHAR(128) NULL,
   cost_est DECIMAL(20,8) NOT NULL,
@@ -337,6 +372,7 @@ CREATE TABLE IF NOT EXISTS holds (
   UNIQUE KEY uk_holds_request (request_id),
   INDEX idx_holds_active_expire (status, expire_at),
   INDEX idx_holds_tenant (tenant_id, created_at),
+  INDEX idx_holds_token (token_id),
   CONSTRAINT fk_holds_account FOREIGN KEY (account_id) REFERENCES accounts (account_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
@@ -573,6 +609,62 @@ CREATE TABLE IF NOT EXISTS billing_adjustment (
   CONSTRAINT fk_bill_adj_bill FOREIGN KEY (bill_no) REFERENCES billing_record (bill_no)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
+-- Phase 27: e-invoice. Amount comes from billed bills only; no client-filled total.
+CREATE TABLE IF NOT EXISTS invoice_profile (
+  tenant_id BIGINT PRIMARY KEY,
+  title VARCHAR(255) NOT NULL DEFAULT '',
+  tax_no VARCHAR(64) NOT NULL DEFAULT '',
+  email VARCHAR(255) NOT NULL DEFAULT '',
+  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  CONSTRAINT fk_invoice_profile_tenant FOREIGN KEY (tenant_id) REFERENCES tenant (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS invoice (
+  invoice_no VARCHAR(64) PRIMARY KEY,
+  tenant_id BIGINT NOT NULL,
+  amount DECIMAL(20,8) NOT NULL DEFAULT 0,
+  tax_no VARCHAR(64) NOT NULL DEFAULT '',
+  title VARCHAR(255) NOT NULL DEFAULT '',
+  status VARCHAR(16) NOT NULL DEFAULT 'requested',
+  pdf_object_key VARCHAR(512) NULL,
+  issued_at DATETIME(3) NULL,
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  INDEX idx_invoice_tenant (tenant_id, created_at),
+  INDEX idx_invoice_status (status),
+  CONSTRAINT fk_invoice_tenant FOREIGN KEY (tenant_id) REFERENCES tenant (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS invoice_line (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  invoice_no VARCHAR(64) NOT NULL,
+  bill_no VARCHAR(64) NOT NULL,
+  UNIQUE KEY uk_invoice_line_bill (bill_no),
+  INDEX idx_invoice_line_invoice (invoice_no),
+  CONSTRAINT fk_invoice_line_invoice FOREIGN KEY (invoice_no) REFERENCES invoice (invoice_no),
+  CONSTRAINT fk_invoice_line_bill FOREIGN KEY (bill_no) REFERENCES billing_record (bill_no)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- Recon tickets: open on mismatch; close only after re-recon matches. Never rewrite bill amounts.
+CREATE TABLE IF NOT EXISTS recon_ticket (
+  ticket_no VARCHAR(64) PRIMARY KEY,
+  bill_no VARCHAR(64) NOT NULL,
+  tenant_id BIGINT NOT NULL,
+  status VARCHAR(16) NOT NULL DEFAULT 'open',
+  amount_gap DECIMAL(20,8) NOT NULL DEFAULT 0,
+  token_gap BIGINT NOT NULL DEFAULT 0,
+  funds_gap DECIMAL(20,8) NOT NULL DEFAULT 0,
+  detail JSON NULL,
+  assignee VARCHAR(128) NULL,
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  closed_at DATETIME(3) NULL,
+  close_reason VARCHAR(255) NULL,
+  INDEX idx_recon_ticket_bill (bill_no, status),
+  INDEX idx_recon_ticket_tenant (tenant_id, status),
+  CONSTRAINT fk_recon_ticket_bill FOREIGN KEY (bill_no) REFERENCES billing_record (bill_no),
+  CONSTRAINT fk_recon_ticket_tenant FOREIGN KEY (tenant_id) REFERENCES tenant (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
 -- Vendor cost of one settled call. Not a customer charge. Prices come from model_route.
 CREATE TABLE IF NOT EXISTS upstream_cost (
   request_id VARCHAR(64) PRIMARY KEY,
@@ -618,6 +710,7 @@ CREATE TABLE IF NOT EXISTS compute_pool (
   cluster_ref VARCHAR(256) NOT NULL,
   gpu_type VARCHAR(64) NOT NULL,
   capacity INT NOT NULL DEFAULT 0,
+  idle_ttl_sec INT NOT NULL DEFAULT 0,
   status VARCHAR(16) NOT NULL DEFAULT 'active',
   created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3)
@@ -631,10 +724,12 @@ CREATE TABLE IF NOT EXISTS compute_instance (
   gpu_count INT NOT NULL DEFAULT 1,
   started_at DATETIME(3) NULL,
   released_at DATETIME(3) NULL,
+  last_active_at DATETIME(3) NULL,
   created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
   INDEX idx_compute_instance_pool (pool_id, status),
   INDEX idx_compute_instance_model (model, status),
+  INDEX idx_compute_instance_last_active (status, last_active_at),
   CONSTRAINT fk_compute_instance_pool FOREIGN KEY (pool_id) REFERENCES compute_pool (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
@@ -741,6 +836,7 @@ CREATE TABLE IF NOT EXISTS resource_sku (
   bill_unit VARCHAR(32) NOT NULL DEFAULT 'million_tokens',
   status VARCHAR(16) NOT NULL DEFAULT 'on_sale',
   audience VARCHAR(16) NOT NULL DEFAULT 'all',
+  delivery_ready TINYINT(1) NOT NULL DEFAULT 1,
   effective_from DATETIME(3) NULL,
   effective_to DATETIME(3) NULL,
   created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),

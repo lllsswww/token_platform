@@ -95,7 +95,7 @@ func TestSurfaceRevokePairs(t *testing.T) {
 	if tenant["quota.write"] || tenant["safety.write"] || tenant["payment.refund"] || tenant["price.read"] || tenant["tenant.read"] {
 		t.Fatal("tenant admin seed still has a console code")
 	}
-	if !tenant["token.issue"] || !tenant["order.write"] || !tenant["recharge.write"] || !tenant["bill.read"] || !tenant["tool.read"] || !tenant["member.write"] {
+	if !tenant["token.issue"] || !tenant["order.write"] || !tenant["recharge.write"] || !tenant["bill.read"] || !tenant["invoice.read"] || !tenant["invoice.write"] || !tenant["tool.read"] || !tenant["member.write"] {
 		t.Fatal("tenant admin seed dropped a client code")
 	}
 	user := map[string]bool{}
@@ -130,8 +130,8 @@ func TestSurfaceRevokePairs(t *testing.T) {
 	if op["payment.refund"] || op["bill.write"] || op["iam.write"] || op["channel.write"] || op["order.write"] || op["recharge.write"] {
 		t.Fatal("operator seed has a forbidden write")
 	}
-	if !op["sku.write"] || !op["price.publish"] || !op["credit.grant"] || !op["quota.write"] {
-		t.Fatal("operator seed dropped a commerce write")
+	if !op["sku.write"] || !op["price.publish"] || !op["credit.grant"] || !op["quota.write"] || !op["invoice.read"] || !op["invoice.issue"] || op["invoice.write"] {
+		t.Fatal("operator seed dropped a commerce write or gained invoice.write")
 	}
 	person := map[string]bool{}
 	for _, code := range individualCodes() {

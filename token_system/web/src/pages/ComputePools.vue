@@ -57,8 +57,12 @@
           <label>卡数容量</label>
           <input v-model.number="form.capacity" type="number" min="1" max="100000" required />
         </div>
+        <div>
+          <label>闲置回收 TTL（秒）</label>
+          <input v-model.number="form.idle_ttl_sec" type="number" min="0" max="2592000" required />
+        </div>
       </div>
-      <p class="muted tiny" style="margin-top:10px;">不要在池上填价格。计费仍只认已发布的 price_plan。</p>
+      <p class="muted tiny" style="margin-top:10px;">idle_ttl_sec=0 关闭闲置回收。大于 0 时，超时未活跃且未绑定客户订单的常驻实例会 Release 回池。不要在池上填价格。</p>
       <div class="actions" style="margin-top: 14px;">
         <button class="btn secondary" type="button" @click="editing = false">取消</button>
         <button class="btn" type="submit" :disabled="saving">保存</button>
@@ -94,7 +98,10 @@
         <div class="meter" :class="meterClass(item)">
           <span :style="{ width: usedPct(item) + '%' }"></span>
         </div>
-        <div class="muted tiny" style="margin-top:8px;">占用 {{ usedPct(item) }}% · 常驻副本，不是每请求抢卡</div>
+        <div class="muted tiny" style="margin-top:8px;">
+          占用 {{ usedPct(item) }}% · 常驻副本，不是每请求抢卡 ·
+          闲置回收 {{ item.idle_ttl_sec > 0 ? item.idle_ttl_sec + 's' : '关闭' }}
+        </div>
         <div class="topup-row" v-if="canWrite">
           <button class="btn secondary btn-sm" type="button" @click="startEdit(item)">编辑</button>
         </div>
@@ -125,7 +132,7 @@ const totalCapacity = computed(() => items.value.reduce((n, it) => n + (it.capac
 const totalAvailable = computed(() => Math.max(0, totalCapacity.value - totalUsed.value))
 
 function emptyForm() {
-  return { id: null, name: '', cluster_ref: 'local', gpu_type: 'sim-A100', capacity: 4, status: 'active' }
+  return { id: null, name: '', cluster_ref: 'local', gpu_type: 'sim-A100', capacity: 4, idle_ttl_sec: 0, status: 'active' }
 }
 
 function usedPct(item) {
@@ -161,6 +168,7 @@ function startEdit(item) {
     cluster_ref: item.cluster_ref,
     gpu_type: item.gpu_type,
     capacity: item.capacity,
+    idle_ttl_sec: item.idle_ttl_sec ?? 0,
     status: item.status,
   })
   editing.value = true
@@ -176,6 +184,7 @@ async function save() {
       cluster_ref: form.cluster_ref,
       gpu_type: form.gpu_type,
       capacity: Number(form.capacity) || 0,
+      idle_ttl_sec: Math.max(0, Number(form.idle_ttl_sec) || 0),
       status: form.status,
     }
     if (form.id) await api.updateComputePool(form.id, body)

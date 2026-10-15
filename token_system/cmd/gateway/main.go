@@ -13,6 +13,7 @@ import (
 	"token_system/internal/appconf"
 	"token_system/internal/billing"
 	"token_system/internal/gateway"
+	"token_system/internal/gateway/auth"
 	"token_system/internal/gateway/configloader"
 	"token_system/internal/gateway/forward"
 	"token_system/internal/gateway/holder"
@@ -151,6 +152,7 @@ func main() {
 		FailPolicy:     cfg.RedisFailPolicy,
 		Safety:         guard,
 		Blacklist:      tokens,
+		IPBlacklist:    auth.NewHTTPIPBlacklist(cfg.CPInternalURL),
 		ClientIPSource: cfg.TokenClientIPSource,
 		DenyPending:    !cfg.TokenPendingAllowed,
 	})

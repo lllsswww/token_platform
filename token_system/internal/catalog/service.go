@@ -52,6 +52,7 @@ type SKUWrite struct {
 	BillUnit      string          `json:"bill_unit"`
 	Status        string          `json:"status"`
 	Audience      string          `json:"audience"`
+	DeliveryReady *bool           `json:"delivery_ready"`
 	EffectiveFrom string          `json:"effective_from"`
 	EffectiveTo   string          `json:"effective_to"`
 }
@@ -116,6 +117,7 @@ func (s *Service) CreateSKU(ctx context.Context, in SKUWrite) (SKU, error) {
 	if err != nil {
 		return SKU{}, err
 	}
+	s.applyDeliveryReady(&sku, nil, in.DeliveryReady)
 	if err := s.bindSaleSpec(ctx, &sku); err != nil {
 		return SKU{}, err
 	}
@@ -148,6 +150,7 @@ func (s *Service) UpdateSKU(ctx context.Context, id int64, in SKUWrite) (SKU, er
 	if (sku.ResourceType != cur.ResourceType || sku.BillingMode != cur.BillingMode) && (instances > 0 || orders > 0) {
 		return SKU{}, fmt.Errorf("%w: 已有订单或实例，不能修改类型或计费方式", ErrInUse)
 	}
+	s.applyDeliveryReady(&sku, &cur, in.DeliveryReady)
 	if err := s.bindSaleSpec(ctx, &sku); err != nil {
 		return SKU{}, err
 	}
@@ -161,6 +164,26 @@ func (s *Service) UpdateSKU(ctx context.Context, id int64, in SKUWrite) (SKU, er
 		return SKU{}, err
 	}
 	return s.GetSKU(ctx, id)
+}
+
+// applyDeliveryReady defaults Fake storage/network SKUs to unsellable unless platform sets true.
+func (s *Service) applyDeliveryReady(sku *SKU, cur *SKU, explicit *bool) {
+	if explicit != nil {
+		sku.DeliveryReady = *explicit
+		return
+	}
+	if cur != nil {
+		sku.DeliveryReady = cur.DeliveryReady
+		return
+	}
+	fake := false
+	switch sku.ResourceType {
+	case TypeStorage:
+		_, fake = s.Storage.(FakeStorage)
+	case TypeNetwork:
+		_, fake = s.Network.(FakeNetwork)
+	}
+	sku.DeliveryReady = !fake
 }
 
 func (s *Service) DeleteSKU(ctx context.Context, id int64) error {
@@ -281,15 +304,16 @@ func parseSKUWrite(in SKUWrite) (SKU, error) {
 		delivery = "provisioned"
 	}
 	sku := SKU{
-		SKUCode:      code,
-		Name:         name,
-		ResourceType: typ,
-		DeliveryMode: delivery,
-		SpecJSON:     in.Spec,
-		BillingMode:  mode,
-		BillUnit:     NormalizeBillUnit(in.BillUnit, typ, mode),
-		Status:       status,
-		Audience:     NormalizeAudience(in.Audience),
+		SKUCode:       code,
+		Name:          name,
+		ResourceType:  typ,
+		DeliveryMode:  delivery,
+		SpecJSON:      in.Spec,
+		BillingMode:   mode,
+		BillUnit:      NormalizeBillUnit(in.BillUnit, typ, mode),
+		Status:        status,
+		Audience:      NormalizeAudience(in.Audience),
+		DeliveryReady: true,
 	}
 	if t, err := parseTime(in.EffectiveFrom); err == nil && !t.IsZero() {
 		sku.EffectiveFrom = t
@@ -580,6 +604,9 @@ func (s *Service) PreviewPlanWithQty(ctx context.Context, codes []string, qtyByC
 			plan[i].ResourceType = sku.ResourceType
 			if sku.Status == StatusOffSale || !withinSaleWindow(sku, s.now()) {
 				return nil, fmt.Errorf("%w: %s", ErrOffShelf, sku.SKUCode)
+			}
+			if !sku.DeliveryReady {
+				return nil, fmt.Errorf("%w: %s", ErrNotDeliveryReady, sku.SKUCode)
 			}
 			inv := s.inventoryOf(ctx, sku)
 			if inv != nil && !inv.Unlimited && inv.Available < capacityNeed(sku, plan[i].Quantity) {

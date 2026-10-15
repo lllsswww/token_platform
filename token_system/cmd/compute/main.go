@@ -41,6 +41,14 @@ func main() {
 	}
 	go reporter.Run(ctx)
 
+	reaper := &compute.IdleReaper{
+		Book:     st,
+		Alloc:    alloc,
+		Guard:    st,
+		Interval: 30 * time.Second,
+	}
+	go reaper.Run(ctx)
+
 	api := &compute.HTTPAPI{
 		Alloc:    alloc,
 		Book:     st,

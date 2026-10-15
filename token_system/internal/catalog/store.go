@@ -61,10 +61,14 @@ func (s *Store) GetSKUByCode(ctx context.Context, code string) (SKU, error) {
 }
 
 func (s *Store) InsertSKU(ctx context.Context, in SKU) (int64, error) {
+	ready := 0
+	if in.DeliveryReady {
+		ready = 1
+	}
 	res, err := s.DB.ExecContext(ctx, `
-		INSERT INTO resource_sku (sku_code, name, resource_type, delivery_mode, spec_json, billing_mode, bill_unit, status, audience, effective_from, effective_to)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		in.SKUCode, in.Name, in.ResourceType, in.DeliveryMode, nullJSON(in.SpecJSON), in.BillingMode, in.BillUnit, in.Status, NormalizeAudience(in.Audience),
+		INSERT INTO resource_sku (sku_code, name, resource_type, delivery_mode, spec_json, billing_mode, bill_unit, status, audience, delivery_ready, effective_from, effective_to)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		in.SKUCode, in.Name, in.ResourceType, in.DeliveryMode, nullJSON(in.SpecJSON), in.BillingMode, in.BillUnit, in.Status, NormalizeAudience(in.Audience), ready,
 		nullTime(in.HasFrom, in.EffectiveFrom), nullTime(in.HasTo, in.EffectiveTo))
 	if err != nil {
 		return 0, err
@@ -73,12 +77,16 @@ func (s *Store) InsertSKU(ctx context.Context, in SKU) (int64, error) {
 }
 
 func (s *Store) UpdateSKU(ctx context.Context, in SKU) error {
+	ready := 0
+	if in.DeliveryReady {
+		ready = 1
+	}
 	_, err := s.DB.ExecContext(ctx, `
 		UPDATE resource_sku
 		SET name = ?, resource_type = ?, delivery_mode = ?, spec_json = ?, billing_mode = ?, bill_unit = ?, status = ?,
-		    audience = ?, effective_from = ?, effective_to = ?
+		    audience = ?, delivery_ready = ?, effective_from = ?, effective_to = ?
 		WHERE id = ?`,
-		in.Name, in.ResourceType, in.DeliveryMode, nullJSON(in.SpecJSON), in.BillingMode, in.BillUnit, in.Status, NormalizeAudience(in.Audience),
+		in.Name, in.ResourceType, in.DeliveryMode, nullJSON(in.SpecJSON), in.BillingMode, in.BillUnit, in.Status, NormalizeAudience(in.Audience), ready,
 		nullTime(in.HasFrom, in.EffectiveFrom), nullTime(in.HasTo, in.EffectiveTo), in.ID)
 	return err
 }
@@ -653,7 +661,7 @@ func (s *Store) EffectivePriceBySKU(ctx context.Context, skuCode string, at time
 
 const skuSelect = `
 	SELECT s.id, s.sku_code, s.name, s.resource_type, s.delivery_mode, s.spec_json, s.billing_mode,
-	       IFNULL(s.bill_unit, ''), s.status, IFNULL(s.audience, 'all'),
+	       IFNULL(s.bill_unit, ''), s.status, IFNULL(s.audience, 'all'), IFNULL(s.delivery_ready, 1),
 	       s.effective_from, s.effective_to, s.created_at, s.updated_at
 	FROM resource_sku s`
 
@@ -684,10 +692,12 @@ func scanSKU(row interface{ Scan(dest ...any) error }) (SKU, error) {
 	var s SKU
 	var spec sql.NullString
 	var from, to sql.NullTime
-	if err := row.Scan(&s.ID, &s.SKUCode, &s.Name, &s.ResourceType, &s.DeliveryMode, &spec, &s.BillingMode, &s.BillUnit, &s.Status, &s.Audience,
+	var ready int
+	if err := row.Scan(&s.ID, &s.SKUCode, &s.Name, &s.ResourceType, &s.DeliveryMode, &spec, &s.BillingMode, &s.BillUnit, &s.Status, &s.Audience, &ready,
 		&from, &to, &s.CreatedAt, &s.UpdatedAt); err != nil {
 		return SKU{}, err
 	}
+	s.DeliveryReady = ready == 1
 	s.BillUnit = NormalizeBillUnit(s.BillUnit, s.ResourceType, s.BillingMode)
 	if spec.Valid {
 		s.SpecJSON = json.RawMessage(spec.String)

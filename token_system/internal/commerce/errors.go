@@ -29,6 +29,14 @@ var (
 	ErrPaymentNotPaid          = errors.New("payment is not paid")
 	ErrInvalidPeriod           = errors.New("invalid billing period")
 	ErrAdjustmentExceedsBill   = errors.New("adjustment exceeds the remaining bill amount")
+	ErrInvoiceAmountMismatch   = errors.New("invoice amount must come from bills")
+	ErrInvoicePersonalDenied   = errors.New("personal tenant cannot request enterprise invoice")
+	ErrInvoiceKYCRequired      = errors.New("kyc required")
+	ErrInvoiceTaxRequired      = errors.New("invoice tax_no is required")
+	ErrBillAlreadyInvoiced     = errors.New("bill already invoiced")
+	ErrInvoiceStatusInvalid    = errors.New("invoice status does not allow this operation")
+	ErrReconTicketNotMatched   = errors.New("recon ticket can only close when bill is matched")
+	ErrPeriodNotClosed         = errors.New("billing period is still open; formal bills issue after period close")
 )
 
 func MapError(err error) (int, string, string) {
@@ -47,12 +55,24 @@ func MapError(err error) (int, string, string) {
 		return http.StatusBadRequest, httperr.CodeInsufficientInventory, err.Error()
 	case errors.Is(err, catalog.ErrOffShelf):
 		return http.StatusBadRequest, httperr.CodeSKUOffShelf, err.Error()
-	case errors.Is(err, ErrInvalidAmount), errors.Is(err, ErrTenantRequired), errors.Is(err, ErrInvalidPeriod), errors.Is(err, ErrBillNotBilled), errors.Is(err, ErrBillPaymentRequired), errors.Is(err, ErrAmountExceedsUnverified), errors.Is(err, ErrPaymentNotPaid), errors.Is(err, ErrAdjustmentExceedsBill):
+	case errors.Is(err, catalog.ErrNotDeliveryReady):
+		return http.StatusBadRequest, httperr.CodeDeliveryNotReady, err.Error()
+	case errors.Is(err, ErrInvoiceAmountMismatch):
+		return http.StatusBadRequest, "INVOICE_AMOUNT_MISMATCH", err.Error()
+	case errors.Is(err, ErrInvoiceKYCRequired):
+		return http.StatusForbidden, "KYC_REQUIRED", err.Error()
+	case errors.Is(err, ErrInvoicePersonalDenied):
+		return http.StatusForbidden, "INVOICE_PERSONAL_DENIED", err.Error()
+	case errors.Is(err, ErrPeriodNotClosed):
+		return http.StatusConflict, "PERIOD_NOT_CLOSED", err.Error()
+	case errors.Is(err, ErrInvalidAmount), errors.Is(err, ErrTenantRequired), errors.Is(err, ErrInvalidPeriod), errors.Is(err, ErrBillNotBilled), errors.Is(err, ErrBillPaymentRequired), errors.Is(err, ErrAmountExceedsUnverified), errors.Is(err, ErrPaymentNotPaid), errors.Is(err, ErrAdjustmentExceedsBill), errors.Is(err, ErrInvoiceTaxRequired), errors.Is(err, ErrInvoiceStatusInvalid), errors.Is(err, ErrReconTicketNotMatched):
 		return http.StatusBadRequest, "INVALID_REQUEST", err.Error()
 	case errors.Is(err, ErrIdempotencyConflict):
 		return http.StatusConflict, "IDEMPOTENCY_CONFLICT", err.Error()
 	case errors.Is(err, ErrBillAlreadyBilled):
 		return http.StatusConflict, "BILL_IMMUTABLE", err.Error()
+	case errors.Is(err, ErrBillAlreadyInvoiced):
+		return http.StatusConflict, "BILL_ALREADY_INVOICED", err.Error()
 	case errors.Is(err, ErrPaymentIdempotentReplay):
 		return http.StatusConflict, httperr.CodePaymentIdempotentReplay, err.Error()
 	case errors.Is(err, ErrRefundNotAllowed):

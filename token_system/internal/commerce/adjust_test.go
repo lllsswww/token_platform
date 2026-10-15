@@ -17,8 +17,8 @@ func TestInvoiceAfterAdjustment(t *testing.T) {
 	if invoiceAfterAdjustment(total, total) != InvoiceRed {
 		t.Fatal("full red")
 	}
-	if invoiceForStatus(BillBilled) != InvoiceIssued || invoiceForStatus(BillUnbilled) != InvoiceNone {
-		t.Fatal("issue only locked bills")
+	if invoiceForStatus(BillBilled) != InvoiceNone || invoiceForStatus(BillUnbilled) != InvoiceNone {
+		t.Fatal("generate bill leaves invoice_status none until e-invoice")
 	}
 }
 

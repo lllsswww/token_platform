@@ -44,6 +44,7 @@ type Deps struct {
 	FailPolicy     string
 	Safety         *safety.Guard
 	Blacklist      tokenstore.BlacklistChecker
+	IPBlacklist    auth.IPBlacklist
 	ClientIPSource string
 	DenyPending    bool
 }
@@ -90,6 +91,7 @@ func New(d Deps) *gin.Engine {
 		InternalKey:    d.InternalKey,
 		Parents:        d.Parents,
 		Blacklist:      d.Blacklist,
+		IPBlacklist:    d.IPBlacklist,
 		ClientIPSource: d.ClientIPSource,
 		DenyPending:    d.DenyPending,
 	}

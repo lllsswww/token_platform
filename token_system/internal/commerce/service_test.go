@@ -36,6 +36,10 @@ func TestMapErrorCodes(t *testing.T) {
 	if status != 400 || code != "SKU_OFF_SHELF" {
 		t.Fatalf("shelf %d %s", status, code)
 	}
+	status, code, _ = MapError(catalog.ErrNotDeliveryReady)
+	if status != 400 || code != "DELIVERY_NOT_READY" {
+		t.Fatalf("delivery %d %s", status, code)
+	}
 }
 
 func TestBillNoStablePerTenantPeriod(t *testing.T) {

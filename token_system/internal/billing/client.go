@@ -10,6 +10,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"token_system/internal/httperr"
 )
 
 type RPC interface {
@@ -144,7 +146,15 @@ func (c *Client) round(req *http.Request, dest any) error {
 			if wrap.Code == "ORDER_PAYMENT_REQUIRED" {
 				return rpc
 			}
+			if wrap.Code == httperr.CodeBudgetExceeded || wrap.Code == "BUDGET_EXCEEDED" {
+				return fmt.Errorf("%w: %s", ErrBudgetExceeded, msg)
+			}
 			return fmt.Errorf("%w: %s", ErrInsufficientBalance, msg)
+		case http.StatusTooManyRequests:
+			if wrap.Code == httperr.CodeBudgetExceeded || wrap.Code == "BUDGET_EXCEEDED" {
+				return fmt.Errorf("%w: %s", ErrBudgetExceeded, msg)
+			}
+			return rpc
 		case http.StatusForbidden:
 			if wrap.Code == "CREDIT_LIMIT_EXCEEDED" {
 				return fmt.Errorf("%w: %s", ErrCreditLimitExceeded, msg)

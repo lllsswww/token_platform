@@ -93,6 +93,7 @@ func (s *Server) Engine() *gin.Engine {
 	r.GET("/internal/v1/tokens/by-hash/:hash", s.lookupTokenByHash)
 	r.POST("/internal/v1/tokens/:id/touch", s.touchToken)
 	r.POST("/internal/v1/tokens/:id/activate-pending", s.activatePending)
+	r.GET("/internal/v1/ip-blacklist", s.listIPBlacklistInternal)
 	if s.TestIdP != nil {
 		s.TestIdP.Mount(r.Group("/internal/oidc-test"))
 	}
@@ -139,6 +140,9 @@ func (s *Server) Engine() *gin.Engine {
 		priv.GET("/token-blacklist", s.requireCap("token.read"), s.listTokenBlacklist)
 		priv.POST("/token-blacklist", s.requireCap("token.write"), s.addTokenBlacklist)
 		priv.DELETE("/token-blacklist/:id", s.requireCap("token.write"), s.deleteTokenBlacklist)
+		priv.GET("/ip-blacklist", s.requireCap("token.read"), s.listIPBlacklist)
+		priv.POST("/ip-blacklist", s.requireCap("token.write"), s.addIPBlacklist)
+		priv.DELETE("/ip-blacklist/:id", s.requireCap("token.write"), s.deleteIPBlacklist)
 
 		priv.GET("/iam/users", s.requireCap("iam.read"), s.listUsers)
 		priv.POST("/iam/users", s.requireCap("iam.write"), s.requirePlatformAudience(), s.createUser)
@@ -168,6 +172,11 @@ func (s *Server) Engine() *gin.Engine {
 		priv.POST("/quotas", s.requireCap("quota.write"), s.requirePlatformAudience(), s.createQuota)
 		priv.PUT("/quotas/:id", s.requireCap("quota.write"), s.requirePlatformAudience(), s.updateQuota)
 		priv.DELETE("/quotas/:id", s.requireCap("quota.write"), s.requirePlatformAudience(), s.deleteQuota)
+
+		priv.GET("/spend-budgets", s.requireCap("budget.read"), s.listSpendBudgets)
+		priv.POST("/spend-budgets", s.requireCap("budget.write"), s.createSpendBudget)
+		priv.PUT("/spend-budgets/:id", s.requireCap("budget.write"), s.updateSpendBudget)
+		priv.DELETE("/spend-budgets/:id", s.requireCap("budget.write"), s.deleteSpendBudget)
 
 		priv.GET("/validate-policies", s.requireCap("validate.read"), s.listValidatePolicies)
 		priv.POST("/validate-policies", s.requireCap("validate.write"), s.createValidatePolicy)
@@ -247,6 +256,19 @@ func (s *Server) Engine() *gin.Engine {
 		priv.POST("/bills/:no/pay", s.requireCap("bill.write"), s.requirePlatformAudience(), s.markBillPaid)
 		priv.POST("/bills/:no/reconcile", s.requireCap("bill.write"), s.requirePlatformAudience(), s.reconcileBill)
 		priv.POST("/bills/:no/adjust", s.requireCap("bill.write"), s.requirePlatformAudience(), s.adjustBill)
+
+		priv.GET("/invoices", s.requireCap("invoice.read"), s.listInvoices)
+		priv.POST("/invoices", s.requireCap("invoice.write"), s.requestInvoice)
+		priv.GET("/invoices/:no", s.requireCap("invoice.read"), s.getInvoice)
+		priv.POST("/invoices/:no/issue", s.requireCap("invoice.issue"), s.requirePlatformAudience(), s.issueInvoice)
+		priv.POST("/invoices/:no/credit", s.requireCap("invoice.issue"), s.requirePlatformAudience(), s.creditInvoice)
+		priv.GET("/invoice-profile", s.requireCap("invoice.read"), s.getInvoiceProfile)
+		priv.PUT("/invoice-profile", s.requireCap("invoice.write"), s.updateInvoiceProfile)
+		priv.POST("/invoice-profile/sync", s.requireCap("invoice.write"), s.syncInvoiceProfile)
+
+		priv.GET("/recon-tickets", s.requireCap("bill.read"), s.requirePlatformAudience(), s.listReconTickets)
+		priv.GET("/recon-tickets/:no", s.requireCap("bill.read"), s.requirePlatformAudience(), s.getReconTicket)
+		priv.POST("/recon-tickets/:no/close", s.requireCap("bill.write"), s.requirePlatformAudience(), s.closeReconTicket)
 
 		priv.GET("/compute/pools", s.requireCap("compute.pool.read"), s.listComputePools)
 		priv.POST("/compute/pools", s.requireCap("compute.pool.write"), s.requirePlatformAudience(), s.createComputePool)

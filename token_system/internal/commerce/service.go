@@ -691,6 +691,11 @@ func (s *Service) GenerateBill(ctx context.Context, in GenerateBillIn) (Bill, er
 	if err != nil {
 		return Bill{}, err
 	}
+	// Mainstream prepaid practice: formal statements issue only after the period closes.
+	// Preview stays allowed for mid-period estimates. Auto job already uses ClosedPeriodsToIssue.
+	if !in.Preview && s.now().Before(end) {
+		return Bill{}, ErrPeriodNotClosed
+	}
 	idemKey := fmt.Sprintf("bill:%d:%s", in.TenantID, PeriodKey(start, cycle))
 	hash := hashBody(idemKey)
 	if rec, err := s.reuseIdem(ctx, idemKey, IdemBillJob, hash); err != nil {
@@ -871,38 +876,49 @@ func (s *Service) ReconcileBill(ctx context.Context, billNo string) ReconSnapsho
 	}
 	snap := s.computeRecon(ctx, b)
 	_ = s.Store.UpdateBillRecon(ctx, billNo, snap.Status)
-	if snap.Status == ReconMismatched {
-		fmt.Printf("commerce recon mismatched bill=%s tenant=%d amount_gap=%s token_gap=%d\n",
-			b.BillNo, b.TenantID, snap.AmountGap, snap.TokenGap)
+	switch snap.Status {
+	case ReconMismatched:
+		fmt.Printf("commerce recon mismatched bill=%s tenant=%d amount_gap=%s token_gap=%d reason=%s\n",
+			b.BillNo, b.TenantID, snap.AmountGap, snap.TokenGap, snap.Reason)
+		s.upsertOpenReconTicket(ctx, b, snap)
 		if s.Alerts != nil {
 			s.Alerts.Put(ctx, observe.Alert{
 				ID:       "recon:" + b.BillNo,
 				Severity: "red",
 				Title:    "对账失败",
-				Detail:   "bill " + b.BillNo + " mismatched",
+				Detail:   "bill " + b.BillNo + " mismatched (" + snap.Reason + ")",
 				Source:   "billing",
 			})
 		}
+	case ReconDrifted:
+		fmt.Printf("commerce recon drifted bill=%s tenant=%d amount_gap=%s (post-issue spend)\n",
+			b.BillNo, b.TenantID, snap.AmountGap)
+		// No recon ticket / red alert: expected when statement froze mid-period or spend continued.
 	}
 	return snap
 }
 
 func (s *Service) computeRecon(ctx context.Context, b Bill) ReconSnapshot {
-	ledgerAmt, ledgerTok, _ := s.Billing.Store.SumCharges(ctx, b.TenantID, b.PeriodStart, b.PeriodEnd)
-	usageTok, usageReq, _ := s.Billing.Store.SumChargeableUsage(ctx, b.TenantID, b.PeriodStart, b.PeriodEnd)
+	ledgerAmt, _, errAmt := s.Billing.Store.SumCharges(ctx, b.TenantID, b.PeriodStart, b.PeriodEnd)
+	ledgerTok, errTok := s.Billing.Store.SumReconLedgerTokens(ctx, b.TenantID, b.PeriodStart, b.PeriodEnd)
+	usageTok, usageReq, errUsage := s.Billing.Store.SumChargeableUsage(ctx, b.TenantID, b.PeriodStart, b.PeriodEnd)
+	if errAmt != nil || errTok != nil || errUsage != nil {
+		return ReconSnapshot{Status: ReconPending, Reason: "recon_query_failed"}
+	}
 	amtGap := ledgerAmt.Sub(b.TotalAmount).Abs()
 	tokGap := ledgerTok - usageTok
 	if tokGap < 0 {
 		tokGap = -tokGap
 	}
-	status := ReconMatched
-	if amtGap.GreaterThan(s.gapLimit()) || tokGap != 0 {
-		status = ReconMismatched
-	}
 	fundsSettled, fundsExpected, fundsGap, fundsStatus := s.fundsRecon(ctx, b)
-	if fundsStatus == ReconMismatched {
-		status = ReconMismatched
-	}
+	status, reason := classifyRecon(classifyReconIn{
+		BillAmount:   b.TotalAmount,
+		LedgerAmount: ledgerAmt,
+		AmountGap:    amtGap,
+		TokenGap:     tokGap,
+		FundsStatus:  fundsStatus,
+		GapLimit:     s.gapLimit(),
+	})
 	return ReconSnapshot{
 		UsageTokens:   usageTok,
 		UsageRequests: usageReq,
@@ -913,11 +929,43 @@ func (s *Service) computeRecon(ctx context.Context, b Bill) ReconSnapshot {
 		TokenGap:      tokGap,
 		Status:        status,
 		Matched:       status == ReconMatched,
+		Reason:        reason,
 		FundsSettled:  moneyString(fundsSettled),
 		FundsExpected: moneyString(fundsExpected),
 		FundsGap:      moneyString(fundsGap),
 		FundsStatus:   fundsStatus,
 	}
+}
+
+type classifyReconIn struct {
+	BillAmount   decimal.Decimal
+	LedgerAmount decimal.Decimal
+	AmountGap    decimal.Decimal
+	TokenGap     int64
+	FundsStatus  string
+	GapLimit     decimal.Decimal
+}
+
+// classifyRecon separates true integrity failures from post-issue spend drift.
+// Drift: live ledger grew above the frozen bill while token + funds layers still reconcile.
+func classifyRecon(in classifyReconIn) (status, reason string) {
+	if in.FundsStatus == ReconMismatched {
+		return ReconMismatched, "funds_mismatch"
+	}
+	if in.TokenGap != 0 {
+		return ReconMismatched, "token_mismatch"
+	}
+	if in.AmountGap.GreaterThan(in.GapLimit) {
+		// Statement freeze vs continuing period spend (common for prepaid mid-period locks).
+		if in.LedgerAmount.GreaterThan(in.BillAmount) {
+			return ReconDrifted, "period_spend_drift"
+		}
+		return ReconMismatched, "amount_mismatch"
+	}
+	if in.FundsStatus == ReconPending {
+		return ReconPending, "funds_pending"
+	}
+	return ReconMatched, "matched"
 }
 
 // fundsRecon is the payment-ledger layer. Prepaid bills are statements: the cash

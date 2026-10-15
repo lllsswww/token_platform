@@ -142,6 +142,13 @@
           <label>可售库存</label>
           <input v-model.number="form.stock" type="number" min="0" step="1" required />
         </div>
+        <div v-if="form.resource_type === 'storage' || form.resource_type === 'network'">
+          <label class="inline-filter">
+            <input v-model="form.delivery_ready" type="checkbox" />
+            交付就绪（可下单）
+          </label>
+          <p class="muted tiny" style="margin-top:6px;">存储/网络仍为 Fake Provider 时默认不可下单；仅平台确认真实交付后再勾选。</p>
+        </div>
       </div>
       <p class="muted tiny" style="margin-top:10px;">{{ linkHint }} 单价不在这里填。保存后到价格页用同一个 sku_code 发布版本，目录才会显示生效价。</p>
       <div class="actions" style="margin-top:14px;">
@@ -164,9 +171,12 @@
               <span v-if="item.status === 'on_sale' && !bindingOk(item)" class="badge warn">关联不完整</span>
             </div>
           </div>
-          <span class="badge" :class="item.status === 'on_sale' ? 'tone-available' : 'off'">
-            {{ item.status === 'on_sale' ? '在售' : '已下架' }}
-          </span>
+          <div style="display:flex; flex-direction:column; align-items:flex-end; gap:6px;">
+            <span class="badge" :class="item.status === 'on_sale' ? 'tone-available' : 'off'">
+              {{ item.status === 'on_sale' ? '在售' : '已下架' }}
+            </span>
+            <span v-if="!item.delivery_ready" class="badge warn">假交付·不可下单</span>
+          </div>
         </header>
         <div class="sku-price">
           <span class="cur">{{ item.price?.currency || 'CNY' }}</span>
@@ -186,7 +196,7 @@
             <button
               class="btn btn-sm"
               type="button"
-              :disabled="item.status !== 'on_sale'"
+              :disabled="item.status !== 'on_sale' || !item.delivery_ready"
               @click="openCheckout(item)"
             >立即下单</button>
           </Can>
@@ -275,6 +285,7 @@ function emptyForm() {
     delivery_mode: 'provisioned',
     status: 'on_sale',
     audience: 'all',
+    delivery_ready: true,
     public_model: '',
     pool_id: '',
     gpu_count: 1,
@@ -309,8 +320,8 @@ const poolOptions = computed(() => {
 const linkHint = computed(() => {
   if (form.value.resource_type === 'token') return '在售时必须关联已启用的模型。推理按这个模型计费。'
   if (form.value.resource_type === 'compute') return '在售时必须关联启用中的算力资源池和模型。下单时再按资源池剩余卡数校验。'
-  if (form.value.resource_type === 'storage') return '平台没有独立存储池，开通时按这里的容量创建。在售时容量和库存都要填写。'
-  return '平台没有独立带宽池，开通时按这里的带宽创建。在售时带宽和库存都要填写。'
+  if (form.value.resource_type === 'storage') return '平台没有独立存储池，开通时按这里的容量创建。在售时容量和库存都要填写。Fake 交付默认不可下单。'
+  return '平台没有独立带宽池，开通时按这里的带宽创建。在售时带宽和库存都要填写。Fake 交付默认不可下单。'
 })
 const unitChoices = computed(() => {
   const preferred = defaultBillUnit(form.value.resource_type, form.value.billing_mode)
@@ -425,6 +436,7 @@ async function toggleShelf(item) {
       bill_unit: item.bill_unit,
       spec: item.spec,
       status: item.status === 'on_sale' ? 'off_sale' : 'on_sale',
+      delivery_ready: !!item.delivery_ready,
     })
     notice.value = item.status === 'on_sale' ? '已下架' : '已重新上架'
     await reload()
@@ -511,6 +523,7 @@ function startEdit(item) {
     delivery_mode: item.resource_type === 'token' ? 'entitlement' : 'provisioned',
     status: item.status,
     audience: item.audience || 'all',
+    delivery_ready: item.delivery_ready !== false,
     public_model: s.public_model || s.model || (Array.isArray(s.models) ? s.models[0] : '') || '',
     pool_id: s.pool_id ? String(s.pool_id) : '',
     gpu_count: s.gpu_count || 1,
@@ -528,12 +541,15 @@ function onTypeChange() {
   if (form.value.resource_type === 'token') {
     form.value.billing_mode = 'metered'
     form.value.delivery_mode = 'entitlement'
+    form.value.delivery_ready = true
   } else if (form.value.resource_type === 'compute') {
     form.value.billing_mode = 'metered'
     form.value.delivery_mode = 'provisioned'
+    form.value.delivery_ready = true
   } else {
     form.value.billing_mode = 'subscription'
     form.value.delivery_mode = 'provisioned'
+    if (!form.value.id) form.value.delivery_ready = false
   }
   onBillChange()
 }
@@ -608,6 +624,7 @@ async function save() {
       bill_unit: form.value.bill_unit,
       status: form.value.status,
       audience: form.value.audience || 'all',
+      delivery_ready: !!form.value.delivery_ready,
       spec: buildSpec(),
     }
     if (form.value.id) {
