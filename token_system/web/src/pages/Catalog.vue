@@ -35,7 +35,6 @@
         类型
         <select v-model="typeFilter">
           <option value="">全部</option>
-          <option value="token">Token</option>
           <option value="compute">GPU</option>
           <option value="storage">存储</option>
           <option value="network">网络</option>
@@ -61,7 +60,6 @@
         <div>
           <label>类型</label>
           <select v-model="form.resource_type" :disabled="form.lockShape" @change="onTypeChange">
-            <option value="token">Token</option>
             <option value="compute">GPU</option>
             <option value="storage">存储</option>
             <option value="network">网络</option>
@@ -70,7 +68,7 @@
         <div>
           <label>计费</label>
           <select v-model="form.billing_mode" :disabled="form.lockShape" @change="onBillChange">
-            <option v-if="form.resource_type === 'token' || form.resource_type === 'compute'" value="metered">按量</option>
+            <option v-if="form.resource_type === 'compute'" value="metered">按量</option>
             <option value="subscription">包月</option>
           </select>
         </div>
@@ -82,7 +80,7 @@
         </div>
         <div>
           <label>交付</label>
-          <input :value="form.resource_type === 'token' ? '权益开通' : '开通实例'" disabled />
+          <input value="开通实例" disabled />
         </div>
         <div>
           <label>状态</label>
@@ -99,7 +97,7 @@
             <option value="personal">仅个人</option>
           </select>
         </div>
-        <div v-if="form.resource_type === 'token' || form.resource_type === 'compute'" style="grid-column: 1 / -1;">
+        <div v-if="form.resource_type === 'compute'" style="grid-column: 1 / -1;">
           <label>关联模型</label>
           <SearchSelect
             v-model="form.public_model"
@@ -112,12 +110,6 @@
             必须是路由页里已启用的模型。
             <router-link class="usage-link" to="/routes">去配置路由</router-link>
           </p>
-        </div>
-        <div v-if="form.resource_type === 'token'" style="grid-column: 1 / -1;">
-          <label class="inline-filter">
-            <input v-model="form.enforce_models" type="checkbox" />
-            购买后只允许调用这个模型
-          </label>
         </div>
         <div v-if="form.resource_type === 'compute'">
           <label>算力资源池</label>
@@ -328,7 +320,6 @@ const poolOptions = computed(() => {
   return opts
 })
 const linkHint = computed(() => {
-  if (form.value.resource_type === 'token') return '在售时必须关联已启用的模型。推理按这个模型计费。'
   if (form.value.resource_type === 'compute') return '在售时必须关联启用中的算力资源池和模型。下单时再按资源池剩余卡数校验。'
   if (form.value.resource_type === 'storage') return '平台没有独立存储池，开通时按这里的容量创建。在售时容量和库存都要填写。Fake 交付默认不可下单。'
   return '平台没有独立带宽池，开通时按这里的带宽创建。在售时带宽和库存都要填写。Fake 交付默认不可下单。'
@@ -404,7 +395,7 @@ async function reload() {
   error.value = ''
   try {
     const data = await api.listSKUs()
-    items.value = data.items || []
+    items.value = (data.items || []).filter((x) => x.resource_type !== 'token')
   } catch (e) {
     error.value = e.message
   }
@@ -511,6 +502,9 @@ function bindingLabel(item) {
 function orderBlock(item) {
   if (!item || item.status !== 'on_sale') return ''
   if (!item.delivery_ready) return '交付未就绪，暂不能下单'
+  const needsModel = item.resource_type === 'token' || item.resource_type === 'compute'
+  if (needsModel && !targetsLoaded.value) return '正在核对已启用的映射模型'
+  if (!bindingOk(item)) return '关联的模型或资源未启用，暂不能下单'
   const blocked = []
   for (const hint of item.bind_hints || []) {
     if (hint.relation !== 'must_bind') continue

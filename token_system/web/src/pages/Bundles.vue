@@ -91,7 +91,7 @@ async function reload() {
   try {
     const [b, s] = await Promise.all([api.listBundles(), api.listSKUs()])
     items.value = b.items || []
-    skus.value = s.items || []
+    skus.value = (s.items || []).filter((x) => x.resource_type !== 'token')
   } catch (e) {
     error.value = e.message
   }

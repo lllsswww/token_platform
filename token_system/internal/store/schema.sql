@@ -363,6 +363,7 @@ CREATE TABLE IF NOT EXISTS holds (
   request_id VARCHAR(64) NOT NULL,
   model VARCHAR(128) NULL,
   cost_est DECIMAL(20,8) NOT NULL,
+  gift_reserved DECIMAL(20,8) NOT NULL DEFAULT 0,
   cost_real DECIMAL(20,8) NULL,
   price_plan_id BIGINT NULL,
   exchange_rate_id BIGINT NULL,
@@ -406,6 +407,7 @@ CREATE TABLE IF NOT EXISTS credit_wallet (
   bundle_id BIGINT NULL,
   order_no VARCHAR(64) NULL,
   remaining DECIMAL(20,8) NOT NULL DEFAULT 0,
+  reserved DECIMAL(20,8) NOT NULL DEFAULT 0,
   currency VARCHAR(8) NOT NULL DEFAULT 'CNY',
   expire_at DATETIME(3) NOT NULL,
   status VARCHAR(16) NOT NULL DEFAULT 'active',
@@ -415,6 +417,14 @@ CREATE TABLE IF NOT EXISTS credit_wallet (
   INDEX idx_credit_wallet_tenant (tenant_id, status, expire_at),
   UNIQUE KEY uk_credit_wallet_order (order_no),
   CONSTRAINT fk_credit_wallet_tenant FOREIGN KEY (tenant_id) REFERENCES tenant (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS credit_reservation (
+  hold_id VARCHAR(64) NOT NULL,
+  wallet_id BIGINT NOT NULL,
+  amount DECIMAL(20,8) NOT NULL,
+  PRIMARY KEY (hold_id, wallet_id),
+  CONSTRAINT fk_credit_res_wallet FOREIGN KEY (wallet_id) REFERENCES credit_wallet (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE IF NOT EXISTS price_plan (

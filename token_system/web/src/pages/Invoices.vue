@@ -18,8 +18,48 @@
     <div v-if="error" class="alert err">{{ error }}</div>
     <div v-if="notice" class="alert ok">{{ notice }}</div>
 
-    <h2 class="section-label">开票资料</h2>
-    <div class="inset-form" style="margin-bottom: 18px;">
+    <div v-if="portal" class="toolbar">
+      <button v-if="canWrite" class="btn" type="button" @click="drawer = true">申请发票</button>
+    </div>
+    <p v-if="portal" class="muted tiny">仅已出账账单可申请。金额由服务端按账单汇总，不能手填。个人租户不能开企业发票，抬头跟认证主体走。</p>
+
+    <div v-if="drawer" class="drawer-mask" @click.self="drawer = false">
+      <aside class="drawer" role="dialog" aria-label="申请发票">
+        <div class="drawer-head">
+          <h2>申请发票</h2>
+          <button class="btn secondary btn-sm" type="button" @click="drawer = false">关闭</button>
+        </div>
+        <p class="muted tiny">可开金额以所选账单为准。下面仍是原有资料保存和按账单号申请。</p>
+        <div class="field-stack">
+          <div>
+            <label>抬头</label>
+            <input v-model="profile.title" :disabled="!canWrite" placeholder="企业名称" />
+          </div>
+          <div>
+            <label>税号</label>
+            <input v-model="profile.tax_no" :disabled="!canWrite" placeholder="统一社会信用代码" />
+          </div>
+          <div>
+            <label>接收邮箱</label>
+            <input v-model="profile.email" :disabled="!canWrite" type="email" placeholder="可选" />
+          </div>
+          <div class="actions">
+            <button class="btn secondary" type="button" :disabled="busy" @click="syncProfile">从认证同步</button>
+            <button class="btn secondary" type="button" :disabled="busy" @click="saveProfile">保存资料</button>
+          </div>
+          <form @submit.prevent="request">
+            <label>账单号，逗号分隔</label>
+            <input v-model="billNos" required placeholder="BILL-…" />
+            <div class="actions" style="margin-top: 12px;">
+              <button class="btn" type="submit" :disabled="busy || personal">申请发票</button>
+            </div>
+          </form>
+        </div>
+      </aside>
+    </div>
+
+    <h2 v-if="!portal" class="section-label">开票资料</h2>
+    <div v-if="!portal" class="inset-form" style="margin-bottom: 18px;">
       <div class="grid2">
         <div v-if="canPickTenant">
           <label>租户</label>
@@ -47,7 +87,7 @@
       <p v-if="personal" class="muted tiny">个人租户不能开企业发票。</p>
     </div>
 
-    <form v-if="canWrite" class="inset-form" style="margin-bottom: 18px;" @submit.prevent="request">
+    <form v-if="canWrite && !portal" class="inset-form" style="margin-bottom: 18px;" @submit.prevent="request">
       <label>申请开票（账单号，逗号分隔；金额由服务端汇总）</label>
       <input v-model="billNos" required placeholder="BILL-…" />
       <div class="actions" style="margin-top: 12px;">
@@ -113,6 +153,7 @@ const items = ref([])
 const tenants = ref([])
 const tenantId = ref('')
 const billNos = ref('')
+const drawer = ref(false)
 const error = ref('')
 const notice = ref('')
 const busy = ref(false)
@@ -218,6 +259,7 @@ async function request() {
     const row = await api.requestInvoice({ tenant_id: effectiveTenant(), bill_nos: nos })
     notice.value = `已申请 ${row.invoice_no}，金额 ${formatMoney(row.amount)}`
     billNos.value = ''
+    drawer.value = false
     await reload()
   } catch (e) {
     if (e.code === 'INVOICE_AMOUNT_MISMATCH') error.value = '金额由账单汇总，不能手填'

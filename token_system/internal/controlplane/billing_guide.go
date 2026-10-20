@@ -58,7 +58,16 @@ func (s *Server) billingGuide(c *gin.Context) {
 		q.Set("tenant_id", strconv.FormatInt(tenantID, 10))
 		if err := cli.Get(c.Request.Context(), "/internal/v1/credits", q, &out); err == nil {
 			if items, ok := out["items"].([]any); ok {
-				wallets = items
+				for _, item := range items {
+					row, ok := item.(map[string]any)
+					if !ok {
+						continue
+					}
+					if kind, _ := row["kind"].(string); kind != "" && kind != "gift" {
+						continue
+					}
+					wallets = append(wallets, item)
+				}
 			}
 		}
 	}
@@ -85,9 +94,9 @@ func (s *Server) billingGuide(c *gin.Context) {
 		"rules": []string{
 			"Token 按实际用量计费，刊例单位是元 / 百万 tokens。",
 			"用量按计量窗口汇总（默认小时），账单按出账周期出具（默认按月）。按时、按分不会单独出账单。",
-			"扣费顺序：赠送额度 → 套餐包 → 现金。未用完的免费额度到期作废，不结转到下一账期。",
+			"扣费顺序：赠送余额 → 账户余额。未用完的赠送余额到期作废，不结转到下一账期。",
 			"包月 GPU / 存储 / 网络只覆盖该规格本身。对话 Token 仍按量另计，不会因为买了包月机器而免 Token。",
-			"超出免费额度和套餐包之后，按已发布单价从余额 Freeze / Charge。",
+			"赠送余额不够时，按已发布单价从账户余额扣费。",
 			"调用失败默认全额释放预冻结、不计费。可改为只收输入 Token，输出不计，多冻的额度退回。",
 			"成功调用按实际用量结算。低于预冻结的差额退回；超出部分在余额或后付信用额度内补扣，补不齐的记入异常。",
 			"账单出具后即作为开票依据。用量争议走红字调整，金额退回余额，不改原账单。",

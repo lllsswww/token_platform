@@ -1,5 +1,17 @@
 <template>
-  <section class="hero-row">
+  <section v-if="portal" class="hero-row">
+    <article class="hero-card">
+      <div class="stat-kicker">账户余额</div>
+      <div class="hero-money amt-available">{{ formatMoney(spendableSum) }}</div>
+      <p class="muted tiny">剩余可调用额度</p>
+    </article>
+    <article class="hero-card">
+      <div class="stat-kicker">赠送余额</div>
+      <div class="hero-money">{{ formatMoney(giftSum) }}</div>
+      <p class="muted tiny">有效赠送 {{ giftCount }} 笔，先于账户余额扣费</p>
+    </article>
+  </section>
+  <section v-else class="hero-row">
     <article class="hero-card">
       <div class="stat-kicker">可用余额合计</div>
       <div class="hero-money amt-available">{{ formatMoney(spendableSum) }}</div>
@@ -23,7 +35,13 @@
     <div v-if="notice" class="alert ok">{{ notice }}</div>
 
     <Can cap="recharge.write">
-      <form class="inset-form" @submit.prevent="create">
+      <div v-if="portal" class="asset-tabs">
+        <button type="button" :class="{ on: payTab === 'online' }" @click="payTab = 'online'">在线充值</button>
+        <button type="button" :class="{ on: payTab === 'auto' }" @click="payTab = 'auto'">自动充值</button>
+        <button type="button" :class="{ on: payTab === 'transfer' }" @click="payTab = 'transfer'">对公转账汇款</button>
+      </div>
+      <p v-if="portal && payTab !== 'online'" class="muted">该方式尚未开通，请使用在线充值。确认支付仍走现有充值单。</p>
+      <form v-if="!portal || payTab === 'online'" class="inset-form" @submit.prevent="create">
         <div class="grid2">
           <div v-if="canPickTenant">
             <label>租户</label>
@@ -32,10 +50,17 @@
           <div>
             <label>金额</label>
             <input v-model="form.amount" required inputmode="decimal" placeholder="例如 100.00" />
+            <div v-if="portal" class="amount-picks">
+              <button v-for="n in presets" :key="n" type="button" :class="{ on: form.amount === String(n) }" @click="form.amount = String(n)">¥ {{ n }}</button>
+            </div>
           </div>
           <div>
             <label>支付渠道</label>
+            <div v-if="portal" class="amount-picks">
+              <button v-for="opt in pspOptions" :key="opt.value" type="button" :class="{ on: form.psp === opt.value }" @click="form.psp = opt.value">{{ opt.label }}</button>
+            </div>
             <SearchSelect
+              v-else
               v-model="form.psp"
               :options="pspOptions"
               required
@@ -45,8 +70,12 @@
           </div>
         </div>
         <p class="muted tiny" style="margin-top:10px;">创建后在下面确认支付。模拟支付成功后余额增加，不会打开微信或支付宝。</p>
+        <label v-if="portal" class="check">
+          <input v-model="agreed" type="checkbox" />
+          我已知晓充值资金不支持直接退款，确认支付即代表同意充值协议。
+        </label>
         <div class="actions" style="margin-top: 14px;">
-          <button class="btn" type="submit" :disabled="saving">创建充值单</button>
+          <button class="btn" type="submit" :disabled="saving || (portal && !agreed)">创建充值单</button>
         </div>
       </form>
     </Can>
@@ -60,7 +89,7 @@
       </p>
       <p class="muted tiny">确认后立即入账。</p>
       <div class="actions" style="margin-top: 10px;">
-        <button class="btn btn-sm" type="button" :disabled="busy === paying.recharge_no" @click="payRecharge(paying)">
+        <button class="btn btn-sm" type="button" :disabled="busy === paying.recharge_no || (portal && !agreed)" @click="payRecharge(paying)">
           {{ busy === paying.recharge_no ? '支付中…' : '确认支付' }}
         </button>
       </div>
@@ -118,7 +147,7 @@
                 v-if="portal && row.status === 'created' && row.payment?.payment_no"
                 class="btn btn-sm"
                 type="button"
-                :disabled="busy === row.recharge_no"
+                :disabled="busy === row.recharge_no || !agreed"
                 @click="payRecharge(row)"
               >确认支付</button>
               <Can cap="payment.settle">
@@ -167,6 +196,10 @@ const loading = ref(false)
 const saving = ref(false)
 const busy = ref('')
 const paying = ref(null)
+const payTab = ref('online')
+const agreed = ref(false)
+const wallets = ref([])
+const presets = [10, 50, 100, 1000, 2000, 5000, 10000]
 const filters = reactive({ tenant_id: '', status: '' })
 const form = reactive({ tenant_id: '', amount: '', psp: 'wechat' })
 const pspOptions = PSP_OPTIONS
@@ -176,6 +209,16 @@ const canPickTenant = computed(() => hasCap('tenant.read') && session.data_scope
 const emailUnverified = computed(() => session.requireVerifiedEmail && session.user?.email_status === 'unverified')
 
 const spendableSum = computed(() => accounts.value.reduce((n, a) => n + Number(a.spendable || 0), 0))
+function walletUsable(row) {
+  if (!row || row.status !== 'active') return false
+  const n = Number(row.remaining)
+  if (!Number.isFinite(n) || n <= 0) return false
+  const t = new Date(row.expire_at).getTime()
+  return !Number.isNaN(t) && t > Date.now()
+}
+const giftRows = computed(() => wallets.value.filter((row) => row.kind === 'gift' && walletUsable(row)))
+const giftCount = computed(() => giftRows.value.length)
+const giftSum = computed(() => giftRows.value.reduce((n, row) => n + Number(row.remaining || 0), 0))
 const pendingCount = computed(() => items.value.filter((x) => x.status === 'created').length)
 const confirmedCount = computed(() => items.value.filter((x) => x.status === 'confirmed').length)
 
@@ -313,5 +356,8 @@ onMounted(async () => {
     try { tenants.value = (await api.listTenants()).items || [] } catch { tenants.value = [] }
   }
   await Promise.all([reload(), loadAccounts()])
+  if (portal.value && hasCap('credit.read')) {
+    try { wallets.value = (await api.listCredits()).items || [] } catch { wallets.value = [] }
+  }
 })
 </script>

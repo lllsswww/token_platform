@@ -3,7 +3,7 @@
     <p class="lead tight muted">
       {{ portal
         ? '只展示扣费成功与充值 / 退款；冻结与释放不占用列表。'
-        : '默认只列出扣费成功（现金 / 赠送 / 套餐）与充值、退款；冻结与释放不展示。' }}
+        : '默认只列出扣费成功（账户余额 / 赠送余额）与充值、退款；冻结与释放不展示。' }}
     </p>
     <div v-if="error" class="alert err">{{ error }}</div>
 
@@ -16,9 +16,8 @@
         类型
         <select v-model="filters.type">
           <option value="">扣费与充退</option>
-          <option value="CHARGE">现金扣费</option>
-          <option value="GIFT_CHARGE">赠送扣费</option>
-          <option value="BUNDLE_CHARGE">套餐扣费</option>
+          <option value="CHARGE">账户余额扣费</option>
+          <option value="GIFT_CHARGE">赠送余额扣费</option>
           <option value="TOPUP">充值</option>
           <option value="REFUND">退款</option>
         </select>
@@ -297,8 +296,8 @@ function tokensLabel(item) {
 function typeLabel(type) {
   return {
     HOLD: '冻结',
-    CHARGE: '现金扣费',
-    GIFT_CHARGE: '赠送扣费',
+    CHARGE: '账户余额扣费',
+    GIFT_CHARGE: '赠送余额扣费',
     BUNDLE_CHARGE: '套餐扣费',
     RELEASE: '释放',
     TOPUP: '充值',

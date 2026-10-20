@@ -1,6 +1,6 @@
 <template>
   <section class="card">
-    <p v-if="!portal" class="lead tight">可用是还能花的现金，冻结是未结算估额。赠送和套餐写在同一张卡上。信用额度是后付透支上限，不是赠送余额。</p>
+    <p v-if="!portal" class="lead tight">可用是还能花的账户余额，冻结是未结算估额。赠送余额单独计算。信用额度是后付透支上限，不是赠送余额。</p>
     <div v-if="error" class="alert err">{{ error }}</div>
     <div v-if="notice" class="alert ok">{{ notice }}</div>
     <div v-if="canRecharge" class="hint-row">
@@ -47,15 +47,11 @@
         <div v-if="canCredit" class="wallet-block">
           <div class="money-pair wallet-pair">
             <div>
-              <div class="stat-kicker">赠送剩余</div>
+              <div class="stat-kicker">赠送余额</div>
               <div class="stat-value money">{{ allowance(item, 'gift') }}</div>
             </div>
-            <div>
-              <div class="stat-kicker">套餐剩余</div>
-              <div class="stat-value money">{{ allowance(item, 'bundle') }}</div>
-            </div>
           </div>
-          <p class="muted tiny">扣费先用赠送，再用套餐，最后用现金。过期剩余清零。</p>
+          <p class="muted tiny">扣费先用赠送余额，再用账户余额。过期剩余清零。</p>
           <ul v-if="walletsOf(item).length" class="wallet-list">
             <li v-for="row in walletsOf(item)" :key="row.id">
               <span class="wallet-kind">{{ kindLabel(row.kind) }}</span>
@@ -64,7 +60,7 @@
               <span class="badge" :class="statusClass(row)">{{ statusLabel(row) }}</span>
             </li>
           </ul>
-          <p v-else class="muted tiny">还没有赠送或套餐额度。</p>
+          <p v-else class="muted tiny">还没有赠送余额。</p>
           <form v-if="canGrant && granting === item.account_id" class="inset-form" @submit.prevent="saveGrant(item)">
             <div class="wallet-form">
               <div>
@@ -134,7 +130,7 @@ function mixPct(item) {
 }
 
 function walletsOf(account) {
-  return wallets.value.filter((row) => Number(row.tenant_id) === Number(account.tenant_id))
+  return wallets.value.filter((row) => Number(row.tenant_id) === Number(account.tenant_id) && row.kind === 'gift')
 }
 
 function usable(row) {

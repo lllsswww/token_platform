@@ -136,6 +136,21 @@ func TestMissingFXRejected(t *testing.T) {
 	}
 }
 
+func TestTierCoefBecomesSettlementDiscount(t *testing.T) {
+	rules := json.RawMessage(`{"tiers":[{"upto_tokens":null,"coef":"0.5"}]}`)
+	price := PriceSnapshot{InputPrice: decimal.RequireFromString("2"), Rules: rules}
+	got, err := ComputeCharge(ChargeInput{PromptTokens: 1000}, price, fx1(), 0, zero, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.CostReal.Equal(decimal.RequireFromString("1")) {
+		t.Fatalf("cost=%s", got.CostReal)
+	}
+	if !got.GrossSettlement.Equal(decimal.RequireFromString("2")) || !got.DiscountAmount.Equal(decimal.RequireFromString("1")) {
+		t.Fatalf("gross=%s discount=%s", got.GrossSettlement, got.DiscountAmount)
+	}
+}
+
 func TestFXRoundsOnceAfterLines(t *testing.T) {
 	price := PriceSnapshot{InputPrice: decimal.RequireFromString("1")}
 	got, err := ComputeCharge(ChargeInput{PromptTokens: 1000}, price, FXSnapshot{Rate: decimal.RequireFromString("1.1")}, 0, zero, false)

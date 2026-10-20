@@ -125,6 +125,7 @@ type Hold struct {
 	PricePlanID    int64
 	ExchangeRateID int64
 	CostEst        decimal.Decimal
+	GiftReserved   decimal.Decimal
 	CostReal       decimal.Decimal
 	HasReal        bool
 	Status         string

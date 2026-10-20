@@ -58,14 +58,16 @@ func parseMoney(s string) (decimal.Decimal, error) {
 
 // PriceSnapshot is the published version used for both Freeze and Charge.
 type PriceSnapshot struct {
-	ID          int64
-	PublicModel string
-	Currency    string
-	InputPrice  decimal.Decimal
-	OutputPrice decimal.Decimal
-	Version     int
-	TenantID    int64
-	Rules       json.RawMessage
+	ID            int64
+	PublicModel   string
+	Currency      string
+	InputPrice    decimal.Decimal
+	OutputPrice   decimal.Decimal
+	Version       int
+	TenantID      int64
+	Rules         json.RawMessage
+	CatalogInput  decimal.Decimal
+	CatalogOutput decimal.Decimal
 }
 
 // ChargeInput is the usage side of the pure Charge function.
@@ -82,13 +84,15 @@ type ChargeInput struct {
 
 // ChargeResult is separated from DB writes so later rules only change this function.
 type ChargeResult struct {
-	CostReal       decimal.Decimal
-	ListAmount     decimal.Decimal
-	Capped         bool
-	Gap            decimal.Decimal
-	Lines          []RatingLine
-	BillableTokens int64
-	FXRate         decimal.Decimal
+	CostReal        decimal.Decimal
+	ListAmount      decimal.Decimal
+	GrossSettlement decimal.Decimal
+	DiscountAmount  decimal.Decimal
+	Capped          bool
+	Gap             decimal.Decimal
+	Lines           []RatingLine
+	BillableTokens  int64
+	FXRate          decimal.Decimal
 }
 
 func EstimateCost(prompt, completion int64, price PriceSnapshot) decimal.Decimal {
@@ -127,7 +131,7 @@ func ComputeUsageCost(qty float64, unitPrice decimal.Decimal) decimal.Decimal {
 	return decimal.NewFromFloat(qty).Mul(unitPrice).RoundBank(exp8)
 }
 
-// DeductPlan splits a payable amount across gift, bundle, then cash.
+// DeductPlan splits a payable amount across gift balance, then cash.
 type DeductPlan struct {
 	Gift   decimal.Decimal
 	Bundle decimal.Decimal

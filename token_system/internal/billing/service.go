@@ -140,7 +140,7 @@ func (s *Service) Freeze(ctx context.Context, in FreezeReq) (FreezeReply, error)
 		CompletionTokens: in.CompletionTokens,
 		OccurredAt:       s.now(),
 		Timezone:         profile.Timezone,
-	}, price.Snapshot(), fx, settled, zero, false)
+	}, s.ratedSnapshot(ctx, price, s.now()), fx, settled, zero, false)
 	if err != nil {
 		return FreezeReply{}, err
 	}
@@ -172,24 +172,42 @@ func (s *Service) Freeze(ctx context.Context, in FreezeReq) (FreezeReply, error)
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	// available is book balance; spendable = available - frozen. Postpay may use credit_limit as room.
-	res, err := tx.ExecContext(ctx, `
-		UPDATE accounts
-		SET frozen_credit = frozen_credit + ?, version = version + 1
-		WHERE account_id = ? AND status = ? AND available_credit - frozen_credit + ? >= ?`,
-		costEst.StringFixed(8), acct.AccountID, AccountActive, room.StringFixed(8), costEst.StringFixed(8))
+	var available, frozen, status string
+	if err := tx.QueryRowContext(ctx, `
+		SELECT status, available_credit, frozen_credit
+		FROM accounts WHERE account_id = ? FOR UPDATE`, acct.AccountID).Scan(&status, &available, &frozen); err != nil {
+		return FreezeReply{}, err
+	}
+	if status != AccountActive {
+		return FreezeReply{}, ErrAccountSuspended
+	}
+	spendable := dec(available).Sub(dec(frozen))
+	giftReserved, cashFreeze, err := reserveForHold(ctx, tx, holdID, in.TenantID, acct.Currency, costEst, spendable, room, s.now())
+	if errors.Is(err, errCoverShort) {
+		return FreezeReply{}, FreezeShortageErr(mode, acct.CreditLimit)
+	}
 	if err != nil {
 		return FreezeReply{}, err
 	}
-	n, _ := res.RowsAffected()
-	if n == 0 {
-		return FreezeReply{}, FreezeShortageErr(mode, acct.CreditLimit)
+	if cashFreeze.GreaterThan(zero) {
+		res, err := tx.ExecContext(ctx, `
+			UPDATE accounts
+			SET frozen_credit = frozen_credit + ?, version = version + 1
+			WHERE account_id = ? AND status = ? AND available_credit - frozen_credit + ? >= ?`,
+			cashFreeze.StringFixed(8), acct.AccountID, AccountActive, room.StringFixed(8), cashFreeze.StringFixed(8))
+		if err != nil {
+			return FreezeReply{}, err
+		}
+		n, _ := res.RowsAffected()
+		if n == 0 {
+			return FreezeReply{}, FreezeShortageErr(mode, acct.CreditLimit)
+		}
 	}
 
 	_, err = tx.ExecContext(ctx, `
-		INSERT INTO holds (hold_id, account_id, tenant_id, token_id, request_id, model, cost_est, status, expire_at, price_plan_id, exchange_rate_id)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		holdID, acct.AccountID, in.TenantID, nullID(in.TokenID), in.RequestID, in.Model, costEst.StringFixed(8), HoldActive, expireAt,
+		INSERT INTO holds (hold_id, account_id, tenant_id, token_id, request_id, model, cost_est, gift_reserved, status, expire_at, price_plan_id, exchange_rate_id)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		holdID, acct.AccountID, in.TenantID, nullID(in.TokenID), in.RequestID, in.Model, costEst.StringFixed(8), giftReserved.StringFixed(8), HoldActive, expireAt,
 		price.ID, nullID(fx.ID))
 	if err != nil {
 		if isDup(err) {
@@ -208,7 +226,7 @@ func (s *Service) Freeze(ctx context.Context, in FreezeReq) (FreezeReply, error)
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO ledger (account_id, tenant_id, request_id, hold_id, type, amount, currency, input_tokens, output_tokens, price_version, price_plan_id, status)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		acct.AccountID, in.TenantID, in.RequestID, holdID, LedgerHold, costEst.StringFixed(8), acct.Currency,
+		acct.AccountID, in.TenantID, in.RequestID, holdID, LedgerHold, cashFreeze.StringFixed(8), acct.Currency,
 		in.PromptTokens, in.CompletionTokens, price.Version, price.ID, LedgerConfirmed)
 	if err != nil {
 		if isDup(err) {
@@ -349,14 +367,15 @@ func (s *Service) Charge(ctx context.Context, in ChargeReq) error {
 		ToolCallCount:    tools,
 		OccurredAt:       occurred,
 		Timezone:         profile.Timezone,
-	}, price.Snapshot(), fx, settled, hold.CostEst, true)
+	}, s.ratedSnapshot(ctx, price, occurred), fx, settled, hold.CostEst, true)
 	if err != nil {
 		return err
 	}
 	detail, err := json.Marshal(RatingDetail{
 		Lines:               result.Lines,
-		ListAmount:          result.ListAmount.StringFixed(8),
-		ListCurrency:        price.Currency,
+		ListAmount:          result.GrossSettlement.StringFixed(8),
+		DiscountAmount:      result.DiscountAmount.StringFixed(8),
+		ListCurrency:        profile.SettlementCurrency,
 		FXRate:              result.FXRate.StringFixed(8),
 		RawSettlement:       result.CostReal.Add(result.Gap).StringFixed(8),
 		CostReal:            result.CostReal.StringFixed(8),
@@ -446,10 +465,10 @@ func (s *Service) collectGapTx(ctx context.Context, tx *sql.Tx, hold Hold, gap d
 	room := dec(available).Sub(dec(frozen)).Add(FreezeCreditRoom(mode, dec(limit)))
 	var walletSum string
 	if err := tx.QueryRowContext(ctx, `
-		SELECT COALESCE(SUM(remaining), 0)
+		SELECT COALESCE(SUM(remaining - reserved), 0)
 		FROM credit_wallet
-		WHERE tenant_id = ? AND status = ? AND currency = ? AND remaining > 0 AND expire_at > ?
-		FOR UPDATE`, hold.TenantID, WalletActive, strings.ToUpper(strings.TrimSpace(currency)), s.now()).Scan(&walletSum); err != nil {
+		WHERE tenant_id = ? AND kind = ? AND status = ? AND currency = ? AND remaining > reserved AND expire_at > ?
+		FOR UPDATE`, hold.TenantID, WalletGift, WalletActive, strings.ToUpper(strings.TrimSpace(currency)), s.now()).Scan(&walletSum); err != nil {
 		return zero, err
 	}
 	take := CollectableAmount(gap, dec(walletSum), room)
@@ -532,15 +551,28 @@ func (s *Service) finishHoldTx(ctx context.Context, tx *sql.Tx, hold Hold, opt f
 	inTok, outTok := opt.InTok, opt.OutTok
 	priceVersion := opt.PriceVersion
 
+	if err := tx.QueryRowContext(ctx, `SELECT account_id FROM accounts WHERE account_id = ? FOR UPDATE`, hold.AccountID).Scan(new(int64)); err != nil {
+		return err
+	}
+	cashFrozen := hold.CostEst.Sub(hold.GiftReserved)
+	if cashFrozen.IsNegative() {
+		cashFrozen = zero
+	}
 	cash := decimal.Zero
 	plan := DeductPlan{}
 	if opt.WriteCharge {
-		var err error
-		plan, err = s.deduct().Split(ctx, tx, hold.TenantID, opt.CostReal, s.now())
+		gift, err := consumeGiftReservation(ctx, tx, hold.HoldID, opt.CostReal)
 		if err != nil {
 			return err
 		}
-		cash = plan.Cash
+		plan.Gift = gift
+		cash = opt.CostReal.Sub(gift)
+		if cash.IsNegative() {
+			cash = zero
+		}
+		plan.Cash = cash
+	} else if err := releaseGiftReservation(ctx, tx, hold.HoldID); err != nil {
+		return err
 	}
 
 	res, err := tx.ExecContext(ctx, `
@@ -549,7 +581,7 @@ func (s *Service) finishHoldTx(ctx context.Context, tx *sql.Tx, hold Hold, opt f
 		    frozen_credit = frozen_credit - ?,
 		    version = version + 1
 		WHERE account_id = ? AND frozen_credit >= ?`,
-		cash.StringFixed(8), hold.CostEst.StringFixed(8), hold.AccountID, hold.CostEst.StringFixed(8))
+		cash.StringFixed(8), cashFrozen.StringFixed(8), hold.AccountID, cashFrozen.StringFixed(8))
 	if err != nil {
 		return err
 	}
@@ -586,7 +618,7 @@ func (s *Service) finishHoldTx(ctx context.Context, tx *sql.Tx, hold Hold, opt f
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO ledger (account_id, tenant_id, request_id, hold_id, type, amount, currency, input_tokens, output_tokens, price_version, price_plan_id, status)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		hold.AccountID, hold.TenantID, hold.RequestID, hold.HoldID, LedgerRelease, hold.CostEst.StringFixed(8),
+		hold.AccountID, hold.TenantID, hold.RequestID, hold.HoldID, LedgerRelease, cashFrozen.StringFixed(8),
 		acct.Currency, inTok, outTok, priceVersion, nullID(opt.PricePlanID), LedgerConfirmed)
 	if err != nil && !isDup(err) {
 		return err
@@ -768,12 +800,16 @@ func (s *Service) chargeResourceUsage(ctx context.Context, requestID string, fac
 	if tenantID <= 0 || sku == "" {
 		return nil
 	}
-	var mode string
-	switch err := s.Store.DB.QueryRowContext(ctx, `SELECT billing_mode FROM resource_sku WHERE sku_code = ?`, sku).Scan(&mode); {
+	var mode, resourceType string
+	switch err := s.Store.DB.QueryRowContext(ctx, `SELECT billing_mode, IFNULL(resource_type, '') FROM resource_sku WHERE sku_code = ?`, sku).Scan(&mode, &resourceType); {
 	case err == nil && mode == "subscription":
 		return nil
 	case err != nil && !isNoRows(err):
 		return err
+	}
+	kind := strings.TrimSpace(resourceType)
+	if kind == "" || kind == "token" {
+		kind = "compute"
 	}
 	price, err := s.Store.EffectivePriceBySKU(ctx, sku, s.now())
 	if err != nil {
@@ -791,9 +827,9 @@ func (s *Service) chargeResourceUsage(ctx context.Context, requestID string, fac
 	}
 	return s.DirectCharge(ctx, DirectChargeReq{
 		TenantID:     tenantID,
-		RequestID:    usageChargeRequestID("compute", requestID),
+		RequestID:    usageChargeRequestID(kind, requestID),
 		SKUCode:      sku,
-		Kind:         "compute",
+		Kind:         kind,
 		Amount:       amt,
 		PriceVersion: price.Version,
 	})
@@ -835,6 +871,9 @@ func (s *Service) DirectCharge(ctx context.Context, in DirectChargeReq) error {
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	if err := tx.QueryRowContext(ctx, `SELECT account_id FROM accounts WHERE account_id = ? FOR UPDATE`, acct.AccountID).Scan(new(int64)); err != nil {
+		return err
+	}
 	var plan DeductPlan
 	if in.CashOnly {
 		plan = DeductPlan{Cash: in.Amount}
@@ -863,7 +902,17 @@ func (s *Service) DirectCharge(ctx context.Context, in DirectChargeReq) error {
 			return tx.Commit()
 		}
 	}
-	if err := insertSplitLedgers(ctx, tx, acct.AccountID, in.TenantID, in.RequestID, "", acct.Currency, 0, 0, in.PriceVersion, plan, chargeMeta{}); err != nil {
+	detail, err := json.Marshal(RatingDetail{
+		ListAmount:     in.Amount.StringFixed(8),
+		DiscountAmount: zero.StringFixed(8),
+		ListCurrency:   acct.Currency,
+		FXRate:         decimal.NewFromInt(1).StringFixed(8),
+		CostReal:       plan.Total().StringFixed(8),
+	})
+	if err != nil {
+		return err
+	}
+	if err := insertSplitLedgers(ctx, tx, acct.AccountID, in.TenantID, in.RequestID, "", acct.Currency, 0, 0, in.PriceVersion, plan, chargeMeta{RatingDetail: detail}); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -1376,6 +1425,20 @@ type QuoteDTO struct {
 	PriceVersion   int          `json:"price_version"`
 }
 
+func (s *Service) ratedSnapshot(ctx context.Context, price PricePlan, at time.Time) PriceSnapshot {
+	snap := price.Snapshot()
+	if price.TenantID <= 0 || s == nil || s.Store == nil {
+		return snap
+	}
+	list, err := s.Store.latestList(ctx, "public_model", price.PublicModel, at)
+	if err != nil {
+		return snap
+	}
+	snap.CatalogInput = list.InputPrice
+	snap.CatalogOutput = list.OutputPrice
+	return snap
+}
+
 func (s *Service) Quote(ctx context.Context, in QuoteReq) (QuoteDTO, error) {
 	at := s.now()
 	if strings.TrimSpace(in.OccurredAt) != "" {
@@ -1431,7 +1494,7 @@ func (s *Service) Quote(ctx context.Context, in QuoteReq) (QuoteDTO, error) {
 		ToolCallCount:    in.ToolCallCount,
 		OccurredAt:       at,
 		Timezone:         profile.Timezone,
-	}, price.Snapshot(), fx, in.PeriodSettled, zero, false)
+	}, s.ratedSnapshot(ctx, price, at), fx, in.PeriodSettled, zero, false)
 	if err != nil {
 		return QuoteDTO{}, err
 	}

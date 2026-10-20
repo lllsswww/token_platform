@@ -27,6 +27,7 @@ type RatingLine struct {
 type RatingDetail struct {
 	Lines               []RatingLine `json:"lines"`
 	ListAmount          string       `json:"list_amount"`
+	DiscountAmount      string       `json:"discount_amount,omitempty"`
 	ListCurrency        string       `json:"list_currency"`
 	FXRate              string       `json:"fx_rate"`
 	RawSettlement       string       `json:"raw_settlement"`
@@ -154,16 +155,31 @@ func ComputeCharge(usage ChargeInput, price PriceSnapshot, fx FXSnapshot, period
 		})
 	}
 	list := zero
-	for _, ln := range lines {
-		list = list.Add(dec(ln.ListAmount))
+	gross := zero
+	one := decimal.NewFromInt(1)
+	for i := range lines {
+		net := dec(lines[i].ListAmount)
+		list = list.Add(net)
+		qty := lines[i].Quantity
+		unit := catalogUnit(price, lines[i].Meter, dec(lines[i].UnitPrice))
+		perK := lines[i].Unit == "1k_tokens"
+		gross = gross.Add(lineAmount(qty, unit, one, one, perK))
 	}
 	raw := list.Mul(fx.Rate).RoundBank(exp8)
+	grossSettle := gross.Mul(fx.Rate).RoundBank(exp8)
+	discount := grossSettle.Sub(raw)
+	if discount.IsNegative() {
+		discount = zero
+		grossSettle = raw
+	}
 	result := ChargeResult{
-		CostReal:       raw,
-		ListAmount:     list,
-		Lines:          lines,
-		BillableTokens: billable,
-		FXRate:         fx.Rate,
+		CostReal:        raw,
+		ListAmount:      list,
+		GrossSettlement: grossSettle,
+		DiscountAmount:  discount,
+		Lines:           lines,
+		BillableTokens:  billable,
+		FXRate:          fx.Rate,
 	}
 	if !applyCap {
 		return result, nil
@@ -178,6 +194,20 @@ func ComputeCharge(usage ChargeInput, price PriceSnapshot, fx FXSnapshot, period
 	}
 	result.CostReal = costEst
 	return result, nil
+}
+
+func catalogUnit(price PriceSnapshot, meter string, charged decimal.Decimal) decimal.Decimal {
+	switch meter {
+	case "input", "cache_write", "cache_read":
+		if price.CatalogInput.GreaterThan(zero) {
+			return price.CatalogInput
+		}
+	case "output", "reasoning":
+		if price.CatalogOutput.GreaterThan(zero) {
+			return price.CatalogOutput
+		}
+	}
+	return charged
 }
 
 func meterQty(u ratedUsage, meter string) int64 {

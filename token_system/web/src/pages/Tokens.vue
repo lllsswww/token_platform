@@ -73,8 +73,8 @@
     <table>
       <thead>
         <tr>
-          <th>名称</th>
-          <th>前缀</th>
+          <th>{{ portal ? '描述' : '名称' }}</th>
+          <th>密钥</th>
           <th>状态</th>
           <th>归属租户</th>
           <th>持有人</th>
@@ -90,7 +90,10 @@
         </tr>
         <tr v-for="item in items" :key="item.id">
           <td>{{ item.name }}</td>
-          <td class="mono">sk-{{ item.token_prefix }}…</td>
+          <td class="mono key-hover">
+            <span>sk-{{ item.token_prefix }}…</span>
+            <button class="key-copy" type="button" @click="copyPrefix(item)">复制</button>
+          </td>
           <td><span class="badge" :class="statusClass(item.status)">{{ statusLabel(item.status) }}</span></td>
           <td>{{ item.tenant_name }}</td>
           <td class="mono muted">{{ item.user_id || '—' }}</td>
@@ -134,6 +137,7 @@ const canPickTenant = computed(() => hasCap('tenant.read') && session.data_scope
 const canAssign = computed(() => hasCap('member.read') && hasCap('token.issue'))
 const members = ref([])
 const canOperate = computed(() => canRevoke.value || canIssue.value || canWrite.value)
+const portal = computed(() => session.data_scope?.type === 'tenant')
 const form = reactive({
   id: null,
   name: '',
@@ -320,6 +324,16 @@ async function copyIssued() {
   try {
     await navigator.clipboard.writeText(issued.value)
     notice.value = '已复制到剪贴板'
+  } catch {
+    notice.value = '请手动复制'
+  }
+}
+
+async function copyPrefix(item) {
+  const text = `sk-${item.token_prefix}…`
+  try {
+    await navigator.clipboard.writeText(text)
+    notice.value = '已复制前缀。完整密钥只在签发时出现一次。'
   } catch {
     notice.value = '请手动复制'
   }

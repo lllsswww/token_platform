@@ -66,8 +66,8 @@
           <span class="muted tiny">条形图 · 元</span>
         </header>
         <p v-if="!walletReady" class="muted tiny">{{ settled ? '资金没有加载。' : '正在汇总…' }}</p>
-        <HBarList v-else :items="walletBars" money aria="可用、冻结、赠送、套餐" />
-        <p class="muted tiny">现金在「可用余额」；赠送/套餐另计。扣费顺序：赠送 → 套餐 → 现金。</p>
+        <HBarList v-else :items="walletBars" money aria="可用、冻结、赠送余额" />
+        <p class="muted tiny">账户余额是可花的现金。扣费顺序：赠送余额 → 账户余额。</p>
       </section>
 
       <section v-if="canUsage" class="dash-panel span-6">
@@ -186,7 +186,6 @@ const balanceTone = computed(() => {
   return 'tone-warn'
 })
 const gift = computed(() => sumCredit('gift'))
-const bundle = computed(() => sumCredit('bundle'))
 const current = computed(() => pickCurrentBill(bills.value))
 const modeLabel = computed(() => {
   const mode = accounts.value[0]?.billing_mode
@@ -213,8 +212,7 @@ const walletBars = computed(() => {
     rows.push({ label: '冻结', value: frozen.value })
   }
   if (canCredit.value && seen.credits) {
-    rows.push({ label: '赠送剩余', value: gift.value })
-    rows.push({ label: '套餐剩余', value: bundle.value })
+    rows.push({ label: '赠送余额', value: gift.value })
   }
   return rows
 })
@@ -252,9 +250,9 @@ const kpis = computed(() => {
   }
   if (seen.credits) {
     out.push({
-      label: '赠送/套餐',
-      value: money(gift.value + bundle.value),
-      hint: `赠送 ${money(gift.value)} · 套餐 ${money(bundle.value)} · 不含现金`,
+      label: '赠送余额',
+      value: money(gift.value),
+      hint: '先于账户余额扣费，到期清零',
       money: true,
     })
   }
@@ -301,7 +299,7 @@ const todos = computed(() => {
   if (seen.orders && openOrderTotal.value > 0) out.push({ text: `${openOrderTotal.value} 笔订单待支付`, to: '/orders', tone: '' })
   if (seen.resources && resourceFailed.value > 0) out.push({ text: `${resourceFailed.value} 个资源开通失败`, to: '/resources', tone: 'tone-danger' })
   const creditsKnown = !canCredit.value || seen.credits
-  if (seen.accounts && creditsKnown && balanceTone.value && gift.value + bundle.value <= 0) {
+  if (seen.accounts && creditsKnown && balanceTone.value && gift.value <= 0) {
     out.push({ text: '可用余额和额度都是 0', to: hasCap('recharge.read') ? '/recharges' : '/accounts', tone: 'tone-warn' })
   }
   return out

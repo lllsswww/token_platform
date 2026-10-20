@@ -769,7 +769,7 @@ const accountSelect = `
 const holdSelect = `
 	SELECT h.hold_id, h.account_id, h.tenant_id, IFNULL(h.token_id, 0), h.request_id, IFNULL(h.model, ''),
 	       IFNULL(h.price_plan_id, 0), IFNULL(h.exchange_rate_id, 0),
-	       h.cost_est, h.cost_real, h.status, h.expire_at, h.created_at
+	       h.cost_est, IFNULL(h.gift_reserved, 0), h.cost_real, h.status, h.expire_at, h.created_at
 	FROM holds h`
 
 const ledgerSelect = `
@@ -812,7 +812,7 @@ func scanHold(sc scanner) (Hold, error) {
 	var real sql.NullString
 	err := sc.Scan(&h.HoldID, &h.AccountID, &h.TenantID, &h.TokenID, &h.RequestID, &h.Model,
 		&h.PricePlanID, &h.ExchangeRateID,
-		decimalScan(&h.CostEst), &real, &h.Status, &h.ExpireAt, &h.CreatedAt)
+		decimalScan(&h.CostEst), decimalScan(&h.GiftReserved), &real, &h.Status, &h.ExpireAt, &h.CreatedAt)
 	if err != nil {
 		return Hold{}, err
 	}

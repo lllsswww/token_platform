@@ -22,6 +22,7 @@ import { computed, onMounted, ref } from 'vue'
 import { api } from '../api'
 import { hasCap } from '../auth'
 import { groupMappedModels, mappingHint } from '../model-options'
+import { loadMappedModels } from '../mapped-models'
 import SearchSelect from './SearchSelect.vue'
 
 const props = defineProps({
@@ -51,7 +52,15 @@ async function loadModels() {
   if (hasCap('channel.read')) {
     try { channels = (await api.listChannels()).items || [] } catch { channels = [] }
   }
-  models.value = groupMappedModels(routes, channels)
+  if (routes.length) {
+    models.value = groupMappedModels(routes, channels)
+    return
+  }
+  try {
+    models.value = (await loadMappedModels()).map((name) => ({ name, channels: [], pointsToAI: false, hasURL: false }))
+  } catch {
+    models.value = []
+  }
 }
 
 onMounted(loadModels)

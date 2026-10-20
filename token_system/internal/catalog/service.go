@@ -67,6 +67,14 @@ func (s *Service) ListCatalog(ctx context.Context, resourceType, status string) 
 		return nil, err
 	}
 	prices, _ := s.Store.CurrentSKUPrices(ctx, s.now())
+	kept := items[:0]
+	for i := range items {
+		if items[i].ResourceType == TypeToken {
+			continue
+		}
+		kept = append(kept, items[i])
+	}
+	items = kept
 	for i := range items {
 		items[i].BindHints = BindHintsFor(items[i].SKUCode, maps)
 		if p, ok := prices[items[i].SKUCode]; ok {
@@ -271,14 +279,17 @@ func parseSKUWrite(in SKUWrite) (SKU, error) {
 	if code == "" || name == "" {
 		return SKU{}, fmt.Errorf("%w: sku_code and name are required", ErrInvalid)
 	}
+	if typ == TypeToken {
+		return SKU{}, fmt.Errorf("%w: token 商品不再上架", ErrInvalid)
+	}
 	switch typ {
-	case TypeToken, TypeCompute, TypeStorage, TypeNetwork:
+	case TypeCompute, TypeStorage, TypeNetwork:
 	default:
-		return SKU{}, fmt.Errorf("%w: resource_type must be token/compute/storage/network", ErrInvalid)
+		return SKU{}, fmt.Errorf("%w: resource_type must be compute/storage/network", ErrInvalid)
 	}
 	mode := strings.TrimSpace(in.BillingMode)
 	if mode == "" {
-		if typ == TypeToken || typ == TypeCompute {
+		if typ == TypeCompute {
 			mode = BillMetered
 		} else {
 			mode = BillSubscription
@@ -297,12 +308,7 @@ func parseSKUWrite(in SKUWrite) (SKU, error) {
 	if status != StatusOnSale && status != StatusOffSale {
 		return SKU{}, fmt.Errorf("%w: status must be on_sale or off_sale", ErrInvalid)
 	}
-	delivery := strings.TrimSpace(in.DeliveryMode)
-	if typ == TypeToken {
-		delivery = "entitlement"
-	} else {
-		delivery = "provisioned"
-	}
+	delivery := "provisioned"
 	sku := SKU{
 		SKUCode:       code,
 		Name:          name,
@@ -434,6 +440,9 @@ func (s *Service) parseBundleWrite(ctx context.Context, in BundleWrite) (Bundle,
 		sku, err := s.resolveSKU(ctx, it.SKUID, it.SKUCode)
 		if err != nil {
 			return Bundle{}, err
+		}
+		if sku.ResourceType == TypeToken {
+			return Bundle{}, fmt.Errorf("%w: 套餐不能包含 token 商品", ErrInvalid)
 		}
 		qty := decimal.NewFromInt(1)
 		if strings.TrimSpace(it.Quantity) != "" {
@@ -602,6 +611,9 @@ func (s *Service) PreviewPlanWithQty(ctx context.Context, codes []string, qtyByC
 			plan[i].SpecJSON = sku.SpecJSON
 			plan[i].Name = sku.Name
 			plan[i].ResourceType = sku.ResourceType
+			if sku.ResourceType == TypeToken {
+				return nil, fmt.Errorf("%w: token 商品不再出售", ErrInvalid)
+			}
 			if sku.Status == StatusOffSale || !withinSaleWindow(sku, s.now()) {
 				return nil, fmt.Errorf("%w: %s", ErrOffShelf, sku.SKUCode)
 			}

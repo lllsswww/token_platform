@@ -10,7 +10,7 @@
     </div>
 
     <form v-if="editing" class="inset-form" @submit.prevent="save">
-      <div class="hint-row">同一对外模型可以挂多条渠道。权重只参与加权轮询。租户留空是公共池，填写后仅该租户能走到这条渠道。成本系数只给成本选路用，不是客户售价。上游单价是元/百万 tokens，只进入成本账单。渠道「下架」会使该模型在校验闸返回 MODEL_OFFLINE，不是探活失败。</div>
+      <div class="hint-row">同一对外模型可以挂多条渠道。权重只参与加权轮询。租户留空是公共池，填写后仅该租户能走到这条渠道。成本系数只给成本选路用，不是客户售价。上游单价是元/百万 tokens，只进入成本账单。渠道「下架」会使该模型在校验闸返回 MODEL_OFFLINE，不是探活失败。状态为启用且渠道在线的对外模型，会同时出现在模型广场。</div>
       <div class="grid2">
         <div>
           <label>对外模型名 public_model</label>
@@ -58,6 +58,7 @@
       </div>
     </form>
 
+    <p class="muted tiny">启用且渠道在线的对外模型会进入模型广场，和客户看到的是同一份名单。</p>
     <div v-if="groups.length === 0 && !editing" class="muted">还没有映射。先建渠道，再把对外模型勾到一条或多条渠道上。</div>
 
     <article v-for="group in groups" :key="group.model" class="model-card">

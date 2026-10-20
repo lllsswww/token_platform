@@ -13,75 +13,64 @@
   </div>
   <div v-else-if="portal" class="shell portal-shell">
     <a class="skip-link" href="#main">跳到内容</a>
-    <header class="portal-bar">
-      <router-link to="/home" class="brand-block" title="回到仪表盘">
+    <aside class="sidebar">
+      <router-link to="/home" class="brand-block" title="回到概览">
         <div class="brand-mark" aria-hidden="true">T</div>
         <div>
           <div class="brand">Token 运营</div>
           <div class="brand-sub">客户门户</div>
         </div>
       </router-link>
-      <nav class="portal-nav" aria-label="主导航">
-        <router-link to="/home" class="portal-direct" :class="{ on: route.path === '/home' }">仪表盘</router-link>
-        <div
-          v-for="g in portalGroups"
-          :key="g.name"
-          class="portal-group"
-          @mouseenter="openNav = g.name"
-          @mouseleave="openNav = ''"
-          @focusout="onNavFocusOut"
-        >
-          <button
-            type="button"
-            class="portal-group-btn"
-            :class="{ on: openNav === g.name || g.items.some((item) => item.path === route.path) }"
-            :aria-expanded="openNav === g.name"
-            @click="openNav = openNav === g.name ? '' : g.name"
-            @keydown.esc="openNav = ''"
-          >{{ g.name }}<span v-if="g.name === '通知' && unread > 0" class="nav-count">{{ unreadLabel }}</span></button>
-          <div v-if="openNav === g.name" class="portal-pop" role="menu">
-            <router-link v-for="item in g.items" :key="item.path" :to="item.path" role="menuitem" @click="openNav = ''">{{ item.name }}</router-link>
-          </div>
+      <nav class="nav" aria-label="主导航">
+        <router-link to="/home">概览</router-link>
+        <div v-for="g in portalGroups" :key="g.name" class="portal-side-group">
+          <div class="nav-label">{{ g.name }}</div>
+          <router-link v-for="item in g.items" :key="item.path" :to="item.path">
+            {{ item.portalName || item.name }}
+            <span v-if="item.path === '/inbox' && unread > 0" class="nav-count">{{ unreadLabel }}</span>
+          </router-link>
         </div>
       </nav>
-      <div class="who" @mouseenter="menuOpen = true" @mouseleave="menuOpen = false" @focusout="onMenuFocusOut">
-        <button
-          type="button"
-          class="who-btn"
-          :aria-expanded="menuOpen"
-          aria-haspopup="menu"
-          @click="menuOpen = !menuOpen"
-          @keydown.esc="menuOpen = false"
-        >
-          <span class="avatar">{{ initial }}</span>
-          <span class="who-name">{{ session.user?.name }}</span>
-        </button>
-        <div v-if="menuOpen" class="who-menu" role="menu">
-          <div class="who-id">
-            <strong>{{ session.user?.name }}</strong>
-            <span class="muted tiny">{{ session.user?.phone || session.user?.email || '未填写联系方式' }}</span>
+      <div class="side-foot">
+        <router-link v-if="hasCap('token.read') || hasCap('playground.execute')" to="/api-guide">文档中心</router-link>
+        <router-link v-if="hasCap('sku.read')" to="/catalog">工程名录</router-link>
+        <span>商务合作待补充</span>
+      </div>
+    </aside>
+    <div class="portal-main">
+      <header class="portal-top">
+        <h1 class="portal-title">{{ pageTitle }}</h1>
+        <div class="who" @mouseenter="menuOpen = true" @mouseleave="menuOpen = false" @focusout="onMenuFocusOut">
+          <button
+            type="button"
+            class="who-btn"
+            :aria-expanded="menuOpen"
+            aria-haspopup="menu"
+            @click="menuOpen = !menuOpen"
+            @keydown.esc="menuOpen = false"
+          >
+            <span class="avatar">{{ initial }}</span>
+            <span class="who-name">{{ session.user?.name }}</span>
+          </button>
+          <div v-if="menuOpen" class="who-menu" role="menu">
+            <div class="who-id">
+              <strong>{{ session.user?.name }}</strong>
+              <span class="muted tiny">{{ session.user?.phone || session.user?.email || '未填写联系方式' }}</span>
+            </div>
+            <router-link v-if="hasCap('account.read')" to="/accounts" role="menuitem" @click="menuOpen = false">账户余额</router-link>
+            <router-link v-if="hasCap('recharge.read')" to="/recharges" role="menuitem" @click="menuOpen = false">充值</router-link>
+            <router-link v-if="hasCap('order.read')" to="/orders" role="menuitem" @click="menuOpen = false">订单</router-link>
+            <router-link v-if="hasCap('token.read')" to="/tokens" role="menuitem" @click="menuOpen = false">API Key</router-link>
+            <router-link v-if="hasCap('notify.read')" to="/inbox" role="menuitem" @click="menuOpen = false">通知<span v-if="unread > 0" class="nav-count">{{ unreadLabel }}</span></router-link>
+            <button type="button" role="menuitem" @click="onLogout">退出</button>
           </div>
-          <router-link v-if="hasCap('account.read')" to="/accounts" role="menuitem" @click="menuOpen = false">账户余额</router-link>
-          <router-link v-if="hasCap('recharge.read')" to="/recharges" role="menuitem" @click="menuOpen = false">充值</router-link>
-          <router-link v-if="hasCap('order.read')" to="/orders" role="menuitem" @click="menuOpen = false">订单</router-link>
-          <router-link v-if="hasCap('token.read')" to="/tokens" role="menuitem" @click="menuOpen = false">API Key</router-link>
-          <router-link v-if="hasCap('notify.read')" to="/inbox" role="menuitem" @click="menuOpen = false">通知<span v-if="unread > 0" class="nav-count">{{ unreadLabel }}</span></router-link>
-          <button type="button" role="menuitem" @click="onLogout">退出</button>
         </div>
-      </div>
-    </header>
-    <main id="main" class="workspace">
-      <div v-if="currentPage && currentPage.path !== '/home' && currentPage.path !== '/forbidden'" class="page-head">
-        <nav class="crumb" aria-label="面包屑">
-          <router-link to="/home">仪表盘</router-link>
-          <span class="crumb-sep" aria-hidden="true">/</span>
-          <span>{{ currentPage.name }}</span>
-        </nav>
-        <h1>{{ currentPage.name }}</h1>
-        <p v-if="currentPage.blurb" class="lead">{{ currentPage.blurb }}</p>
-      </div>
-      <router-view />
-    </main>
+      </header>
+      <main id="main" class="workspace">
+        <router-view :key="route.path" />
+      </main>
+    </div>
+    <router-link v-if="hasCap('notify.read')" class="help-bubble" to="/inbox" title="站内信">信</router-link>
   </div>
   <div v-else class="shell">
     <a class="skip-link" href="#main">跳到内容</a>
@@ -158,7 +147,6 @@ const router = useRouter()
 const openGroups = reactive({})
 const ambientEl = ref(null)
 const menuOpen = ref(false)
-const openNav = ref('')
 const unread = ref(0)
 const unreadLabel = computed(() => (unread.value > 99 ? '99+' : String(unread.value)))
 let unreadTimer = 0
@@ -274,10 +262,15 @@ const isPublic = computed(() => !!route.meta.public)
 const portal = computed(() => session.data_scope?.type === 'tenant')
 const menuItems = computed(() => registry.filter((p) => p.menu && hasAny(p.caps) && menuVisible(p, session.data_scope?.type)))
 const portalGroups = computed(() => {
-  const order = ['选购', '费用', '资源', '通知']
+  const order = ['探索', '体验中心', '账户管理', '选购', '费用', '资源', '通知']
   return order
     .map((name) => ({ name, items: menuItems.value.filter((item) => item.portalGroup === name) }))
     .filter((g) => g.items.length)
+})
+const pageTitle = computed(() => {
+  if (route.path === '/home') return '概览'
+  const page = currentPage.value
+  return page?.portalName || page?.name || ''
 })
 const menuGroups = computed(() => {
   const groups = []
@@ -345,10 +338,6 @@ watch(
 
 function onMenuFocusOut(ev) {
   if (!ev.currentTarget.contains(ev.relatedTarget)) menuOpen.value = false
-}
-
-function onNavFocusOut(ev) {
-  if (!ev.currentTarget.contains(ev.relatedTarget)) openNav.value = ''
 }
 
 async function onLogout() {

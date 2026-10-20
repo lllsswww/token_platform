@@ -77,6 +77,8 @@ func (s *Store) migrateColumns() error {
 		{"rate_limit_policy", "priority", "ALTER TABLE rate_limit_policy ADD COLUMN priority INT NOT NULL DEFAULT 0"},
 		{"resource_sku", "delivery_ready", "ALTER TABLE resource_sku ADD COLUMN delivery_ready TINYINT(1) NOT NULL DEFAULT 1"},
 		{"holds", "token_id", "ALTER TABLE holds ADD COLUMN token_id BIGINT NULL"},
+		{"holds", "gift_reserved", "ALTER TABLE holds ADD COLUMN gift_reserved DECIMAL(20,8) NOT NULL DEFAULT 0"},
+		{"credit_wallet", "reserved", "ALTER TABLE credit_wallet ADD COLUMN reserved DECIMAL(20,8) NOT NULL DEFAULT 0"},
 		{"compute_pool", "idle_ttl_sec", "ALTER TABLE compute_pool ADD COLUMN idle_ttl_sec INT NOT NULL DEFAULT 0"},
 		{"compute_instance", "last_active_at", "ALTER TABLE compute_instance ADD COLUMN last_active_at DATETIME(3) NULL"},
 	}
@@ -107,6 +109,12 @@ func (s *Store) migrateColumns() error {
 		return err
 	}
 	if err := s.ensureCreditWalletOrderKey(); err != nil {
+		return err
+	}
+	if err := s.ensureCreditReservationTable(); err != nil {
+		return err
+	}
+	if err := s.retireTokenSale(); err != nil {
 		return err
 	}
 	if err := s.migrateDisabledTenants(); err != nil {
@@ -658,6 +666,7 @@ func (s *Store) ensureCreditWalletTable() error {
 		  bundle_id BIGINT NULL,
 		  order_no VARCHAR(64) NULL,
 		  remaining DECIMAL(20,8) NOT NULL DEFAULT 0,
+		  reserved DECIMAL(20,8) NOT NULL DEFAULT 0,
 		  currency VARCHAR(8) NOT NULL DEFAULT 'CNY',
 		  expire_at DATETIME(3) NOT NULL,
 		  status VARCHAR(16) NOT NULL DEFAULT 'active',
@@ -669,6 +678,46 @@ func (s *Store) ensureCreditWalletTable() error {
 		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`)
 	if err != nil {
 		return fmt.Errorf("migrate credit_wallet: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) ensureCreditReservationTable() error {
+	ok, err := s.hasTable("credit_reservation")
+	if err != nil || ok {
+		return err
+	}
+	_, err = s.DB.Exec(`
+		CREATE TABLE IF NOT EXISTS credit_reservation (
+		  hold_id VARCHAR(64) NOT NULL,
+		  wallet_id BIGINT NOT NULL,
+		  amount DECIMAL(20,8) NOT NULL,
+		  PRIMARY KEY (hold_id, wallet_id),
+		  CONSTRAINT fk_credit_res_wallet FOREIGN KEY (wallet_id) REFERENCES credit_wallet (id)
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`)
+	if err != nil {
+		return fmt.Errorf("migrate credit_reservation: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) retireTokenSale() error {
+	stmts := []string{
+		`UPDATE resource_sku SET status = 'off_sale' WHERE resource_type = 'token' AND status <> 'off_sale'`,
+		`DELETE bi FROM bundle_item bi INNER JOIN resource_sku s ON s.id = bi.sku_id WHERE s.resource_type = 'token'`,
+		`DELETE r FROM credit_reservation r INNER JOIN credit_wallet w ON w.id = r.wallet_id WHERE w.kind = 'bundle'`,
+		`DELETE FROM credit_wallet WHERE kind = 'bundle'`,
+		`DELETE FROM ledger WHERE type = 'BUNDLE_CHARGE'`,
+		`DELETE rb FROM resource_binding rb INNER JOIN resource_instance ri ON ri.instance_id = rb.instance_id WHERE ri.resource_type = 'token'`,
+		`DELETE rb FROM resource_binding rb INNER JOIN resource_instance ri ON ri.instance_id = rb.bind_instance_id WHERE ri.resource_type = 'token'`,
+		`DELETE oi FROM order_item oi INNER JOIN resource_sku s ON s.id = oi.sku_id WHERE s.resource_type = 'token'`,
+		`DELETE oi FROM order_item oi INNER JOIN resource_sku s ON s.sku_code = oi.sku_code WHERE s.resource_type = 'token'`,
+		`DELETE FROM resource_instance WHERE resource_type = 'token'`,
+	}
+	for _, q := range stmts {
+		if _, err := s.DB.Exec(q); err != nil {
+			return fmt.Errorf("retire token sale: %w", err)
+		}
 	}
 	return nil
 }

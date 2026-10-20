@@ -8,6 +8,13 @@ export function toMillionPrice(stored) {
   return trimZeros((n * TOKEN_LIST_SCALE).toFixed(6))
 }
 
+export function millionPriceLabel(stored) {
+  if (stored === null || stored === undefined || String(stored).trim() === '') return ''
+  const listed = toMillionPrice(stored)
+  if (listed === '') return ''
+  return `${listed} 元/百万`
+}
+
 export function fromMillionPrice(listed) {
   const n = Number(String(listed || '').trim())
   if (!Number.isFinite(n) || n < 0) return '0'

@@ -89,10 +89,13 @@
             :disabled="!!form.id"
             allow-custom
           />
-          <p class="muted tiny" v-if="form.public_model && !isMapped(form.public_model)">
+          <p class="muted tiny" v-if="form.public_model && alignState(form.public_model) === 'missing'">
             这个名字还不在映射里。能存草稿，但客户端请求必须用同一个 model，否则对不上价。
           </p>
-          <p class="muted tiny" v-else-if="isMapped(form.public_model)">已与映射中的对外模型对齐。</p>
+          <p class="muted tiny" v-else-if="alignState(form.public_model) === 'down'">
+            映射里有这个名字，但未启用或渠道不在线，模型广场不会展示。
+          </p>
+          <p class="muted tiny" v-else-if="alignState(form.public_model) === 'live'">已启用，模型广场和客户看到的是这个名字。</p>
         </div>
         <div v-else>
           <label>资源 SKU</label>
@@ -503,12 +506,14 @@ import { fromMillionPrice, toMillionPrice } from '../token-price'
 import { RESOURCE_BILL_UNITS, billUnitLabel, billUnitMeta, defaultBillUnit } from '../bill-unit'
 
 const currencyOptions = CURRENCY_OPTIONS
-const modelOptions = computed(() => stringOptions(mappedModels.value))
+const modelOptions = computed(() => stringOptions(liveModels.value.length ? liveModels.value : mappedModels.value))
 
 const items = ref([])
 const current = ref([])
 const effective = ref([])
 const mappedModels = ref([])
+const liveModels = ref([])
+const routeNames = ref([])
 const skus = ref([])
 const tenants = ref([])
 const rates = ref([])
@@ -720,8 +725,12 @@ function revealVersions() {
   })
 }
 
-function isMapped(name) {
-  return mappedModels.value.includes(String(name || '').trim())
+function alignState(name) {
+  const n = String(name || '').trim()
+  if (!n) return ''
+  if (liveModels.value.includes(n)) return 'live'
+  if (routeNames.value.includes(n)) return 'down'
+  return 'missing'
 }
 
 function formatMoney(v) {
@@ -926,17 +935,23 @@ function fillForm(item, id) {
 }
 
 async function loadLookups() {
-  const names = new Set()
+  const live = new Set()
+  const routes = new Set()
   try {
     const data = await api.listRoutes()
     for (const row of data.items || []) {
       const name = String(row.public_model || '').trim()
-      if (name) names.add(name)
+      if (!name) continue
+      routes.add(name)
+      if (row.status === 'enabled' && row.channel_status === 'enabled') live.add(name)
     }
   } catch {
     /* price.read 不一定有 route.read，下面用已有价格名兜底 */
   }
-  mappedModels.value = [...names].sort((a, b) => a.localeCompare(b))
+  const sortNames = (set) => [...set].sort((a, b) => a.localeCompare(b))
+  liveModels.value = sortNames(live)
+  routeNames.value = sortNames(routes)
+  mappedModels.value = sortNames(routes)
   try {
     const data = await api.listSKUs()
     skus.value = data.items || []

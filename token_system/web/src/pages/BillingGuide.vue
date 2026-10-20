@@ -81,7 +81,7 @@
         </thead>
         <tbody>
           <tr v-for="(w, i) in guide.wallets" :key="i">
-            <td>{{ w.kind === 'bundle' ? '套餐包' : '赠送' }}</td>
+            <td>{{ w.kind === 'gift' ? '赠送余额' : w.kind }}</td>
             <td class="num money">{{ w.remaining }}</td>
             <td class="muted tiny">{{ w.expire_at }}</td>
             <td>{{ w.status }}</td>

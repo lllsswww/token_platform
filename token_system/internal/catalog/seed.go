@@ -24,7 +24,6 @@ func (s *Store) SeedCatalog() error {
 }
 
 func (s *Store) seedSKUs() error {
-	tokenSpec, _ := json.Marshal(map[string]any{"models": []string{"demo-gpu"}, "public_model": "demo-gpu"})
 	gpuSpec, _ := json.Marshal(map[string]any{"gpu_type": "sim-A100", "gpu_count": 1, "model": "demo-gpu"})
 	storageSpec, _ := json.Marshal(map[string]any{"capacity_gb": 100, "stock": 50})
 	netSpec, _ := json.Marshal(map[string]any{"bandwidth_mbps": 1000, "stock": 50})
@@ -34,7 +33,6 @@ func (s *Store) seedSKUs() error {
 		spec                                     []byte
 	}
 	skus := []row{
-		{"sku-token-chat", "对话 Token 能力", TypeToken, "entitlement", BillMetered, UnitMillionTokens, tokenSpec},
 		{"sku-gpu-a100", "GPU A100 实例", TypeCompute, "provisioned", BillMetered, UnitGPUSecond, gpuSpec},
 		{"sku-storage-100g", "对象存储 100GB", TypeStorage, "provisioned", BillSubscription, UnitGBMonth, storageSpec},
 		{"sku-net-1g", "内网 1Gbps", TypeNetwork, "provisioned", BillSubscription, UnitMonth, netSpec},
@@ -87,14 +85,20 @@ func (s *Store) seedPrices() error {
 		model, sku, inP, outP, unit string
 	}
 	rows := []price{
-		{"demo-gpu", "sku-token-chat", "0.00200000", "0.00800000", ""},
+		{"demo-gpu", "", "0.00200000", "0.00800000", ""},
 		{"sku-gpu-a100", "sku-gpu-a100", "0", "0", "0.00010000"},
 		{"sku-storage-100g", "sku-storage-100g", "0", "0", "10.00000000"},
 		{"sku-net-1g", "sku-net-1g", "0", "0", "5.00000000"},
 	}
 	for _, p := range rows {
 		var n int
-		if err := s.DB.QueryRow(`SELECT COUNT(*) FROM price_plan WHERE sku_code = ? AND status = 'published'`, p.sku).Scan(&n); err != nil {
+		var err error
+		if p.sku == "" {
+			err = s.DB.QueryRow(`SELECT COUNT(*) FROM price_plan WHERE public_model = ? AND status = 'published'`, p.model).Scan(&n)
+		} else {
+			err = s.DB.QueryRow(`SELECT COUNT(*) FROM price_plan WHERE sku_code = ? AND status = 'published'`, p.sku).Scan(&n)
+		}
+		if err != nil {
 			return err
 		}
 		if n > 0 {
@@ -104,10 +108,14 @@ func (s *Store) seedPrices() error {
 		if p.unit != "" {
 			unit = p.unit
 		}
+		var sku any
+		if p.sku != "" {
+			sku = p.sku
+		}
 		if _, err := s.DB.Exec(`
 			INSERT INTO price_plan (public_model, sku_code, currency, input_price, output_price, unit_price, version, status, effective_from)
 			VALUES (?, ?, 'CNY', ?, ?, ?, 1, 'published', ?)`,
-			p.model, p.sku, p.inP, p.outP, unit, now); err != nil && !isDup(err) {
+			p.model, sku, p.inP, p.outP, unit, now); err != nil && !isDup(err) {
 			return err
 		}
 	}
