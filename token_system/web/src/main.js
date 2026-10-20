@@ -30,13 +30,11 @@ import Ledger from './pages/Ledger.vue'
 import Holds from './pages/Holds.vue'
 import Prices from './pages/Prices.vue'
 import Recharges from './pages/Recharges.vue'
-import Payments from './pages/Payments.vue'
 import Orders from './pages/Orders.vue'
 import Bills from './pages/Bills.vue'
 import Invoices from './pages/Invoices.vue'
 import ReconTickets from './pages/ReconTickets.vue'
 import BillingGuide from './pages/BillingGuide.vue'
-import Credits from './pages/Credits.vue'
 import ComputePools from './pages/ComputePools.vue'
 import ComputeInstances from './pages/ComputeInstances.vue'
 import KnowledgeBases from './pages/KnowledgeBases.vue'
@@ -93,10 +91,12 @@ const router = createRouter({
     { path: '/accounts', component: Accounts, meta: { caps: ['account.read'] } },
     { path: '/ledger', component: Ledger, meta: { caps: ['ledger.read'] } },
     { path: '/holds', component: Holds, meta: { caps: ['hold.read'] } },
-    { path: '/credits', component: Credits, meta: { caps: ['credit.read'] } },
+    { path: '/credits', redirect: '/accounts' },
     { path: '/prices', component: Prices, meta: { caps: ['price.read', 'sku.read'] } },
     { path: '/recharges', component: Recharges, meta: { caps: ['recharge.read'] } },
-    { path: '/payments', component: Payments, meta: { caps: ['recharge.read'] } },
+    { path: '/payments', redirect: '/orders' },
+    { path: '/cashier/order/:orderNo', redirect: '/orders' },
+    { path: '/cashier/:paymentNo', redirect: '/orders' },
     { path: '/orders', component: Orders, meta: { caps: ['order.read'] } },
     { path: '/bills', component: Bills, meta: { caps: ['bill.read'] } },
     { path: '/invoices', component: Invoices, meta: { caps: ['invoice.read'] } },

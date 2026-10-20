@@ -8,7 +8,7 @@
     <article class="hero-card">
       <div class="stat-kicker">已开通</div>
       <div class="hero-money amt-available">{{ active }}</div>
-      <p class="muted tiny">状态没有 PARTIAL。要么全部成功，要么回滚。</p>
+      <p class="muted tiny">全部成功才交付。回滚失败会停在部分回滚，补偿完成前不能再开通。</p>
     </article>
     <article class="hero-card">
       <div class="stat-kicker">失败 / 已回滚</div>
@@ -41,7 +41,7 @@
       <div class="actions" style="justify-content:flex-start; margin-top:10px;">
         <Can cap="provisioning.retry">
           <button
-            v-if="row.status === 'FAILED' || row.status === 'ROLLED_BACK'"
+            v-if="row.status === 'FAILED' || row.status === 'ROLLED_BACK' || row.status === 'PARTIAL'"
             class="btn btn-sm"
             type="button"
             :disabled="busy === row.provisioning_id"
@@ -50,7 +50,7 @@
         </Can>
         <Can cap="provisioning.release">
           <button
-            v-if="row.status === 'ACTIVE' && hasRunning(row)"
+            v-if="portal && row.status === 'ACTIVE' && hasRunning(row)"
             class="btn secondary btn-sm"
             type="button"
             :disabled="busy === row.provisioning_id"
@@ -77,14 +77,14 @@ const portal = computed(() => session.data_scope?.type === 'tenant')
 let timer = null
 const running = computed(() => items.value.filter((x) => x.status === 'PENDING' || x.status === 'PROVISIONING').length)
 const active = computed(() => items.value.filter((x) => x.status === 'ACTIVE').length)
-const failed = computed(() => items.value.filter((x) => x.status === 'FAILED' || x.status === 'ROLLED_BACK').length)
+const failed = computed(() => items.value.filter((x) => x.status === 'FAILED' || x.status === 'ROLLED_BACK' || x.status === 'PARTIAL').length)
 
 function jobLabel(s) {
-  return { PENDING: '等待', PROVISIONING: '开通中', ACTIVE: '已开通', FAILED: '失败', ROLLED_BACK: '已回滚' }[s] || s
+  return { PENDING: '等待', PROVISIONING: '开通中', ACTIVE: '已开通', FAILED: '失败', ROLLED_BACK: '已回滚', PARTIAL: '部分回滚' }[s] || s
 }
 function jobClass(s) {
   if (s === 'ACTIVE') return 'on'
-  if (s === 'FAILED' || s === 'ROLLED_BACK') return 'danger-badge'
+  if (s === 'FAILED' || s === 'ROLLED_BACK' || s === 'PARTIAL') return 'danger-badge'
   return 'warn'
 }
 function hasRunning(row) {

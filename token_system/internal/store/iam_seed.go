@@ -98,17 +98,20 @@ func allCapabilityCodes() []string {
 	return out
 }
 
-func readAndPlaygroundCodes() []string {
+func readOnlyCodes() []string {
 	skip := map[string]struct{}{
 		"member.read": {},
 		"kyc.read":    {},
+		"kb.read":     {},
+		"agent.read":  {},
+		"budget.read": {},
 	}
 	out := make([]string, 0)
 	for _, c := range capabilityCatalog {
 		if _, drop := skip[c.Code]; drop {
 			continue
 		}
-		if c.Code == "playground.execute" || len(c.Code) > 5 && c.Code[len(c.Code)-5:] == ".read" {
+		if len(c.Code) > 5 && c.Code[len(c.Code)-5:] == ".read" {
 			out = append(out, c.Code)
 		}
 	}
@@ -160,9 +163,9 @@ func operatorCodes() []string {
 		"channel.read", "route.read", "tenant.read", "token.read", "usage.read", "metering.read",
 		"account.read", "ledger.read", "credit.read", "price.read", "recharge.read", "order.read", "bill.read",
 		"invoice.read", "invoice.issue",
-		"sku.read", "provisioning.read", "kb.read", "tool.read", "agent.read", "quota.read", "budget.read", "audit.read",
-		"kyc.read", "playground.execute",
-		"sku.write", "bundle.write", "price.publish", "credit.grant", "quota.write", "budget.write",
+		"sku.read", "provisioning.read", "tool.read", "quota.read", "audit.read",
+		"kyc.read",
+		"sku.write", "bundle.write", "price.publish", "credit.grant", "quota.write",
 		"notify.admin.read",
 	}
 }
@@ -170,8 +173,8 @@ func operatorCodes() []string {
 func opsCodes() []string {
 	return []string{
 		"channel.read", "route.read", "channel.health.read", "tenant.read", "token.read", "usage.read", "metering.read",
-		"ratelimit.read", "quota.read", "budget.read", "validate.read", "safety.read", "health.read", "trace.read", "alert.read", "audit.read",
-		"compute.pool.read", "compute.instance.read", "provisioning.read", "kb.read", "tool.read", "agent.read", "playground.execute",
+		"ratelimit.read", "quota.read", "validate.read", "safety.read", "health.read", "trace.read", "alert.read", "audit.read",
+		"compute.pool.read", "compute.instance.read", "provisioning.read", "tool.read",
 		"route.weight.write", "metering.replay", "token.write", "token.revoke", "provisioning.retry", "compute.instance.write",
 		"notify.admin.read",
 	}
@@ -179,10 +182,19 @@ func opsCodes() []string {
 
 func platformAdminCodes() []string {
 	drop := map[string]struct{}{
-		"recharge.write":     {},
-		"order.write":        {},
-		"token.issue":        {},
-		"billing.test_topup": {},
+		"recharge.write":       {},
+		"order.write":          {},
+		"token.issue":          {},
+		"billing.test_topup":   {},
+		"playground.execute":   {},
+		"kb.read":              {},
+		"kb.write":             {},
+		"agent.read":           {},
+		"agent.write":          {},
+		"budget.read":          {},
+		"budget.write":         {},
+		"invoice.write":        {},
+		"provisioning.release": {},
 	}
 	out := make([]string, 0, len(capabilityCatalog))
 	for _, c := range allCapabilityCodes() {
@@ -209,7 +221,7 @@ func (s *Store) SeedIAM(bootstrapPasswordHash string) error {
 		caps []string
 	}{
 		{"platform_admin", "平台管理员", platformAdminCodes()},
-		{"ops_readonly", "运维只读", readAndPlaygroundCodes()},
+		{"ops_readonly", "运维只读", readOnlyCodes()},
 		{"operator", "运营", operatorCodes()},
 		{"ops", "运维", opsCodes()},
 		{"tenant_user", "子账号", tenantUserCodes()},
@@ -294,7 +306,13 @@ func (s *Store) SeedIAM(bootstrapPasswordHash string) error {
 }
 
 func surfaceRevokes() [][2]string {
-	platform := []string{"recharge.write", "order.write", "token.issue", "billing.test_topup"}
+	platform := []string{
+		"recharge.write", "order.write", "token.issue", "billing.test_topup",
+		"playground.execute", "kb.read", "kb.write", "agent.read", "agent.write",
+		"budget.read", "budget.write", "invoice.write", "provisioning.release",
+	}
+	consoleCustomer := []string{"playground.execute", "kb.read", "agent.read", "budget.read"}
+	operatorExtra := []string{"budget.write"}
 	portalSweep := []string{
 		"payment.refund", "tenant.write", "price.read",
 		"ratelimit.write", "quota.write", "validate.write", "safety.write",
@@ -307,9 +325,17 @@ func surfaceRevokes() [][2]string {
 		"kb.write", "agent.write", "provisioning.read", "provisioning.release",
 		"validate.read", "safety.read", "tool.read", "ratelimit.read",
 	}
-	out := make([][2]string, 0, len(platform)+len(portalSweep)*3+len(adminExtra)+len(userExtra))
+	out := make([][2]string, 0, len(platform)+len(portalSweep)*3+len(adminExtra)+len(userExtra)+len(consoleCustomer)*3+len(operatorExtra))
 	for _, code := range platform {
 		out = append(out, [2]string{"platform_admin", code})
+	}
+	for _, role := range []string{"operator", "ops", "ops_readonly"} {
+		for _, code := range consoleCustomer {
+			out = append(out, [2]string{role, code})
+		}
+	}
+	for _, code := range operatorExtra {
+		out = append(out, [2]string{"operator", code})
 	}
 	for _, role := range []string{"tenant_admin", "tenant_user", "individual"} {
 		for _, code := range portalSweep {

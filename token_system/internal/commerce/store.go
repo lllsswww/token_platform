@@ -215,6 +215,11 @@ func (s *Store) ListOrders(ctx context.Context, f ListFilter) ([]Order, int, err
 			return nil, 0, err
 		}
 		out[i].Items = items
+		pays, err := s.listPaymentsByOrder(ctx, s.DB, out[i].OrderNo)
+		if err != nil {
+			return nil, 0, err
+		}
+		out[i].Payments = pays
 	}
 	return out, total, rows.Err()
 }
@@ -264,6 +269,14 @@ func (s *Store) FindOpenPayment(ctx context.Context, tx *sql.Tx, rechargeNo, ord
 	}
 	q += ` ORDER BY created_at DESC LIMIT 1 FOR UPDATE`
 	return scanPayment(tx.QueryRowContext(ctx, q, args...))
+}
+
+// LookupOpenOrderPayment reads an unsettled order payment without locking it.
+// PayOrder already holds the order row, so the callback can keep locking the payment first.
+func (s *Store) LookupOpenOrderPayment(ctx context.Context, tx *sql.Tx, orderNo string) (Payment, error) {
+	return scanPayment(tx.QueryRowContext(ctx, paymentSelect+`
+		WHERE order_no = ? AND settled = 0 AND status IN (?, ?)
+		ORDER BY created_at DESC LIMIT 1`, orderNo, PayCreated, PayPaying))
 }
 
 func (s *Store) ListPayments(ctx context.Context, f ListFilter) ([]Payment, int, error) {

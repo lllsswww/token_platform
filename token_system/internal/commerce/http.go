@@ -187,6 +187,8 @@ func (h *HTTPAPI) orderItem(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = decodeJSON(r, &in)
 		out, err = h.Svc.CloseOrder(r.Context(), no, in.Reason)
+	case "refund":
+		out, err = h.Svc.RefundOrder(r.Context(), no)
 	default:
 		http.NotFound(w, r)
 		return
@@ -373,6 +375,15 @@ func (h *HTTPAPI) billItem(w http.ResponseWriter, r *http.Request) {
 			return
 		case "pay":
 			out, err := h.Svc.MarkBillPaid(r.Context(), no)
+			if err != nil {
+				code, name, msg := MapError(err)
+				writeErr(w, code, name, msg)
+				return
+			}
+			writeJSON(w, http.StatusOK, out.ToDTO())
+			return
+		case "settle":
+			out, err := h.Svc.SettleBill(r.Context(), no)
 			if err != nil {
 				code, name, msg := MapError(err)
 				writeErr(w, code, name, msg)

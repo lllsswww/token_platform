@@ -508,6 +508,10 @@ func (s *Store) ListLedger(ctx context.Context, f ListFilter) ([]Ledger, int, er
 	if f.Type != "" {
 		where = append(where, "l.type = ?")
 		args = append(args, f.Type)
+	} else {
+		// Default list hides occupancy bookkeeping; show settled money moves only.
+		where = append(where, "l.type NOT IN (?, ?)")
+		args = append(args, LedgerHold, LedgerRelease)
 	}
 	clause := strings.Join(where, " AND ")
 	var total int

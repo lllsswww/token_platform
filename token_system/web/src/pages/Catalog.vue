@@ -24,6 +24,13 @@
       <Can cap="sku.write">
         <button class="btn" type="button" @click="startCreate">新建 SKU</button>
       </Can>
+      <label v-if="!portal" class="inline-filter">
+        状态
+        <select v-model="shelfFilter">
+          <option value="on_sale">在售</option>
+          <option value="off_sale">已下架{{ offSale.length ? `（${offSale.length}）` : '' }}</option>
+        </select>
+      </label>
       <label class="inline-filter">
         类型
         <select v-model="typeFilter">
@@ -157,7 +164,7 @@
       </div>
     </form>
     <div v-if="!filtered.length" class="empty-board" style="padding:28px 8px;">
-      <p class="lead">{{ portal ? '还没有在售商品。' : '还没有可售 SKU。用「新建 SKU」添加，或启动控制面写入预置 Token / GPU。' }}</p>
+      <p class="lead">{{ emptyText }}</p>
     </div>
     <div class="sku-grid">
       <article v-for="item in filtered" :key="item.id" class="sku-card" :class="{ off: item.status !== 'on_sale' }">
@@ -191,12 +198,14 @@
           </div>
         </div>
         <div v-for="h in item.bind_hints" :key="h.target_sku_code + h.relation" class="hint-chip">{{ h.hint }}</div>
+        <p v-if="orderBlock(item)" class="tiny danger-text">{{ orderBlock(item) }}</p>
         <div class="actions" style="margin-top:auto; justify-content:flex-start;">
           <Can cap="order.write">
             <button
+              v-if="item.status === 'on_sale'"
               class="btn btn-sm"
               type="button"
-              :disabled="item.status !== 'on_sale' || !item.delivery_ready"
+              :disabled="!!orderBlock(item)"
               @click="openCheckout(item)"
             >立即下单</button>
           </Can>
@@ -206,7 +215,7 @@
               {{ item.status === 'on_sale' ? '下架' : '重新上架' }}
             </button>
             <button v-if="item.deletable" class="btn link" type="button" @click="remove(item)">删除</button>
-            <router-link v-else-if="item.refs?.live" class="usage-link" to="/resources">去释放资源</router-link>
+            <span v-else-if="item.refs?.live" class="muted tiny">仍有开通实例，不能删除</span>
             <span v-else class="muted tiny">先从套餐或绑定规则里去掉</span>
           </Can>
           <Can cap="price.publish">
@@ -234,7 +243,7 @@
         </li>
       </ul>
       <div class="sku-price" style="font-size:22px;">应付 {{ formatMoney(previewTotal) }}</div>
-      <p class="muted tiny">确认后仍需到订单页完成支付，才会真正开通。</p>
+      <p class="muted tiny">确认后生成订单。支付和关闭在订单页完成，支付成功后才会开通。</p>
       <div class="actions" style="margin-top:16px;">
         <button class="btn secondary" type="button" @click="checkout = null">返回</button>
         <button class="btn" type="button" :disabled="!!previewError || submitting" @click="placeOrder">创建订单</button>
@@ -260,6 +269,7 @@ const tenants = ref([])
 const error = ref('')
 const notice = ref('')
 const typeFilter = ref('')
+const shelfFilter = ref('on_sale')
 const keyword = ref('')
 const checkout = ref(null)
 const checkoutTenant = ref('')
@@ -328,17 +338,28 @@ const unitChoices = computed(() => {
   return BILL_UNITS.filter((u) => u.value === preferred)
 })
 
+function inShelf(item) {
+  if (portal.value) return item.status === 'on_sale' && !!item.delivery_ready
+  return item.status === shelfFilter.value
+}
 const filtered = computed(() => {
   const q = keyword.value.trim().toLowerCase()
   return items.value.filter((x) => {
-    if (portal.value && x.status !== 'on_sale') return false
+    if (!inShelf(x)) return false
     if (typeFilter.value && x.resource_type !== typeFilter.value) return false
     if (!q) return true
     return String(x.name || '').toLowerCase().includes(q) || String(x.sku_code || '').toLowerCase().includes(q)
   })
 })
-const onSale = computed(() => items.value.filter((x) => x.status === 'on_sale'))
-const types = computed(() => [...new Set(items.value.map((x) => x.resource_type))])
+const onSale = computed(() => items.value.filter((x) => x.status === 'on_sale' && (!portal.value || x.delivery_ready)))
+const offSale = computed(() => items.value.filter((x) => x.status !== 'on_sale'))
+const types = computed(() => [...new Set(onSale.value.map((x) => x.resource_type))])
+const emptyText = computed(() => {
+  if (keyword.value.trim() || typeFilter.value) return '没有符合筛选的商品。'
+  if (portal.value) return '还没有可购买的商品。'
+  if (shelfFilter.value === 'off_sale') return '没有已下架的商品。'
+  return '还没有在售商品。用「新建 SKU」添加，或启动控制面写入预置 Token / GPU。'
+})
 const hintCount = computed(() => items.value.reduce((n, x) => n + (x.bind_hints?.length || 0), 0))
 const previewTotal = computed(() => preview.value.reduce((n, x) => n + Number(x.amount || 0), 0))
 
@@ -390,6 +411,7 @@ async function reload() {
 }
 
 async function openCheckout(item) {
+  if (orderBlock(item)) return
   checkout.value = item
   preview.value = []
   previewError.value = ''
@@ -414,7 +436,7 @@ async function placeOrder() {
   previewError.value = ''
   try {
     const row = await api.createOrder({ tenant_id, sku_code: checkout.value.sku_code })
-    notice.value = `已创建 ${row.order_no}。去订单页确认支付后才会开通。`
+    notice.value = `已创建 ${row.order_no}。请在订单页完成支付。`
     checkout.value = null
     router.push('/orders')
   } catch (e) {
@@ -438,7 +460,9 @@ async function toggleShelf(item) {
       status: item.status === 'on_sale' ? 'off_sale' : 'on_sale',
       delivery_ready: !!item.delivery_ready,
     })
-    notice.value = item.status === 'on_sale' ? '已下架' : '已重新上架'
+    notice.value = item.status === 'on_sale'
+      ? '已下架。目录默认只显示在售商品，切到「已下架」可以重新上架。'
+      : '已重新上架。切回「在售」即可看到。'
     await reload()
   } catch (e) {
     error.value = e.message
@@ -482,6 +506,22 @@ function bindingLabel(item) {
   }
   if (!s.bandwidth_mbps) return '未填写带宽'
   return `带宽 ${s.bandwidth_mbps} Mbps · 库存 ${s.stock ?? '—'}`
+}
+
+function orderBlock(item) {
+  if (!item || item.status !== 'on_sale') return ''
+  if (!item.delivery_ready) return '交付未就绪，暂不能下单'
+  const blocked = []
+  for (const hint of item.bind_hints || []) {
+    if (hint.relation !== 'must_bind') continue
+    const name = hint.target_name || hint.target_sku_code
+    const target = items.value.find((x) => x.sku_code === hint.target_sku_code)
+    if (!target) blocked.push(`「${name}」当前不可售`)
+    else if (target.status !== 'on_sale') blocked.push(`「${name}」已下架`)
+    else if (!target.delivery_ready) blocked.push(`「${name}」还不能交付`)
+  }
+  if (!blocked.length) return ''
+  return `必须同时开通的${blocked.join('、')}，暂不能下单`
 }
 
 function bindingOk(item) {

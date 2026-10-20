@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"sort"
 	"strings"
 
 	"token_system/internal/compute"
+	"token_system/internal/inventory"
 	"token_system/internal/notify"
 
 	"github.com/google/uuid"
@@ -124,7 +126,7 @@ func (s *Service) Retry(ctx context.Context, provisioningID string) (Job, error)
 	if job.Status == JobActive {
 		return job, nil
 	}
-	if job.Status != JobFailed && job.Status != JobRolledBack && job.Status != JobPending {
+	if job.Status != JobFailed && job.Status != JobRolledBack && job.Status != JobPending && job.Status != JobPartial {
 		return Job{}, fmt.Errorf("%w: status=%s", ErrJobStatus, job.Status)
 	}
 	if err := s.retryLocked(ctx, job); err != nil {
@@ -133,7 +135,21 @@ func (s *Service) Retry(ctx context.Context, provisioningID string) (Job, error)
 	return s.Store.GetJob(ctx, provisioningID)
 }
 
+type provisionLockKey struct{}
+
 func (s *Service) retryLocked(ctx context.Context, job Job) error {
+	if ctx.Value(provisionLockKey{}) != job.ProvisioningID {
+		return s.withProvisionLock(ctx, job.ProvisioningID, func(ctx context.Context) error {
+			return s.retryLocked(ctx, job)
+		})
+	}
+	if s != nil && s.Store != nil {
+		cur, err := s.Store.GetJob(ctx, job.ProvisioningID)
+		if err != nil {
+			return err
+		}
+		job = cur
+	}
 	if job.Status == JobActive || job.Status == JobProvisioning {
 		return nil
 	}
@@ -147,10 +163,68 @@ func (s *Service) retryLocked(ctx context.Context, job Job) error {
 	for _, sku := range skus {
 		byCode[sku.SKUCode] = sku
 	}
+	if job.Status == JobPartial {
+		saveCtx := context.WithoutCancel(ctx)
+		if err := s.finishCompensation(saveCtx, job.ProvisioningID); err != nil {
+			return err
+		}
+		if err := s.restorePartialStock(saveCtx, job, plan, byCode); err != nil {
+			return err
+		}
+	}
 	job.RetryCount++
 	job.RollbackReason = ""
 	job.HasFinished = false
 	return s.execute(ctx, job, plan, byCode)
+}
+
+func (s *Service) withProvisionLock(ctx context.Context, id string, fn func(context.Context) error) error {
+	ctx = context.WithValue(ctx, provisionLockKey{}, id)
+	if s == nil || s.Store == nil || s.Store.DB == nil || strings.TrimSpace(id) == "" {
+		return fn(ctx)
+	}
+	conn, err := s.Store.DB.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	var got sql.NullInt64
+	if err := conn.QueryRowContext(ctx, `SELECT GET_LOCK(?, 20)`, "prov:"+id).Scan(&got); err != nil {
+		return err
+	}
+	if got.Int64 != 1 {
+		return fmt.Errorf("%w: provisioning is already running", ErrJobStatus)
+	}
+	defer conn.ExecContext(context.Background(), `SELECT RELEASE_LOCK(?)`, "prov:"+id)
+	return fn(ctx)
+}
+
+func (s *Service) finishCompensation(ctx context.Context, provisioningID string) error {
+	items, err := s.Store.ListInstancesByProvisioning(ctx, provisioningID)
+	if err != nil {
+		return err
+	}
+	for _, inst := range items {
+		if !needsCompensate(inst.Status) {
+			continue
+		}
+		if err := s.releaseProvider(ctx, inst); err != nil {
+			return err
+		}
+		if err := s.Store.SetInstanceStatus(ctx, s.Store.DB, inst.InstanceID, InstFailed, nil, nil); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func needsCompensate(status string) bool {
+	switch status {
+	case InstCompensate, InstCreating, InstRunning:
+		return true
+	default:
+		return false
+	}
 }
 
 type sagaStep struct {
@@ -160,6 +234,11 @@ type sagaStep struct {
 }
 
 func (s *Service) execute(ctx context.Context, job Job, plan []PlanItem, byCode map[string]SKU) error {
+	if ctx.Value(provisionLockKey{}) != job.ProvisioningID {
+		return s.withProvisionLock(ctx, job.ProvisioningID, func(ctx context.Context) error {
+			return s.execute(ctx, job, plan, byCode)
+		})
+	}
 	for i := range plan {
 		if plan[i].Amount.IsZero() && strings.TrimSpace(plan[i].AmountStr) != "" {
 			if d, err := decimal.NewFromString(plan[i].AmountStr); err == nil {
@@ -177,21 +256,31 @@ func (s *Service) execute(ctx context.Context, job Job, plan []PlanItem, byCode 
 
 	created := make([]Instance, 0, len(plan))
 	undos := make([]func() error, 0)
+	var held []heldStock
 	fail := func(err error) error {
 		reason := err.Error()
-		for i := len(undos) - 1; i >= 0; i-- {
-			if uerr := undos[i](); uerr != nil {
-				log.Printf("provision compensate %s: %v", job.ProvisioningID, uerr)
-			}
+		saveCtx := context.WithoutCancel(ctx)
+		undoErr := applyUndos(undos)
+		if undoErr != nil {
+			log.Printf("provision compensate %s: %v", job.ProvisioningID, undoErr)
 		}
-		job.Status = JobRolledBack
+		job.Status = statusAfterUndo(undoErr)
 		job.RollbackReason = reason
 		job.FinishedAt = s.now()
 		job.HasFinished = true
-		if err := s.Store.UpdateJob(ctx, job); err != nil {
-			log.Printf("provision save %s: %v", job.ProvisioningID, err)
+		if saveErr := s.saveFailedJob(saveCtx, job, held, undoErr == nil); saveErr != nil {
+			log.Printf("provision save %s: %v", job.ProvisioningID, saveErr)
+			if undoErr == nil {
+				job.Status = JobPartial
+				job.RollbackReason = reason + "; " + saveErr.Error()
+				if err2 := s.saveFailedJob(saveCtx, job, nil, false); err2 != nil {
+					log.Printf("provision save partial %s: %v", job.ProvisioningID, err2)
+				} else {
+					s.emitFailed(saveCtx, job)
+				}
+			}
 		} else {
-			s.emitFailed(ctx, job)
+			s.emitFailed(saveCtx, job)
 		}
 		return err
 	}
@@ -201,19 +290,23 @@ func (s *Service) execute(ctx context.Context, job Job, plan []PlanItem, byCode 
 		return fail(err)
 	}
 
-	for i := range plan {
-		item := plan[i]
+	cluster, err := s.planCluster(ctx, plan)
+	if err != nil {
+		return fail(err)
+	}
+	ctx = inventory.WithCluster(ctx, cluster)
+	for _, item := range orderedPlan(plan) {
 		sku := byCode[item.SKUCode]
 		if err := s.reserveStock(ctx, sku, item); err != nil {
 			return fail(err)
 		}
-		skuCopy := sku
-		undos = append(undos, func() error {
-			return s.releaseStock(ctx, skuCopy, item)
-		})
+		held = append(held, heldStock{sku: sku, item: item})
 
 		inst, undo, err := s.createOne(ctx, job, item, sku)
 		if err != nil {
+			if undo != nil {
+				undos = append(undos, undo)
+			}
 			return fail(err)
 		}
 		created = append(created, inst)
@@ -380,18 +473,203 @@ func (s *Service) createOne(ctx context.Context, job Job, item PlanItem, sku SKU
 		Status:         InstCreating,
 	}
 	if err := s.Store.InsertInstance(ctx, s.Store.DB, inst); err != nil {
-		if undo != nil {
-			_ = undo()
+		if undo == nil {
+			return Instance{}, nil, err
 		}
-		return Instance{}, nil, err
+		release := undo
+		insertErr := err
+		return Instance{}, func() error {
+			saveCtx := context.WithoutCancel(ctx)
+			if uerr := release(); uerr != nil {
+				inst.Status = InstCompensate
+				if serr := s.Store.InsertInstance(saveCtx, s.Store.DB, inst); serr != nil {
+					return errors.Join(uerr, serr)
+				}
+				return uerr
+			}
+			return nil
+		}, insertErr
 	}
 	return inst, func() error {
-		_ = s.Store.SetInstanceStatus(ctx, s.Store.DB, inst.InstanceID, InstFailed, nil, nil)
+		saveCtx := context.WithoutCancel(ctx)
 		if undo != nil {
-			return undo()
+			if uerr := undo(); uerr != nil {
+				if serr := s.Store.SetInstanceStatus(saveCtx, s.Store.DB, inst.InstanceID, InstCompensate, nil, nil); serr != nil {
+					return errors.Join(uerr, serr)
+				}
+				return uerr
+			}
+		}
+		if serr := s.Store.SetInstanceStatus(saveCtx, s.Store.DB, inst.InstanceID, InstFailed, nil, nil); serr != nil {
+			return serr
 		}
 		return nil
 	}, nil
+}
+
+func orderedPlan(plan []PlanItem) []PlanItem {
+	out := append([]PlanItem(nil), plan...)
+	sort.SliceStable(out, func(i, j int) bool {
+		return resourceRank(out[i].ResourceType) < resourceRank(out[j].ResourceType)
+	})
+	return out
+}
+
+func resourceRank(resourceType string) int {
+	switch resourceType {
+	case TypeNetwork:
+		return 0
+	case TypeStorage:
+		return 1
+	case TypeCompute:
+		return 2
+	default:
+		return 3
+	}
+}
+
+func applyUndos(undos []func() error) error {
+	var first error
+	for i := len(undos) - 1; i >= 0; i-- {
+		if undos[i] == nil {
+			continue
+		}
+		if err := undos[i](); err != nil && first == nil {
+			first = err
+		}
+	}
+	return first
+}
+
+func statusAfterUndo(err error) string {
+	if err != nil {
+		return JobPartial
+	}
+	return JobRolledBack
+}
+
+func (s *Service) planCluster(ctx context.Context, plan []PlanItem) (string, error) {
+	anchor := ""
+	remember := func(ref string) error {
+		ref = strings.TrimSpace(ref)
+		if ref == "" {
+			return nil
+		}
+		if anchor == "" {
+			anchor = ref
+			return nil
+		}
+		if !strings.EqualFold(anchor, ref) {
+			return fmt.Errorf("%w: cluster_ref conflict", ErrInvalid)
+		}
+		return nil
+	}
+	for _, item := range plan {
+		if item.ResourceType != TypeCompute {
+			continue
+		}
+		spec := ParseSpec(item.SpecJSON)
+		ref := strings.TrimSpace(spec.ClusterRef)
+		if ref == "" && spec.PoolID > 0 && s != nil && s.Store != nil && s.Store.DB != nil {
+			_ = s.Store.DB.QueryRowContext(ctx, `SELECT cluster_ref FROM compute_pool WHERE id = ?`, spec.PoolID).Scan(&ref)
+		}
+		if err := remember(ref); err != nil {
+			return "", err
+		}
+	}
+	for _, item := range plan {
+		if item.ResourceType == TypeCompute {
+			continue
+		}
+		if err := remember(ParseSpec(item.SpecJSON).ClusterRef); err != nil {
+			return "", err
+		}
+	}
+	return anchor, nil
+}
+
+type heldStock struct {
+	sku  SKU
+	item PlanItem
+}
+
+func (s *Service) saveFailedJob(ctx context.Context, job Job, held []heldStock, restoreStock bool) error {
+	if s == nil || s.Store == nil || s.Store.DB == nil {
+		return nil
+	}
+	tx, err := s.Store.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if restoreStock {
+		if err := restoreStockTx(ctx, tx, held); err != nil {
+			return err
+		}
+	}
+	if err := updateJob(ctx, tx, job); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *Service) restorePartialStock(ctx context.Context, job Job, plan []PlanItem, byCode map[string]SKU) error {
+	if s == nil || s.Store == nil || s.Store.DB == nil {
+		return nil
+	}
+	held := make([]heldStock, 0, len(plan))
+	for _, item := range plan {
+		sku, ok := byCode[item.SKUCode]
+		if !ok {
+			return fmt.Errorf("%w: %s", ErrNotFound, item.SKUCode)
+		}
+		held = append(held, heldStock{sku: sku, item: item})
+	}
+	tx, err := s.Store.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := restoreStockTx(ctx, tx, held); err != nil {
+		return err
+	}
+	res, err := tx.ExecContext(ctx, `
+		UPDATE provisioning_job SET status = ? WHERE provisioning_id = ? AND status = ?`,
+		JobRolledBack, job.ProvisioningID, JobPartial)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return fmt.Errorf("%w: partial job changed before stock was restored", ErrJobStatus)
+	}
+	return tx.Commit()
+}
+
+func restoreStockTx(ctx context.Context, tx *sql.Tx, held []heldStock) error {
+	ordered := append([]heldStock(nil), held...)
+	sort.SliceStable(ordered, func(i, j int) bool { return ordered[i].sku.ID < ordered[j].sku.ID })
+	for _, h := range ordered {
+		if h.sku.ResourceType == TypeCompute || h.sku.ID <= 0 {
+			continue
+		}
+		delta := stockNeed(h.item.Quantity)
+		if delta == 0 {
+			continue
+		}
+		var raw sql.NullString
+		if err := tx.QueryRowContext(ctx, `SELECT spec_json FROM resource_sku WHERE id = ? FOR UPDATE`, h.sku.ID).Scan(&raw); err != nil {
+			return err
+		}
+		next, err := adjustStockJSON(json.RawMessage(raw.String), delta)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE resource_sku SET spec_json = ? WHERE id = ?`, next, h.sku.ID); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Service) reserveStock(ctx context.Context, sku SKU, item PlanItem) error {

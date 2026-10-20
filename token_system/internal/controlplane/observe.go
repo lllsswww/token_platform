@@ -286,12 +286,22 @@ func auditMeta(c *gin.Context) (action, targetType, targetID string) {
 		return "price.restore", "price_plan", id
 	case strings.Contains(path, "/price-plans"):
 		return verbAction(c.Request.Method, "price"), "price_plan", id
+	case strings.Contains(path, "/orders") && strings.Contains(path, "/refund"):
+		return "payment.refund", "order", id
+	case strings.Contains(path, "/orders") && strings.Contains(path, "/pay"):
+		return "order.pay", "order", id
+	case strings.Contains(path, "/orders") && strings.Contains(path, "/confirm"):
+		return "payment.settle", "order", id
+	case strings.Contains(path, "/orders") && strings.Contains(path, "/close"):
+		return "order.close", "order", id
+	case strings.Contains(path, "/bills") && strings.Contains(path, "/settle"):
+		return "payment.settle", "bill", id
 	case strings.Contains(path, "/payments") && strings.Contains(path, "/refund"):
 		return "payment.refund", "payment", id
 	case strings.Contains(path, "/payments") && strings.Contains(path, "/sync"):
 		return "payment.settle", "payment", id
 	case strings.Contains(path, "/payments") && strings.Contains(path, "/sandbox-pay"):
-		return "payment.settle", "payment", id
+		return "payment.sandbox", "payment", id
 	case strings.Contains(path, "/recharges") && strings.Contains(path, "/confirm"):
 		return "payment.settle", "recharge", id
 	case strings.Contains(path, "/iam/roles") && strings.Contains(path, "/capabilities"):

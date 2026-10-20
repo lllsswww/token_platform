@@ -578,6 +578,10 @@ func (s *Store) InsertJob(ctx context.Context, in Job) error {
 }
 
 func (s *Store) UpdateJob(ctx context.Context, in Job) error {
+	return updateJob(ctx, s.DB, in)
+}
+
+func updateJob(ctx context.Context, tx queryer, in Job) error {
 	var started, finished any
 	if in.HasStarted {
 		started = in.StartedAt
@@ -585,7 +589,7 @@ func (s *Store) UpdateJob(ctx context.Context, in Job) error {
 	if in.HasFinished {
 		finished = in.FinishedAt
 	}
-	_, err := s.DB.ExecContext(ctx, `
+	_, err := tx.ExecContext(ctx, `
 		UPDATE provisioning_job
 		SET status = ?, retry_count = ?, rollback_reason = ?, started_at = ?, finished_at = ?, plan_json = ?
 		WHERE provisioning_id = ?`,

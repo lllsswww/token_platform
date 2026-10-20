@@ -1,5 +1,29 @@
 <template>
-  <section class="card">
+  <section class="card guide-shell">
+    <div class="guide-tabs" role="tablist">
+      <button
+        v-for="tab in tabs"
+        :key="tab.id"
+        type="button"
+        role="tab"
+        :aria-selected="activeTab === tab.id"
+        :class="{ on: activeTab === tab.id }"
+        @click="openTab(tab.id)"
+      >{{ tab.label }}</button>
+    </div>
+    <div class="guide-split">
+      <nav class="guide-nav" :aria-label="currentTab.label">
+        <button
+          v-for="cat in currentCats"
+          :key="cat.id"
+          type="button"
+          :class="{ on: activeCat === cat.id }"
+          :aria-current="activeCat === cat.id ? 'true' : undefined"
+          @click="activeCat = cat.id"
+        >{{ cat.label }}</button>
+      </nav>
+      <div class="guide-pane">
+        <template v-if="activeCat === 'access'">
     <p class="lead tight">用本平台网关地址和签发的 <span class="mono">sk-</span> Key 调用。协议是 HTTP POST + JSON，兼容 OpenAI。上游渠道地址和上游密钥不要写进客户端。</p>
     <table class="data">
       <tbody>
@@ -13,9 +37,9 @@
       </tbody>
     </table>
     <p class="muted tiny">支持非流式一次返回，以及对话、补全的 SSE 流式。<span class="mono">tools</span> 会原样转发给上游，是否生效取决于上游模型。向量接口不接受 <span class="mono">stream</span>。</p>
-  </section>
+        </template>
 
-  <section class="card">
+        <template v-else-if="activeCat === 'params'">
     <h2 class="section-label">请求参数</h2>
     <table class="data">
       <thead>
@@ -33,9 +57,9 @@
         <tr><td class="mono">tools</td><td>对话</td><td>可选数组，转发给上游。向量接口不要传。</td></tr>
       </tbody>
     </table>
-  </section>
+        </template>
 
-  <section class="card">
+        <template v-else-if="activeCat === 'example'">
     <h2 class="section-label">调用示例</h2>
     <p class="muted tiny">把 <span class="mono">sk-xxxxxxxxxxxxxxxxxxxx</span> 换成签发时的完整 Key，把 <span class="mono">model-name</span> 换成 <span class="mono">GET /v1/models</span> 里的名称。下面的地址已换成当前网关。</p>
     <div class="toolbar">
@@ -50,21 +74,27 @@
       <button class="btn secondary btn-sm" type="button" @click="copySnippet">{{ copied ? '已复制' : '复制示例' }}</button>
     </div>
     <pre class="doc-code">{{ snippet }}</pre>
-  </section>
+        </template>
 
-  <section class="card">
+        <template v-else-if="activeCat === 'response'">
     <h2 class="section-label">返回示例</h2>
     <p class="muted tiny">成功时网关原样返回上游正文。下面是对话非流式的常见形状。用量在 <span class="mono">usage</span>，结束原因在 <span class="mono">finish_reason</span>。</p>
     <pre class="doc-code">{{ successSample }}</pre>
+        </template>
+
+        <template v-else-if="activeCat === 'stream'">
     <h2 class="section-label">流式返回</h2>
     <p class="muted tiny">响应头 <span class="mono">Content-Type: text/event-stream</span>。每行以 <span class="mono">data: </span> 开头，增量在 <span class="mono">choices[0].delta.content</span>。结束帧是 <span class="mono">data: [DONE]</span>。用量通常在结束前的最后一帧，缺失时按 0 计量。</p>
     <pre class="doc-code">{{ streamSample }}</pre>
+        </template>
+
+        <template v-else-if="activeCat === 'reject'">
     <h2 class="section-label">网关拒绝</h2>
     <p class="muted tiny">请求还没转到上游时，错误是本平台格式，并带 <span class="mono">X-Request-Id</span>。上游自己的 4xx/5xx 会原样透传。</p>
     <pre class="doc-code">{{ errorSample }}</pre>
-  </section>
+        </template>
 
-  <section class="card">
+        <template v-else-if="activeCat === 'errors'">
     <h2 class="section-label">错误码</h2>
     <table class="data">
       <thead>
@@ -79,9 +109,9 @@
       </tbody>
     </table>
     <p class="muted tiny">上游不可达返回 502 <span class="mono">BAD_GATEWAY</span>，超时返回 504 <span class="mono">GATEWAY_TIMEOUT</span>。</p>
-  </section>
+        </template>
 
-  <section class="card">
+        <template v-else-if="activeCat === 'notes'">
     <h2 class="section-label">注意事项</h2>
     <ul class="doc-notes">
       <li>Base URL 是网关的 <span class="mono">{{ baseURL }}</span>，不是渠道页里的上游地址。</li>
@@ -90,12 +120,54 @@
       <li>成功调用会计入用量并按已发布价格扣费或占额。余额不足是 402，配额用尽是 403，超过限流是 429。</li>
       <li>客户端超时建议不少于 60 秒。流式请求要按块读取，不要等整个 body 结束再解析。</li>
     </ul>
+        </template>
+      </div>
+    </div>
   </section>
 </template>
 
 <script setup>
 import { computed, ref } from 'vue'
 import { gatewayURL } from '../api'
+
+const tabs = [
+  {
+    id: 'start',
+    label: '快速开始',
+    cats: [
+      { id: 'access', label: '接入地址' },
+      { id: 'example', label: '调用示例' },
+      { id: 'notes', label: '注意事项' },
+    ],
+  },
+  {
+    id: 'guide',
+    label: 'API 指南',
+    cats: [
+      { id: 'params', label: '请求参数' },
+      { id: 'response', label: '返回示例' },
+      { id: 'stream', label: '流式返回' },
+    ],
+  },
+  {
+    id: 'doc',
+    label: 'API 文档',
+    cats: [
+      { id: 'reject', label: '网关拒绝' },
+      { id: 'errors', label: '错误码' },
+    ],
+  },
+]
+const activeTab = ref('start')
+const activeCat = ref('access')
+const currentTab = computed(() => tabs.find((tab) => tab.id === activeTab.value) || tabs[0])
+const currentCats = computed(() => currentTab.value.cats)
+
+function openTab(id) {
+  if (activeTab.value === id) return
+  activeTab.value = id
+  activeCat.value = currentTab.value.cats[0].id
+}
 
 const protocols = [
   { id: 'chat', label: '对话' },
@@ -410,3 +482,62 @@ async function copySnippet() {
   window.setTimeout(() => { copied.value = false }, 1500)
 }
 </script>
+
+<style scoped>
+.guide-shell { padding-top: 0.85rem; }
+.guide-tabs {
+  display: flex;
+  gap: 1.75rem;
+  border-bottom: 1px solid var(--line);
+}
+.guide-tabs button {
+  appearance: none;
+  background: none;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  padding: 0.55rem 0 0.7rem;
+  font: inherit;
+  font-size: 0.95rem;
+  font-weight: 650;
+  color: var(--text);
+  cursor: pointer;
+}
+.guide-tabs button.on {
+  color: #1677ff;
+  border-bottom-color: #1677ff;
+}
+.guide-split {
+  display: grid;
+  grid-template-columns: 11.5rem minmax(0, 1fr);
+  gap: 1.35rem;
+  align-items: start;
+  margin-top: 0.85rem;
+}
+.guide-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+}
+.guide-nav button {
+  appearance: none;
+  text-align: left;
+  border: 0;
+  background: transparent;
+  border-radius: 0.4rem;
+  padding: 0.55rem 0.75rem;
+  font: inherit;
+  font-size: 0.9rem;
+  color: var(--text);
+  cursor: pointer;
+}
+.guide-nav button.on {
+  color: #1677ff;
+  background: #e8f3ff;
+}
+.guide-pane { min-width: 0; }
+.guide-pane > .section-label:first-child { margin-top: 0.15rem; }
+@media (max-width: 720px) {
+  .guide-split { grid-template-columns: 1fr; }
+}
+</style>

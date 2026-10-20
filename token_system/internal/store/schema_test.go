@@ -569,6 +569,21 @@ func TestPhoneLoginSchema(t *testing.T) {
 	}
 }
 
+func TestInventoryTables(t *testing.T) {
+	for _, name := range []string{"cluster_storage", "cluster_network", "cluster_gpu"} {
+		ddl := tableDDL(schemaSQL, name)
+		if ddl == "" || !strings.Contains(ddl, "cluster_ref") {
+			t.Fatalf("%s missing cluster_ref", name)
+		}
+	}
+	hold := tableDDL(schemaSQL, "inventory_hold")
+	for _, col := range []string{"holder", "kind", "target_id", "amount"} {
+		if !strings.Contains(hold, col) {
+			t.Fatalf("inventory_hold missing %s", col)
+		}
+	}
+}
+
 func tableDDL(sql, name string) string {
 	needle := "CREATE TABLE IF NOT EXISTS " + name + " ("
 	i := strings.Index(sql, needle)

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"token_system/internal/compute"
+	"token_system/internal/inventory"
 	"token_system/internal/store"
 
 	"github.com/gin-gonic/gin"
@@ -293,6 +294,52 @@ func validatePool(in poolWrite, creating bool) error {
 		return errors.New("status must be active or maintenance")
 	}
 	return nil
+}
+
+func (s *Server) inventoryBook() *inventory.DB {
+	if s == nil || s.Store == nil || s.Store.DB == nil {
+		return nil
+	}
+	return &inventory.DB{SQL: s.Store.DB}
+}
+
+func (s *Server) getComputeInventory(c *gin.Context) {
+	book := s.inventoryBook()
+	if book == nil {
+		fail(c, http.StatusServiceUnavailable, "inventory is not configured")
+		return
+	}
+	snap, err := book.Snapshot(c.Request.Context())
+	if err != nil {
+		failCompute(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, snap)
+}
+
+func (s *Server) applyComputeInventory(c *gin.Context) {
+	book := s.inventoryBook()
+	if book == nil {
+		fail(c, http.StatusServiceUnavailable, "inventory is not configured")
+		return
+	}
+	var report inventory.Report
+	if err := c.ShouldBindJSON(&report); err != nil {
+		fail(c, http.StatusBadRequest, err.Error())
+		return
+	}
+	if strings.TrimSpace(report.ClusterRef) == "" {
+		fail(c, http.StatusBadRequest, "cluster_ref is required")
+		return
+	}
+	if report.ObservedAt.IsZero() {
+		report.ObservedAt = time.Now()
+	}
+	if err := book.Apply(c.Request.Context(), report); err != nil {
+		failCompute(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"ok": true, "cluster_ref": report.ClusterRef})
 }
 
 func failCompute(c *gin.Context, err error) {

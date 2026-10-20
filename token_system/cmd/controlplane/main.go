@@ -14,6 +14,7 @@ import (
 	"token_system/internal/catalog"
 	"token_system/internal/compute"
 	"token_system/internal/controlplane"
+	"token_system/internal/inventory"
 	"token_system/internal/notify"
 	"token_system/internal/objectstore"
 	"token_system/internal/observe"
@@ -61,6 +62,9 @@ func main() {
 		log.Fatalf("catalog seed: %v", err)
 	}
 	cat := catalog.NewService(catStore)
+	book := &inventory.DB{SQL: st.DB}
+	cat.Storage = catalog.ObservedStorage{Book: book}
+	cat.Network = catalog.ObservedNetwork{Book: book}
 	mailer := &controlplane.FakeMailer{}
 	notes := notify.New(st.DB, mailer, cfg.NotifyFeishuURL)
 	cat.Notices = notes

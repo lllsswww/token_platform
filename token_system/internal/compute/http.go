@@ -7,14 +7,16 @@ import (
 	"strings"
 	"time"
 
+	"token_system/internal/inventory"
 	"token_system/internal/store"
 )
 
 type HTTPAPI struct {
-	Alloc    Allocator
-	Book     Book
-	Reporter *Reporter
-	Cluster  string
+	Alloc     Allocator
+	Book      Book
+	Reporter  *Reporter
+	Cluster   string
+	Inventory *inventory.DB
 }
 
 func (a *HTTPAPI) Mux() *http.ServeMux {
@@ -25,6 +27,7 @@ func (a *HTTPAPI) Mux() *http.ServeMux {
 	mux.HandleFunc("/v1/instances", a.instances)
 	mux.HandleFunc("/v1/cluster", a.cluster)
 	mux.HandleFunc("/v1/sample", a.sample)
+	mux.HandleFunc("/v1/inventory", a.inventory)
 	return mux
 }
 
@@ -139,6 +142,41 @@ func (a *HTTPAPI) sample(w http.ResponseWriter, r *http.Request) {
 	}
 	n := a.Reporter.Sample(r.Context())
 	writeJSON(w, http.StatusOK, map[string]any{"reported": n, "at": time.Now().UTC().Format(time.RFC3339Nano)})
+}
+
+func (a *HTTPAPI) inventory(w http.ResponseWriter, r *http.Request) {
+	if a.Inventory == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "inventory is not configured"})
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		snap, err := a.Inventory.Snapshot(r.Context())
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, snap)
+	case http.MethodPost:
+		var report inventory.Report
+		if err := json.NewDecoder(r.Body).Decode(&report); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		if strings.TrimSpace(report.ClusterRef) == "" {
+			report.ClusterRef = a.Cluster
+		}
+		if report.ObservedAt.IsZero() {
+			report.ObservedAt = time.Now()
+		}
+		if err := a.Inventory.Apply(r.Context(), report); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "cluster_ref": report.ClusterRef})
+	default:
+		w.WriteHeader(http.StatusMethodNotAllowed)
+	}
 }
 
 func writeAllocErr(w http.ResponseWriter, err error) {

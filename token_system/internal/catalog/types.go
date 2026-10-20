@@ -27,16 +27,18 @@ const (
 	RelMustBind = "must_bind"
 	RelContains = "contains"
 
-	InstCreating = "CREATING"
-	InstRunning  = "RUNNING"
-	InstReleased = "RELEASED"
-	InstFailed   = "FAILED"
+	InstCreating   = "CREATING"
+	InstRunning    = "RUNNING"
+	InstReleased   = "RELEASED"
+	InstFailed     = "FAILED"
+	InstCompensate = "COMPENSATE"
 
 	JobPending      = "PENDING"
 	JobProvisioning = "PROVISIONING"
 	JobActive       = "ACTIVE"
 	JobFailed       = "FAILED"
 	JobRolledBack   = "ROLLED_BACK"
+	JobPartial      = "PARTIAL"
 
 	BundleStandard = "standard"
 	BundleCustom   = "custom"
@@ -193,6 +195,10 @@ type Spec struct {
 	CapacityGB    int      `json:"capacity_gb,omitempty"`
 	BandwidthMbps int      `json:"bandwidth_mbps,omitempty"`
 	Stock         *int     `json:"stock,omitempty"`
+	ClusterRef    string   `json:"cluster_ref,omitempty"`
+	StorageClass  string   `json:"storage_class,omitempty"`
+	Fabric        string   `json:"fabric,omitempty"`
+	NetworkID     string   `json:"network_id,omitempty"`
 	// EnforceModels publishes spec models as a gateway allow-list.
 	// Left unset, a token SKU does not narrow tenants who could already call every model.
 	EnforceModels bool `json:"enforce_models,omitempty"`

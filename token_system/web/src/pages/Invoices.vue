@@ -39,23 +39,21 @@
         </div>
       </div>
       <div class="actions" style="margin-top: 12px;">
-        <Can cap="invoice.write">
+        <template v-if="canWrite">
           <button class="btn secondary" type="button" :disabled="busy" @click="syncProfile">从认证同步</button>
           <button class="btn" type="button" :disabled="busy" @click="saveProfile">保存资料</button>
-        </Can>
+        </template>
       </div>
       <p v-if="personal" class="muted tiny">个人租户不能开企业发票。</p>
     </div>
 
-    <Can cap="invoice.write">
-      <form class="inset-form" style="margin-bottom: 18px;" @submit.prevent="request">
-        <label>申请开票（账单号，逗号分隔；金额由服务端汇总）</label>
-        <input v-model="billNos" required placeholder="BILL-…" />
-        <div class="actions" style="margin-top: 12px;">
-          <button class="btn" type="submit" :disabled="busy || personal">申请开票</button>
-        </div>
-      </form>
-    </Can>
+    <form v-if="canWrite" class="inset-form" style="margin-bottom: 18px;" @submit.prevent="request">
+      <label>申请开票（账单号，逗号分隔；金额由服务端汇总）</label>
+      <input v-model="billNos" required placeholder="BILL-…" />
+      <div class="actions" style="margin-top: 12px;">
+        <button class="btn" type="submit" :disabled="busy || personal">申请开票</button>
+      </div>
+    </form>
 
     <div class="table-wrap">
       <table>
@@ -119,8 +117,9 @@ const error = ref('')
 const notice = ref('')
 const busy = ref(false)
 const profile = reactive({ title: '', tax_no: '', email: '' })
-const canPickTenant = computed(() => hasCap('tenant.read') && session.data_scope?.type !== 'tenant')
-const canWrite = computed(() => hasCap('invoice.write'))
+const portal = computed(() => session.data_scope?.type === 'tenant')
+const canPickTenant = computed(() => hasCap('tenant.read') && !portal.value)
+const canWrite = computed(() => portal.value && hasCap('invoice.write'))
 const personal = computed(() => session.data_scope?.tenant_kind === 'personal')
 const issuedCount = computed(() => items.value.filter((x) => x.status === 'issued').length)
 const pendingCount = computed(() => items.value.filter((x) => x.status === 'requested' || x.status === 'issuing').length)

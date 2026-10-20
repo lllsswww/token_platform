@@ -146,7 +146,7 @@ async function orderBundle(item) {
       return
     }
     const row = await api.createOrder({ tenant_id, bundle_id: item.id })
-    notice.value = `已创建 ${row.order_no}，去订单页确认支付。`
+    notice.value = `已创建 ${row.order_no}。请在订单页完成支付。`
     router.push('/orders')
   } catch (e) {
     error.value = e.message

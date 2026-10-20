@@ -2,6 +2,7 @@ package controlplane
 
 import (
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -64,7 +65,25 @@ func (s *Server) refundPayment(c *gin.Context) {
 }
 
 func (s *Server) sandboxPay(c *gin.Context) {
-	s.proxyBillingPost(c, "/internal/v1/payments/"+c.Param("no")+"/sandbox-pay", map[string]any{})
+	cli := s.requireBilling(c)
+	if cli == nil {
+		return
+	}
+	no := url.PathEscape(strings.TrimSpace(c.Param("no")))
+	var cur gin.H
+	if err := cli.Get(c.Request.Context(), "/internal/v1/payments/"+no, nil, &cur); err != nil {
+		failBilling(c, err)
+		return
+	}
+	if s.denyIfOutsideScope(c, jsonTenantID(cur)) {
+		return
+	}
+	var out gin.H
+	if err := cli.Post(c.Request.Context(), "/internal/v1/payments/"+no+"/sandbox-pay", map[string]any{}, &out); err != nil {
+		failBilling(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, out)
 }
 
 func (s *Server) pspCallback(c *gin.Context) {
@@ -152,6 +171,10 @@ func (s *Server) closeOrder(c *gin.Context) {
 	s.proxyBillingPost(c, "/internal/v1/orders/"+c.Param("no")+"/close", in)
 }
 
+func (s *Server) refundOrder(c *gin.Context) {
+	s.proxyBillingPost(c, "/internal/v1/orders/"+c.Param("no")+"/refund", map[string]any{})
+}
+
 func (s *Server) listBills(c *gin.Context) {
 	s.proxyBillingGet(c, "/internal/v1/bills", true)
 }
@@ -190,6 +213,24 @@ func (s *Server) collectBill(c *gin.Context) {
 
 func (s *Server) markBillPaid(c *gin.Context) {
 	s.proxyBillingPost(c, "/internal/v1/bills/"+c.Param("no")+"/pay", map[string]any{})
+}
+
+func (s *Server) settleBill(c *gin.Context) {
+	ident, ok := identityFrom(c)
+	if !ok {
+		abortJSON(c, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	if _, tenant := ident.TenantScoped(); tenant {
+		if !ident.Has("order.write") && !ident.Has("recharge.write") {
+			abortJSON(c, http.StatusForbidden, "missing capability order.write|recharge.write")
+			return
+		}
+	} else if !ident.Has("payment.settle") {
+		abortJSON(c, http.StatusForbidden, "platform session required")
+		return
+	}
+	s.proxyBillingPost(c, "/internal/v1/bills/"+c.Param("no")+"/settle", map[string]any{})
 }
 
 func (s *Server) reconcileBill(c *gin.Context) {

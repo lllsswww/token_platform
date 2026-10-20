@@ -16,6 +16,7 @@ import (
 	"token_system/internal/commerce"
 	"token_system/internal/compute"
 	"token_system/internal/ha"
+	"token_system/internal/inventory"
 	"token_system/internal/notify"
 	"token_system/internal/observe"
 	"token_system/internal/store"
@@ -48,6 +49,9 @@ func main() {
 		log.Printf("catalog seed: %v", err)
 	}
 	cat := catalog.NewService(catStore)
+	book := &inventory.DB{SQL: st.DB}
+	cat.Storage = catalog.ObservedStorage{Book: book}
+	cat.Network = catalog.ObservedNetwork{Book: book}
 	cat.Compute = catalog.ComputeClientAlloc{Client: compute.NewClient(cfg.ComputeURL)}
 	cat.Billing = catalog.ChargeFunc(func(ctx context.Context, in catalog.DirectChargeReq) error {
 		return svc.DirectCharge(ctx, billing.DirectChargeReq{

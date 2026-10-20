@@ -55,13 +55,27 @@ func TestSurfaceRevokePairs(t *testing.T) {
 	for _, pair := range surfaceRevokes() {
 		seen[pair] = true
 	}
-	for _, code := range []string{"recharge.write", "order.write", "token.issue", "billing.test_topup"} {
+	for _, code := range []string{
+		"recharge.write", "order.write", "token.issue", "billing.test_topup",
+		"playground.execute", "kb.read", "kb.write", "agent.read", "agent.write",
+		"budget.read", "budget.write", "invoice.write", "provisioning.release",
+	} {
 		if !seen[[2]string{"platform_admin", code}] {
 			t.Fatalf("platform_admin should drop %s", code)
 		}
 	}
-	if seen[[2]string{"platform_admin", "token.write"}] || seen[[2]string{"platform_admin", "playground.execute"}] {
-		t.Fatal("platform keeps token.write and playground.execute")
+	if seen[[2]string{"platform_admin", "token.write"}] {
+		t.Fatal("platform keeps token.write")
+	}
+	for _, role := range []string{"operator", "ops", "ops_readonly"} {
+		for _, code := range []string{"playground.execute", "kb.read", "agent.read", "budget.read"} {
+			if !seen[[2]string{role, code}] {
+				t.Fatalf("%s should drop %s", role, code)
+			}
+		}
+	}
+	if !seen[[2]string{"operator", "budget.write"}] {
+		t.Fatal("operator should drop budget.write")
 	}
 	for _, code := range []string{"payment.refund", "tenant.write", "price.read", "quota.write", "safety.write", "hold.read", "provisioning.retry"} {
 		if !seen[[2]string{"tenant_admin", code}] || !seen[[2]string{"tenant_user", code}] || !seen[[2]string{"individual", code}] {
@@ -82,10 +96,12 @@ func TestSurfaceRevokePairs(t *testing.T) {
 	for _, code := range platformAdminCodes() {
 		admin[code] = true
 	}
-	if admin["order.write"] || admin["recharge.write"] || admin["token.issue"] || admin["billing.test_topup"] {
-		t.Fatal("new platform admin seed still has a consumption write")
+	if admin["order.write"] || admin["recharge.write"] || admin["token.issue"] || admin["billing.test_topup"] ||
+		admin["playground.execute"] || admin["kb.read"] || admin["kb.write"] || admin["agent.read"] || admin["agent.write"] ||
+		admin["budget.read"] || admin["budget.write"] || admin["invoice.write"] || admin["provisioning.release"] {
+		t.Fatal("new platform admin seed still has a customer code")
 	}
-	if !admin["token.write"] || !admin["playground.execute"] || !admin["order.read"] || !admin["recharge.read"] {
+	if !admin["token.write"] || !admin["order.read"] || !admin["recharge.read"] || !admin["invoice.issue"] || !admin["tool.read"] {
 		t.Fatal("platform admin seed dropped a code it must keep")
 	}
 	tenant := map[string]bool{}
@@ -115,8 +131,14 @@ func TestSurfaceRevokePairs(t *testing.T) {
 			t.Fatalf("platform admin missing ops code %s", code)
 		}
 	}
-	if opsSet["price.publish"] || opsSet["channel.write"] || opsSet["provisioning.release"] || opsSet["sku.read"] {
+	if opsSet["price.publish"] || opsSet["channel.write"] || opsSet["provisioning.release"] || opsSet["sku.read"] ||
+		opsSet["playground.execute"] || opsSet["kb.read"] || opsSet["agent.read"] || opsSet["budget.read"] {
 		t.Fatal("ops seed has a code it must not have")
+	}
+	for _, code := range readOnlyCodes() {
+		if code == "playground.execute" || code == "kb.read" || code == "agent.read" || code == "budget.read" {
+			t.Fatalf("readonly seed still has %s", code)
+		}
 	}
 	for _, code := range operatorCodes() {
 		if !admin[code] {
@@ -127,7 +149,8 @@ func TestSurfaceRevokePairs(t *testing.T) {
 	for _, code := range operatorCodes() {
 		op[code] = true
 	}
-	if op["payment.refund"] || op["bill.write"] || op["iam.write"] || op["channel.write"] || op["order.write"] || op["recharge.write"] {
+	if op["payment.refund"] || op["bill.write"] || op["iam.write"] || op["channel.write"] || op["order.write"] || op["recharge.write"] ||
+		op["budget.write"] || op["playground.execute"] || op["kb.read"] || op["agent.read"] || op["budget.read"] {
 		t.Fatal("operator seed has a forbidden write")
 	}
 	if !op["sku.write"] || !op["price.publish"] || !op["credit.grant"] || !op["quota.write"] || !op["invoice.read"] || !op["invoice.issue"] || op["invoice.write"] {

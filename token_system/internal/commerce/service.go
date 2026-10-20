@@ -282,7 +282,7 @@ func (s *Service) ConfirmRecharge(ctx context.Context, rechargeNo string) (Recha
 		}
 		payNo = pay.PaymentNo
 	}
-	if _, err := s.SyncPayment(ctx, payNo); err != nil && !errors.Is(err, ErrPaymentIdempotentReplay) {
+	if err := s.finishPayment(ctx, payNo); err != nil {
 		return Recharge{}, err
 	}
 	return s.Store.GetRecharge(ctx, rechargeNo)
@@ -448,30 +448,37 @@ func (s *Service) PayOrder(ctx context.Context, orderNo, idemKey, psp string) (O
 		return Order{}, err
 	}
 	chosen := s.choosePSP(psp)
-	p := Payment{
-		PaymentNo: "PAY" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16],
-		OrderNo:   o.OrderNo,
-		TenantID:  o.TenantID,
-		PSP:       chosen,
-		Amount:    o.TotalAmount,
-		Currency:  o.Currency,
-		Status:    PayCreated,
+	p, findErr := s.Store.LookupOpenOrderPayment(ctx, tx, o.OrderNo)
+	reused := findErr == nil
+	if findErr != nil && !errors.Is(findErr, sql.ErrNoRows) {
+		return Order{}, findErr
 	}
-	intent, err := s.providerFor(chosen).Charge(ctx, p)
-	if err != nil {
-		return Order{}, err
-	}
-	if intent.PSP != "" {
-		p.PSP = intent.PSP
-	}
-	if intent.Status != "" {
-		p.Status = intent.Status
-	}
-	p.PSPTxnID = intent.PSPTxnID
-	p.PayURL = intent.PayURL
-	p.QRCode = intent.QRCode
-	if err := s.Store.InsertPayment(ctx, tx, p); err != nil {
-		return Order{}, err
+	if !reused {
+		p = Payment{
+			PaymentNo: "PAY" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16],
+			OrderNo:   o.OrderNo,
+			TenantID:  o.TenantID,
+			PSP:       chosen,
+			Amount:    o.TotalAmount,
+			Currency:  o.Currency,
+			Status:    PayCreated,
+		}
+		intent, err := s.providerFor(chosen).Charge(ctx, p)
+		if err != nil {
+			return Order{}, err
+		}
+		if intent.PSP != "" {
+			p.PSP = intent.PSP
+		}
+		if intent.Status != "" {
+			p.Status = intent.Status
+		}
+		p.PSPTxnID = intent.PSPTxnID
+		p.PayURL = intent.PayURL
+		p.QRCode = intent.QRCode
+		if err := s.Store.InsertPayment(ctx, tx, p); err != nil {
+			return Order{}, err
+		}
 	}
 	if idemKey != "" {
 		hash := hashBody(orderNo + "|" + p.PaymentNo)
@@ -480,6 +487,22 @@ func (s *Service) PayOrder(ctx context.Context, orderNo, idemKey, psp string) (O
 	if err := tx.Commit(); err != nil {
 		return Order{}, err
 	}
+	if reused && p.PSP != chosen && chosen != "" {
+		if _, err := s.Store.DB.ExecContext(ctx, `
+			UPDATE payment_record SET psp = ? WHERE payment_no = ? AND settled = 0`, chosen, p.PaymentNo); err != nil {
+			return Order{}, err
+		}
+		p.PSP = chosen
+	}
+	if s.Sandbox {
+		if err := s.finishPayment(ctx, p.PaymentNo); err != nil {
+			return Order{}, err
+		}
+	}
+	return s.readyOrder(ctx, orderNo)
+}
+
+func (s *Service) readyOrder(ctx context.Context, orderNo string) (Order, error) {
 	out, err := s.Store.GetOrder(ctx, orderNo)
 	if err != nil {
 		return Order{}, err
@@ -538,10 +561,10 @@ func (s *Service) ConfirmOrder(ctx context.Context, orderNo string) (Order, erro
 			payNo = pay.PaymentNo
 		}
 	}
-	if _, err := s.SyncPayment(ctx, payNo); err != nil && !errors.Is(err, ErrPaymentIdempotentReplay) {
+	if err := s.finishPayment(ctx, payNo); err != nil {
 		return Order{}, err
 	}
-	return s.Store.GetOrder(ctx, orderNo)
+	return s.readyOrder(ctx, orderNo)
 }
 
 func (s *Service) CompleteOrder(ctx context.Context, orderNo string) (Order, error) {
@@ -573,7 +596,24 @@ func (s *Service) CompleteOrder(ctx context.Context, orderNo string) (Order, err
 
 func (s *Service) CloseOrder(ctx context.Context, orderNo, reason string) (Order, error) {
 	orderNo = strings.TrimSpace(orderNo)
-	o, err := s.Store.GetOrder(ctx, orderNo)
+	if orderNo == "" {
+		return Order{}, ErrNotFound
+	}
+	tx, err := s.Store.DB.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return Order{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	// Void unsettled payments before taking the order lock's companion rows.
+	// The payment update runs first so a callback, which locks the payment then the order, cannot credit a closed order.
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE payment_record SET status = ?
+		WHERE order_no = ? AND settled = 0 AND status IN (?, ?)`,
+		PayFailed, orderNo, PayCreated, PayPaying); err != nil {
+		return Order{}, err
+	}
+	o, err := s.Store.GetOrderTx(ctx, tx, orderNo)
 	if err != nil {
 		return Order{}, wrapNotFound(err)
 	}
@@ -584,12 +624,43 @@ func (s *Service) CloseOrder(ctx context.Context, orderNo, reason string) (Order
 	if reason == "" {
 		reason = "closed"
 	}
-	if _, err := s.Store.DB.ExecContext(ctx, `
+	res, err := tx.ExecContext(ctx, `
 		UPDATE `+"`order`"+` SET status = ?, closed_at = ?, close_reason = ? WHERE order_no = ? AND status = ?`,
-		OrderClosed, now, reason, orderNo, OrderCreated); err != nil {
+		OrderClosed, now, reason, orderNo, OrderCreated)
+	if err != nil {
 		return Order{}, err
 	}
-	return s.Store.GetOrder(ctx, orderNo)
+	if n, _ := res.RowsAffected(); n == 0 {
+		return Order{}, ErrOrderStatusInvalid
+	}
+	if err := tx.Commit(); err != nil {
+		return Order{}, err
+	}
+	return s.readyOrder(ctx, orderNo)
+}
+
+func (s *Service) RefundOrder(ctx context.Context, orderNo string) (Order, error) {
+	orderNo = strings.TrimSpace(orderNo)
+	o, err := s.Store.GetOrder(ctx, orderNo)
+	if err != nil {
+		return Order{}, wrapNotFound(err)
+	}
+	if o.Status != OrderPaid && o.Status != OrderCompleted {
+		return Order{}, ErrOrderStatusInvalid
+	}
+	tx, err := s.Store.DB.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return Order{}, err
+	}
+	pay, err := s.Store.GetLatestPaymentTx(ctx, tx, "", orderNo)
+	_ = tx.Rollback()
+	if err != nil {
+		return Order{}, wrapNotFound(err)
+	}
+	if _, err := s.RefundPayment(ctx, pay.PaymentNo); err != nil {
+		return Order{}, err
+	}
+	return s.readyOrder(ctx, orderNo)
 }
 
 func (s *Service) settlePaymentTx(ctx context.Context, tx *sql.Tx, pay Payment, tenantID int64, amount decimal.Decimal, extra settleExtra) error {
@@ -1102,6 +1173,38 @@ func (s *Service) CollectBill(ctx context.Context, billNo, psp string) (Payment,
 	return s.decoratePayment(out), nil
 }
 
+func (s *Service) SettleBill(ctx context.Context, billNo string) (Bill, error) {
+	billNo = strings.TrimSpace(billNo)
+	b, err := s.Store.GetBill(ctx, billNo)
+	if err != nil {
+		return Bill{}, wrapNotFound(err)
+	}
+	if b.Status == BillPaid {
+		return b, nil
+	}
+	if !billNeedsCollection(b.BillingMode, b.TotalAmount) {
+		return Bill{}, fmt.Errorf("%w: 预付账单核对已扣费用，不必再收款", ErrBillPaymentRequired)
+	}
+	pay, err := s.Store.LatestBillPayment(ctx, b.BillNo)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return Bill{}, fmt.Errorf("%w: 还没有收款，请稍后再付", ErrBillPaymentRequired)
+		}
+		return Bill{}, err
+	}
+	if pay.Settled && pay.Status == PayPaid {
+		return s.MarkBillPaid(ctx, b.BillNo)
+	}
+	if err := s.finishPayment(ctx, pay.PaymentNo); err != nil {
+		return Bill{}, err
+	}
+	out, err := s.Store.GetBill(ctx, b.BillNo)
+	if err != nil {
+		return Bill{}, err
+	}
+	return out, nil
+}
+
 func (s *Service) MarkBillPaid(ctx context.Context, billNo string) (Bill, error) {
 	b, err := s.Store.GetBill(ctx, billNo)
 	if err != nil {
@@ -1120,7 +1223,7 @@ func (s *Service) MarkBillPaid(ctx context.Context, billNo string) (Bill, error)
 		if due.GreaterThan(decimal.Zero) {
 			paid, err := s.Store.SumSettledBillPayments(ctx, b.BillNo)
 			if err != nil || paid.Add(s.gapLimit()).LessThan(due) {
-				return Bill{}, fmt.Errorf("%w: 后付账单要先在支付单里收齐金额，才能标成已支付", ErrBillPaymentRequired)
+				return Bill{}, fmt.Errorf("%w: 后付账单要先确认支付并到账，才能标成已支付", ErrBillPaymentRequired)
 			}
 		}
 	}

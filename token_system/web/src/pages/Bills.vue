@@ -216,6 +216,22 @@
           </details>
 
           <div class="actions bill-detail-actions">
+            <button
+              v-if="portal && canPayBill && needsCollection(row)"
+              class="btn btn-sm"
+              type="button"
+              :disabled="busy === row.bill_no"
+              @click="settle(row)"
+            >{{ busy === row.bill_no ? '支付中…' : '确认支付' }}</button>
+            <Can cap="payment.settle">
+              <button
+                v-if="!portal && needsCollection(row)"
+                class="btn btn-sm"
+                type="button"
+                :disabled="busy === row.bill_no"
+                @click="settle(row)"
+              >补单</button>
+            </Can>
             <Can cap="bill.write">
               <button class="btn secondary btn-sm" type="button" :disabled="busy === row.bill_no" @click="recon(row)">重新对账</button>
               <button
@@ -224,7 +240,7 @@
                 type="button"
                 :disabled="busy === row.bill_no"
                 @click="collect(row)"
-              >创建收款单</button>
+              >发起收款</button>
               <button
                 v-if="row.status === 'billed' || row.status === 'overdue' || row.status === 'issued'"
                 class="btn btn-sm"
@@ -272,6 +288,7 @@ const form = reactive({
   period: defaultPeriod('monthly'),
 })
 const portal = computed(() => isTenantScope())
+const canPayBill = computed(() => hasCap('order.write') || hasCap('recharge.write'))
 const canPickTenant = computed(() => hasCap('tenant.read') && session.data_scope?.type !== 'tenant')
 const selectedCycle = computed(() => {
   const id = Number(form.tenant_id || session.data_scope?.tenant_id)
@@ -503,9 +520,31 @@ async function collect(row) {
   error.value = ''
   notice.value = ''
   try {
-    const pay = await api.collectBill(row.bill_no)
-    notice.value = `已有收款单 ${pay.payment_no}。到支付单页结清后，账单才会销账。`
+    await api.collectBill(row.bill_no)
+    notice.value = `已为 ${row.bill_no} 发起收款。客户可在这张账单上确认支付，到账后才会销账。`
     await reload()
+  } catch (e) {
+    error.value = e.message
+  } finally {
+    busy.value = ''
+  }
+}
+
+async function settle(row) {
+  const ask = portal.value
+    ? `确认支付账单 ${row.bill_no}？模拟支付会立即入账并销账。`
+    : `按到账补单 ${row.bill_no}？客户还没付款时，请先发起收款。`
+  if (!window.confirm(ask)) return
+  busy.value = row.bill_no
+  error.value = ''
+  notice.value = ''
+  try {
+    const out = await api.settleBill(row.bill_no)
+    notice.value = out.status === 'paid' ? `${row.bill_no} 已支付并销账` : `${row.bill_no} 尚未到账`
+    await reload()
+    if (open.value === row.bill_no) {
+      try { detail.value = await api.getBill(row.bill_no) } catch { /* list already refreshed */ }
+    }
   } catch (e) {
     error.value = e.message
   } finally {

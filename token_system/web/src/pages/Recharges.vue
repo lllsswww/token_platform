@@ -8,7 +8,7 @@
     <article class="hero-card">
       <div class="stat-kicker">待支付</div>
       <div class="hero-money">{{ pendingCount }}</div>
-      <p v-if="!portal" class="muted tiny">扫码或打开支付链接。</p>
+      <p v-if="!portal" class="muted tiny">客户在本页确认支付。超时可补单。</p>
     </article>
     <article class="hero-card">
       <div class="stat-kicker">{{ portal ? '已入账' : '已入账笔数' }}</div>
@@ -44,26 +44,25 @@
             />
           </div>
         </div>
-        <p class="muted tiny" style="margin-top:10px;">{{ portal ? '创建后去支付；到账后余额增加。' : '创建后到支付单页补单或沙箱支付；到账后写 TOPUP。' }}</p>
+        <p class="muted tiny" style="margin-top:10px;">创建后在下面确认支付。模拟支付成功后余额增加，不会打开微信或支付宝。</p>
         <div class="actions" style="margin-top: 14px;">
           <button class="btn" type="submit" :disabled="saving">创建充值单</button>
         </div>
       </form>
     </Can>
 
-    <div v-if="paying" class="inset-form" style="margin-top:16px;">
+    <div v-if="paying && paying.status !== 'confirmed'" class="inset-form" style="margin-top:16px;">
       <div class="stat-kicker">待支付</div>
       <p class="lead tight">{{ paying.recharge_no }} · {{ formatMoney(paying.amount) }} {{ paying.currency }}</p>
-      <div class="pay-box">
-        <div class="qr-frame">{{ (paying.payment && paying.payment.payment_no) || paying.payment_no }}</div>
-        <div>
-          <p class="muted tiny psp-inline">
-            <PspMark :code="paying.payment?.psp || form.psp" />
-            {{ pspLabel(paying.payment?.psp || form.psp) }} · {{ statusLabel(paying.status) }}
-          </p>
-          <a v-if="payURL(paying)" class="usage-link" :href="payURL(paying)" target="_blank" rel="noreferrer">打开支付链接</a>
-          <p v-if="payURL(paying)" class="mono tiny">{{ payURL(paying) }}</p>
-        </div>
+      <p class="muted tiny psp-inline">
+        <PspMark :code="paying.payment?.psp || form.psp" />
+        {{ pspLabel(paying.payment?.psp || form.psp) }} · {{ statusLabel(paying.status) }}
+      </p>
+      <p class="muted tiny">确认后立即入账。</p>
+      <div class="actions" style="margin-top: 10px;">
+        <button class="btn btn-sm" type="button" :disabled="busy === paying.recharge_no" @click="payRecharge(paying)">
+          {{ busy === paying.recharge_no ? '支付中…' : '确认支付' }}
+        </button>
       </div>
     </div>
 
@@ -95,7 +94,7 @@
             <th>渠道</th>
             <th>状态</th>
             <th>时间</th>
-            <th>支付单</th>
+            <th>操作</th>
           </tr>
         </thead>
         <tbody>
@@ -115,8 +114,32 @@
             <td><span class="badge" :class="statusClass(row.status)">{{ statusLabel(row.status) }}</span></td>
             <td class="muted tiny">{{ formatTime(row.confirmed_at || row.created_at) }}</td>
             <td>
-              <router-link v-if="row.payment?.payment_no" class="usage-link mono" to="/payments">{{ row.payment.payment_no }}</router-link>
-              <span v-else class="muted tiny">—</span>
+              <button
+                v-if="portal && row.status === 'created' && row.payment?.payment_no"
+                class="btn btn-sm"
+                type="button"
+                :disabled="busy === row.recharge_no"
+                @click="payRecharge(row)"
+              >确认支付</button>
+              <Can cap="payment.settle">
+                <button
+                  v-if="!portal && row.status === 'created'"
+                  class="btn btn-sm"
+                  type="button"
+                  :disabled="busy === row.recharge_no"
+                  @click="confirmRow(row)"
+                >补单</button>
+              </Can>
+              <Can cap="payment.refund">
+                <button
+                  v-if="!portal && row.status === 'confirmed' && row.payment?.status === 'PAID' && row.payment?.refund_status !== 'success'"
+                  class="btn secondary btn-sm"
+                  type="button"
+                  :disabled="busy === row.recharge_no"
+                  @click="refundRow(row)"
+                >退款</button>
+              </Can>
+              <span v-if="row.status !== 'created' && (portal || row.payment?.refund_status === 'success')" class="muted tiny">{{ row.payment?.refund_status === 'success' ? '已退回' : '—' }}</span>
             </td>
           </tr>
         </tbody>
@@ -142,6 +165,7 @@ const error = ref('')
 const notice = ref('')
 const loading = ref(false)
 const saving = ref(false)
+const busy = ref('')
 const paying = ref(null)
 const filters = reactive({ tenant_id: '', status: '' })
 const form = reactive({ tenant_id: '', amount: '', psp: 'wechat' })
@@ -181,10 +205,6 @@ function statusClass(s) {
   return 'warn'
 }
 
-function payURL(row) {
-  return row?.payment?.pay_url || row?.payment?.qr_code || ''
-}
-
 function query() {
   const q = new URLSearchParams()
   if (filters.tenant_id) q.set('tenant_id', filters.tenant_id)
@@ -215,14 +235,71 @@ async function create() {
     const row = await api.createRecharge({ tenant_id: tenantId, amount: form.amount, psp: form.psp })
     form.amount = ''
     paying.value = row
-    notice.value = row.payment?.payment_no
-      ? `已创建 ${row.recharge_no}。到支付单页结清 ${row.payment.payment_no} 后才会入账。`
-      : `已创建 ${row.recharge_no}。`
+    notice.value = `已创建 ${row.recharge_no}。请确认支付，到账后余额增加。`
     await reload()
+    await loadAccounts()
   } catch (e) {
     error.value = e.code === 'EMAIL_UNVERIFIED' ? '邮箱尚未验证，验证后才能充值' : e.message
   } finally {
     saving.value = false
+  }
+}
+
+async function payRecharge(row) {
+  const no = row.payment?.payment_no
+  if (!no) {
+    error.value = '这笔充值还不能支付。'
+    return
+  }
+  busy.value = row.recharge_no
+  error.value = ''
+  notice.value = ''
+  try {
+    await api.sandboxPay(no)
+    if (paying.value?.recharge_no === row.recharge_no) paying.value = null
+    notice.value = `${row.recharge_no} 已入账，余额已增加。`
+    await reload()
+    await loadAccounts()
+  } catch (e) {
+    error.value = e.message
+  } finally {
+    busy.value = ''
+  }
+}
+
+async function confirmRow(row) {
+  if (!window.confirm(`确认充值 ${row.recharge_no} 已到账？`)) return
+  busy.value = row.recharge_no
+  error.value = ''
+  notice.value = ''
+  try {
+    const out = await api.confirmRecharge(row.recharge_no)
+    notice.value = out.status === 'confirmed' ? `${row.recharge_no} 已入账` : `${row.recharge_no} 仍待支付`
+    await reload()
+    await loadAccounts()
+  } catch (e) {
+    error.value = e.message
+  } finally {
+    busy.value = ''
+  }
+}
+
+async function refundRow(row) {
+  const no = row.payment?.payment_no
+  if (!no) return
+  if (!window.confirm(`退回充值 ${row.recharge_no}？对应金额会从余额扣回。`)) return
+  busy.value = row.recharge_no
+  error.value = ''
+  notice.value = ''
+  try {
+    await api.refundPayment(no)
+    notice.value = `${row.recharge_no} 已退回。`
+    await reload()
+    await loadAccounts()
+  } catch (e) {
+    error.value = e.message
+  } finally {
+    busy.value = ''
   }
 }
 
@@ -238,29 +315,3 @@ onMounted(async () => {
   await Promise.all([reload(), loadAccounts()])
 })
 </script>
-
-<style scoped>
-.pay-box {
-  display: flex;
-  gap: 16px;
-  align-items: center;
-  margin-top: 10px;
-}
-.qr-frame {
-  width: 148px;
-  height: 148px;
-  border: 8px solid #111;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  text-align: center;
-  word-break: break-all;
-  font-family: ui-monospace, monospace;
-  font-size: 11px;
-  padding: 8px;
-  background:
-    repeating-conic-gradient(#111 0% 25%, #fff 0% 50%) 0 0 / 12px 12px;
-  color: #111;
-  mix-blend-mode: difference;
-}
-</style>

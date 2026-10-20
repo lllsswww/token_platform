@@ -1,29 +1,31 @@
 <template>
   <section class="card">
-    <p v-if="!portal" class="lead tight">同一 request_id 下赠送 / 套餐 / 现金分桶扣费；充值 TOPUP，退款 REFUND。</p>
+    <p class="lead tight muted">
+      {{ portal
+        ? '只展示扣费成功与充值 / 退款；冻结与释放不占用列表。'
+        : '默认只列出扣费成功（现金 / 赠送 / 套餐）与充值、退款；冻结与释放不展示。' }}
+    </p>
     <div v-if="error" class="alert err">{{ error }}</div>
 
     <form class="filter-board" @submit.prevent="applyFilters">
       <label v-if="canPickTenant">
         租户
-        <TenantSelect v-model="filters.tenant_id" :tenants="tenants" clearable empty-label="全部租户" placeholder="全部租户" />
+        <TenantSelect v-model="filters.tenant_id" :tenants="tenants" clearable empty-label="全部" placeholder="全部" />
       </label>
       <label>
         类型
         <select v-model="filters.type">
-          <option value="">全部</option>
-          <option value="HOLD">冻结</option>
+          <option value="">扣费与充退</option>
           <option value="CHARGE">现金扣费</option>
           <option value="GIFT_CHARGE">赠送扣费</option>
           <option value="BUNDLE_CHARGE">套餐扣费</option>
-          <option value="RELEASE">释放</option>
           <option value="TOPUP">充值</option>
           <option value="REFUND">退款</option>
         </select>
       </label>
       <label class="filter-span">
-        Request ID
-        <input v-model="filters.request_id" class="mono" placeholder="精确匹配" />
+        请求号
+        <input v-model="filters.request_id" class="mono" placeholder="完整 request_id" />
       </label>
       <div class="filter-actions">
         <button class="btn" type="submit" :disabled="loading">筛选</button>
@@ -31,70 +33,109 @@
       </div>
     </form>
 
-    <div class="table-wrap">
-      <table class="ledger-table">
-        <thead>
-          <tr>
-            <th>时间</th>
-            <th>类型</th>
-            <th class="num">金额</th>
-            <th>币种</th>
-            <th class="num">tokens</th>
-            <th>版本</th>
-            <th>request_id</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-if="!loading && items.length === 0">
-            <td colspan="7" class="muted">{{ portal ? '还没有流水。' : '还没有流水。成功请求先 HOLD，结算后按赠送 → 套餐 → 现金扣费，再 RELEASE。' }}</td>
-          </tr>
-          <template v-for="item in items" :key="item.id">
-            <tr>
-              <td>{{ formatTime(item.created_at) }}</td>
-              <td><span class="badge" :class="typeClass(item.type)" :title="item.type">{{ typeLabel(item.type) }}</span></td>
-              <td class="num money" :class="amountClass(item.type)">{{ formatMoney(item.amount) }}</td>
-              <td class="muted">{{ item.currency }}</td>
-              <td class="num mono">{{ item.input_tokens }} + {{ item.output_tokens }}</td>
-              <td class="mono">{{ item.price_version || '—' }}</td>
-              <td>
-                <router-link
-                  v-if="canUsage && item.request_id"
-                  class="usage-link mono"
-                  :to="{ path: '/usage', query: { request_id: item.request_id } }"
-                >{{ shortId(item.request_id) }}</router-link>
-                <span v-else class="mono">{{ shortId(item.request_id) }}</span>
-              </td>
-            </tr>
-            <tr v-if="ratingOf(item)">
-              <td colspan="7">
-                <p class="muted tiny">结算 {{ ratingOf(item).cost_real }} · 标价 {{ ratingOf(item).list_amount }} {{ ratingOf(item).list_currency }} · 汇率 {{ ratingOf(item).fx_rate }}</p>
-                <table>
-                  <thead>
-                    <tr>
-                      <th>计费项</th>
-                      <th class="num">数量</th>
-                      <th class="num">单价</th>
-                      <th class="num">阶梯</th>
-                      <th class="num">时段</th>
-                      <th class="num">标价金额</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <tr v-for="(ln, i) in ratingOf(item).lines || []" :key="item.id + '-' + i">
-                      <td>{{ meterLabel(ln.meter) }}</td>
-                      <td class="num mono">{{ ln.quantity }}</td>
-                      <td class="num mono">{{ ln.unit_price }}</td>
-                      <td class="num mono">{{ ln.tier_coef }}</td>
-                      <td class="num mono">{{ ln.time_coef }}</td>
-                      <td class="num money">{{ ln.list_amount }}</td>
-                    </tr>
-                  </tbody>
-                </table>
-              </td>
-            </tr>
-          </template>
-        </tbody>
-      </table>
+    <div v-if="!loading && !groups.length" class="empty-board" style="padding: 20px 8px;">
+      <p class="lead">还没有流水。</p>
+    </div>
+
+    <div v-else class="ledger-groups">
+      <article v-for="g in groups" :key="g.key" class="ledger-group">
+        <header class="ledger-group-head">
+          <div class="ledger-group-id">
+            <span class="stat-kicker">请求</span>
+            <router-link
+              v-if="canUsage && g.request_id"
+              class="usage-link mono"
+              :to="{ path: '/usage', query: { request_id: g.request_id } }"
+              :title="g.request_id"
+            >{{ shortId(g.request_id) }}</router-link>
+            <span v-else-if="g.request_id" class="mono" :title="g.request_id">{{ shortId(g.request_id) }}</span>
+            <span v-else class="muted">账户变动</span>
+          </div>
+          <div class="ledger-group-meta muted tiny">
+            <span>{{ formatTime(g.latest_at) }}</span>
+            <span v-if="g.summary">{{ g.summary }}</span>
+          </div>
+        </header>
+
+        <div class="table-wrap">
+          <table class="ledger-table bill-compact-table">
+            <thead>
+              <tr>
+                <th>时间</th>
+                <th>类型</th>
+                <th class="num">金额</th>
+                <th class="num">用量</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody>
+              <template v-for="item in g.items" :key="item.id">
+                <tr>
+                  <td class="muted tiny">{{ formatClock(item.created_at) }}</td>
+                  <td>
+                    <span class="badge" :class="typeClass(item.type)" :title="item.type">{{ typeLabel(item.type) }}</span>
+                  </td>
+                  <td class="num money" :class="amountClass(item.type)">
+                    {{ formatMoney(item.amount) }}
+                    <span v-if="item.currency && item.currency !== 'CNY'" class="muted tiny">{{ item.currency }}</span>
+                  </td>
+                  <td class="num mono muted">{{ tokensLabel(item) }}</td>
+                  <td class="num">
+                    <button
+                      v-if="ratingOf(item)"
+                      class="btn link btn-sm"
+                      type="button"
+                      @click="toggleRating(item.id)"
+                    >{{ openRating[item.id] ? '收起计价' : '计价明细' }}</button>
+                    <span v-else-if="item.price_version" class="muted tiny" :title="'价格版本'">v{{ item.price_version }}</span>
+                  </td>
+                </tr>
+                <tr v-if="openRating[item.id] && ratingCard(item)" class="ledger-rating-row">
+                  <td colspan="5">
+                    <div class="ledger-rating-panel">
+                      <p class="ledger-rating-sum muted tiny">
+                        实扣 <strong class="money">{{ formatMoney(ratingCard(item).cost_real) }}</strong>
+                        <template v-if="showList(ratingCard(item))">
+                          · 标价 {{ formatMoney(ratingCard(item).list_amount) }}
+                        </template>
+                        <template v-if="showFx(ratingCard(item))">
+                          · 汇率 {{ formatCoef(ratingCard(item).fx_rate) }}
+                        </template>
+                        <template v-if="item.price_version"> · 价 v{{ item.price_version }}</template>
+                      </p>
+                      <table class="bill-compact-table">
+                        <thead>
+                          <tr>
+                            <th>计费项</th>
+                            <th class="num">数量</th>
+                            <th class="num">单价</th>
+                            <th v-if="ratingCard(item).hasCoef" class="num">阶梯</th>
+                            <th v-if="ratingCard(item).hasCoef" class="num">时段</th>
+                            <th class="num">小计</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          <tr v-for="(ln, i) in ratingCard(item).lines" :key="item.id + '-ln-' + i">
+                            <td>{{ meterLabel(ln.meter) }}</td>
+                            <td class="num mono">{{ formatInt(ln.quantity) }}</td>
+                            <td class="num mono">{{ formatPrice(ln.unit_price) }}</td>
+                            <td v-if="ratingCard(item).hasCoef" class="num mono">{{ formatCoef(ln.tier_coef) }}</td>
+                            <td v-if="ratingCard(item).hasCoef" class="num mono">{{ formatCoef(ln.time_coef) }}</td>
+                            <td class="num money">{{ formatMoney(ln.list_amount) }}</td>
+                          </tr>
+                          <tr v-if="!ratingCard(item).lines.length">
+                            <td :colspan="ratingCard(item).hasCoef ? 6 : 4" class="muted">无有效计费量</td>
+                          </tr>
+                        </tbody>
+                      </table>
+                    </div>
+                  </td>
+                </tr>
+              </template>
+            </tbody>
+          </table>
+        </div>
+      </article>
     </div>
 
     <div class="pager" v-if="total > 0">
@@ -107,26 +148,26 @@
   </section>
 
   <section class="card" v-if="anomalies.length">
-    <h2 class="section-label" style="margin-top:0;">待核异常</h2>
-    <p class="muted tiny">{{ portal ? '真实费用高于冻结估额时，差额记在这里。' : '真实费用超冻时入账封顶为估额，差额记在这里，不会超冻扣款。' }}</p>
+    <h2 class="section-label" style="margin-top:0;">超估差额</h2>
+    <p class="muted tiny">实费高于冻结估额时记在这里；入账仍以估额为上限。</p>
     <div class="table-wrap">
-      <table>
+      <table class="bill-compact-table">
         <thead>
           <tr>
-            <th>request_id</th>
+            <th>请求</th>
             <th class="num">估额</th>
-            <th class="num">真实</th>
+            <th class="num">实费</th>
             <th class="num">差额</th>
             <th>状态</th>
           </tr>
         </thead>
         <tbody>
           <tr v-for="a in anomalies" :key="a.id">
-            <td class="mono">{{ a.request_id }}</td>
+            <td class="mono" :title="a.request_id">{{ shortId(a.request_id) }}</td>
             <td class="num money">{{ formatMoney(a.cost_est) }}</td>
             <td class="num money">{{ formatMoney(a.cost_real) }}</td>
             <td class="num money amt-frozen">{{ formatMoney(a.gap) }}</td>
-            <td><span class="badge warn">{{ a.status }}</span></td>
+            <td><span class="badge warn">{{ anomalyStatus(a.status) }}</span></td>
           </tr>
         </tbody>
       </table>
@@ -150,6 +191,7 @@ const page = ref(1)
 const pageSize = 20
 const loading = ref(false)
 const error = ref('')
+const openRating = reactive({})
 const filters = reactive({ tenant_id: '', type: '', request_id: '' })
 
 const portal = computed(() => isTenantScope())
@@ -157,10 +199,71 @@ const canPickTenant = computed(() => hasCap('tenant.read') && session.data_scope
 const canUsage = computed(() => hasCap('usage.read'))
 const pages = computed(() => Math.max(1, Math.ceil(total.value / pageSize)))
 
+/** Keep API order; cluster consecutive same request_id so HOLD/CHARGE/RELEASE read as one story. */
+const groups = computed(() => {
+  const out = []
+  for (const item of items.value) {
+    const rid = String(item.request_id || '').trim()
+    const key = rid || `row-${item.id}`
+    const last = out[out.length - 1]
+    if (last && last.request_id === rid && rid) {
+      last.items.push(item)
+      if (item.created_at && (!last.latest_at || item.created_at > last.latest_at)) {
+        last.latest_at = item.created_at
+      }
+    } else {
+      out.push({
+        key: `${key}-${item.id}`,
+        request_id: rid,
+        latest_at: item.created_at,
+        items: [item],
+      })
+    }
+  }
+  for (const g of out) {
+    g.summary = groupSummary(g.items)
+  }
+  return out
+})
+
+function groupSummary(rows) {
+  const types = new Set(rows.map((r) => r.type))
+  if (types.has('CHARGE') || types.has('GIFT_CHARGE') || types.has('BUNDLE_CHARGE')) {
+    const charged = rows
+      .filter((r) => r.type === 'CHARGE' || r.type === 'GIFT_CHARGE' || r.type === 'BUNDLE_CHARGE')
+      .reduce((n, r) => n + Number(r.amount || 0), 0)
+    return `实扣 ${formatMoney(charged)}`
+  }
+  if (types.has('TOPUP')) return '充值'
+  if (types.has('REFUND')) return '退款'
+  return ''
+}
+
 function formatMoney(v) {
   const n = Number(v)
-  if (Number.isFinite(n)) return n.toFixed(4)
-  return String(v || '0.0000')
+  if (!Number.isFinite(n)) return v || '0'
+  if (n === 0) return '0'
+  return n.toFixed(4).replace(/\.?0+$/, '') || '0'
+}
+
+function formatPrice(v) {
+  const n = Number(v)
+  if (!Number.isFinite(n)) return v || '0'
+  if (n === 0) return '0'
+  return n.toFixed(6).replace(/\.?0+$/, '')
+}
+
+function formatCoef(v) {
+  const n = Number(v)
+  if (!Number.isFinite(n)) return v || '1'
+  if (Math.abs(n - 1) < 1e-12) return '1'
+  return n.toFixed(4).replace(/\.?0+$/, '')
+}
+
+function formatInt(v) {
+  const n = Number(v)
+  if (!Number.isFinite(n)) return v ?? '0'
+  return String(Math.trunc(n))
 }
 
 function formatTime(iso) {
@@ -168,12 +271,27 @@ function formatTime(iso) {
   const d = new Date(iso)
   if (Number.isNaN(d.getTime())) return iso
   const pad = (n) => String(n).padStart(2, '0')
-  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
+  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
+function formatClock(iso) {
+  if (!iso) return '—'
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return iso
+  const pad = (n) => String(n).padStart(2, '0')
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
 }
 
 function shortId(id) {
   if (!id) return '—'
   return id.length > 12 ? `${id.slice(0, 8)}…` : id
+}
+
+function tokensLabel(item) {
+  const inn = Number(item.input_tokens) || 0
+  const out = Number(item.output_tokens) || 0
+  if (!inn && !out) return '—'
+  return `${inn} → ${out}`
 }
 
 function typeLabel(type) {
@@ -200,6 +318,12 @@ function amountClass(type) {
   return ''
 }
 
+function anomalyStatus(s) {
+  if (s === 'pending') return '待核'
+  if (s === 'settled') return '已结'
+  return s || '—'
+}
+
 function ratingOf(item) {
   let raw = item?.rating_detail
   if (!raw) return null
@@ -210,6 +334,39 @@ function ratingOf(item) {
   return raw
 }
 
+function coefActive(v) {
+  const n = Number(v)
+  return Number.isFinite(n) && Math.abs(n - 1) > 1e-12
+}
+
+function ratingCard(item) {
+  const doc = ratingOf(item)
+  if (!doc) return null
+  const lines = (doc.lines || []).filter((ln) => Number(ln.quantity) > 0 || Number(ln.list_amount) > 0)
+  const hasCoef = (doc.lines || []).some((ln) => coefActive(ln.tier_coef) || coefActive(ln.time_coef))
+  return {
+    cost_real: doc.cost_real,
+    list_amount: doc.list_amount,
+    list_currency: doc.list_currency,
+    fx_rate: doc.fx_rate,
+    lines,
+    hasCoef,
+  }
+}
+
+function showList(card) {
+  if (!card) return false
+  const a = Number(card.list_amount)
+  const b = Number(card.cost_real)
+  return Number.isFinite(a) && Number.isFinite(b) && Math.abs(a - b) > 1e-12
+}
+
+function showFx(card) {
+  if (!card) return false
+  const n = Number(card.fx_rate)
+  return Number.isFinite(n) && Math.abs(n - 1) > 1e-12
+}
+
 function meterLabel(meter) {
   return {
     input: '输入',
@@ -218,7 +375,12 @@ function meterLabel(meter) {
     cache_write: '缓存写',
     reasoning: '推理',
     tool_call: '工具调用',
+    settlement_gap: '超出预冻结补扣',
   }[meter] || meter || '—'
+}
+
+function toggleRating(id) {
+  openRating[id] = !openRating[id]
 }
 
 function query() {
@@ -239,6 +401,7 @@ async function refresh() {
     items.value = data.items || []
     total.value = data.total || 0
     page.value = data.page || page.value
+    for (const k of Object.keys(openRating)) delete openRating[k]
     if (hasCap('ledger.read')) {
       try { anomalies.value = (await api.listAnomalies()).items || [] } catch { anomalies.value = [] }
     }

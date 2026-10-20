@@ -18,7 +18,7 @@ export const roleHints = {
   ops_readonly: {
     audience: '值班巡检',
     scope: '全平台只读',
-    summary: '能看配置、用量、账单，并试调用。不能改价、签发 API Key、确认充值。确认值班身份后再改绑到运维，不要把写权限补进这个角色。',
+    summary: '能看配置、用量、账单。不能改价、签发 API Key、确认充值，也不能代客试调用。确认值班身份后再改绑到运维，不要把写权限补进这个角色。',
   },
   tenant_admin: {
     audience: '主账号',

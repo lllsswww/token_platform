@@ -1105,3 +1105,60 @@ CREATE TABLE IF NOT EXISTS notify_destination (
   UNIQUE KEY uk_notify_dest (tenant_id, channel),
   CONSTRAINT fk_notify_dest_tenant FOREIGN KEY (tenant_id) REFERENCES tenant (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- Observed cluster inventory. Capacity is reported by a collector; SKU spec is only the slice size.
+CREATE TABLE IF NOT EXISTS cluster_storage (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  cluster_ref VARCHAR(256) NOT NULL,
+  storage_class VARCHAR(128) NOT NULL DEFAULT '',
+  protocol VARCHAR(32) NOT NULL,
+  fabric VARCHAR(16) NOT NULL,
+  network_id VARCHAR(64) NOT NULL DEFAULT '',
+  endpoint VARCHAR(512) NOT NULL DEFAULT '',
+  capacity_total_gb INT NOT NULL DEFAULT 0,
+  capacity_free_gb INT NOT NULL DEFAULT 0,
+  throughput_mbps INT NOT NULL DEFAULT 0,
+  replication INT NOT NULL DEFAULT 1,
+  encrypted TINYINT(1) NOT NULL DEFAULT 0,
+  reachable TINYINT(1) NOT NULL DEFAULT 1,
+  observed_at DATETIME(3) NOT NULL,
+  UNIQUE KEY uk_cluster_storage (cluster_ref, storage_class, protocol),
+  INDEX idx_cluster_storage_obs (cluster_ref, reachable, observed_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS cluster_network (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  cluster_ref VARCHAR(256) NOT NULL,
+  fabric VARCHAR(16) NOT NULL,
+  network_id VARCHAR(64) NOT NULL DEFAULT '',
+  bandwidth_mbps INT NOT NULL DEFAULT 0,
+  healthy TINYINT(1) NOT NULL DEFAULT 1,
+  observed_at DATETIME(3) NOT NULL,
+  UNIQUE KEY uk_cluster_network (cluster_ref, fabric, network_id),
+  INDEX idx_cluster_network_obs (cluster_ref, healthy, observed_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS cluster_gpu (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  cluster_ref VARCHAR(256) NOT NULL,
+  node_name VARCHAR(128) NOT NULL DEFAULT '',
+  device_uuid VARCHAR(128) NOT NULL,
+  model VARCHAR(64) NOT NULL,
+  memory_gb INT NOT NULL DEFAULT 0,
+  status VARCHAR(16) NOT NULL,
+  mig_profile VARCHAR(64) NOT NULL DEFAULT '',
+  observed_at DATETIME(3) NOT NULL,
+  UNIQUE KEY uk_cluster_gpu (cluster_ref, device_uuid),
+  INDEX idx_cluster_gpu_model (cluster_ref, model, status)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS inventory_hold (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  holder VARCHAR(64) NOT NULL,
+  kind VARCHAR(16) NOT NULL,
+  target_id BIGINT NOT NULL,
+  amount INT NOT NULL,
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  UNIQUE KEY uk_inventory_hold (holder, kind),
+  INDEX idx_inventory_hold_target (kind, target_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

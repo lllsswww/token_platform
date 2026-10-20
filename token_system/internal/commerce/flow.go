@@ -76,6 +76,20 @@ func (s *Service) SyncPayment(ctx context.Context, paymentNo string) (Payment, e
 	return s.HandlePaid(ctx, pay.PaymentNo, firstNonEmpty(result.PSPTxnID, pay.PSPTxnID))
 }
 
+// finishPayment settles a payment. Sandbox marks it paid immediately; live mode asks the channel.
+func (s *Service) finishPayment(ctx context.Context, paymentNo string) error {
+	var err error
+	if s != nil && s.Sandbox {
+		_, err = s.SandboxPay(ctx, paymentNo)
+	} else {
+		_, err = s.SyncPayment(ctx, paymentNo)
+	}
+	if errors.Is(err, ErrPaymentIdempotentReplay) {
+		return nil
+	}
+	return err
+}
+
 func (s *Service) SandboxPay(ctx context.Context, paymentNo string) (Payment, error) {
 	if s == nil || !s.Sandbox {
 		return Payment{}, ErrNotFound
@@ -171,6 +185,9 @@ func (s *Service) HandlePaid(ctx context.Context, paymentNo, pspTxnID string) (P
 			return Payment{}, wrapNotFound(err)
 		}
 		order = o
+		if o.Status == OrderClosed || pay.Status == PayFailed {
+			return Payment{}, ErrOrderStatusInvalid
+		}
 		amount = balanceAmount(o)
 		if err := s.settlePaymentTx(ctx, tx, pay, o.TenantID, amount, settleExtra{PSPTxnID: pspTxnID}); err != nil {
 			return Payment{}, err

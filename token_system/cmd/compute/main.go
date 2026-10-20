@@ -12,6 +12,7 @@ import (
 
 	"token_system/internal/appconf"
 	"token_system/internal/compute"
+	"token_system/internal/inventory"
 	"token_system/internal/store"
 )
 
@@ -50,10 +51,11 @@ func main() {
 	go reaper.Run(ctx)
 
 	api := &compute.HTTPAPI{
-		Alloc:    alloc,
-		Book:     st,
-		Reporter: reporter,
-		Cluster:  "local",
+		Alloc:     alloc,
+		Book:      st,
+		Reporter:  reporter,
+		Cluster:   "local",
+		Inventory: &inventory.DB{SQL: st.DB},
 	}
 	hs := &http.Server{
 		Addr:              cfg.ComputeAddr,
