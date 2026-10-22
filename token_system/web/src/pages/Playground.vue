@@ -326,7 +326,7 @@ async function send() {
         if (code === 'INSUFFICIENT_BALANCE') error.value = '余额不足，请求未转发。请先到充值页入账。'
         else if (code === 'CREDIT_LIMIT_EXCEEDED') error.value = '后付费信用额度不足，请求未转发。'
         else if (code === 'TENANT_INACTIVE') error.value = '租户已停用或欠费停用，请求未进入 Freeze。'
-        else if (code === 'PRICE_UNAVAILABLE') error.value = '该模型还没有已发布的价格，请先到价格页发布。'
+        else if (code === 'PRICE_UNAVAILABLE') error.value = '该模型还没有已发布的价格。'
         else if (code === 'AGENT_STEP_LIMITED') error.value = 'Agent 超过步数上限，已停止。到 Agent 页调大 max_steps。'
         else if (code === 'KNOWLEDGE_BASE_UNAVAILABLE') error.value = '知识库未就绪或检索失败。请先把文档索引到「就绪」。'
         else if (code === 'VALIDATION_ERROR') error.value = data.error.message || '参数超出校验规则，请求未转发。'

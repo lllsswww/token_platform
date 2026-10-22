@@ -384,10 +384,10 @@ func actionFor(typ string) (Action, bool) {
 	case TypeGrace, TypeSuspended:
 		return Action{
 			Label: "去充值", Path: "/recharges", Cap: "recharge.read",
-			Alt: &Action{Label: "查看账单", Path: "/bills", Cap: "bill.read"},
+			Alt: &Action{Label: "查看账单", Path: "/billing-details?section=bills", Cap: "bill.read"},
 		}, true
 	case TypeBillIssued, TypeRestored:
-		return Action{Label: "查看账单", Path: "/bills", Cap: "bill.read"}, true
+		return Action{Label: "查看账单", Path: "/billing-details?section=bills", Cap: "bill.read"}, true
 	case TypeRecharge:
 		return Action{Label: "查看充值", Path: "/recharges", Cap: "recharge.read"}, true
 	case TypeProvisionFailed:

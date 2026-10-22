@@ -450,9 +450,25 @@ func queryFilter(r *http.Request) ListFilter {
 		Type:      strings.TrimSpace(q.Get("type")),
 		Status:    strings.TrimSpace(q.Get("status")),
 		Model:     strings.TrimSpace(q.Get("model")),
+		From:      parseFilterTime(q.Get("from")),
+		To:        parseFilterTime(q.Get("to")),
 		Page:      page,
 		PageSize:  size,
 	}
+}
+
+func parseFilterTime(raw string) time.Time {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return time.Time{}
+	}
+	if t, err := time.Parse(time.RFC3339Nano, raw); err == nil {
+		return t
+	}
+	if t, err := time.Parse(time.RFC3339, raw); err == nil {
+		return t
+	}
+	return time.Time{}
 }
 
 func (h *HTTPAPI) charges(w http.ResponseWriter, r *http.Request) {

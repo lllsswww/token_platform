@@ -116,6 +116,9 @@ func main() {
 	if rdb != nil {
 		com.Tokens = tokenstore.NewInvalidator(tokenstore.NewRedisCache(rdb, cfg.TokenCacheTTL, cfg.TokenRevokedTTL))
 	}
+	if err := com.RepairStatementArrears(ctx); err != nil {
+		log.Printf("billing statement repair: %v", err)
+	}
 
 	go (&billing.Sweeper{Svc: svc, RDB: rdb, HoldTTL: cfg.HoldTTL, Lease: ha.Lease{RDB: rdb, Name: "billing-sweeper", TTL: 12 * time.Second}}).Run(ctx)
 	go (&commerce.Job{Svc: com, RDB: rdb, Interval: cfg.BillJobInterval, Lease: ha.Lease{RDB: rdb, Name: "billing-job", TTL: 2 * time.Minute}}).Run(ctx)

@@ -53,19 +53,33 @@ $services = @(
   @{ Name = 'aiplatform';   Port = 8085 }
 )
 
+# go run drops the binary in the user go-build cache, which Application Control blocks.
+# Build into bin/ (gitignored) and start that exe instead.
+$bin = Join-Path $Root 'bin'
+New-Item -ItemType Directory -Force -Path $bin | Out-Null
+
 Write-Host '==> go services'
-foreach ($s in $services) {
-  if ($Force -and (Test-PortListen $s.Port)) {
-    Stop-PortListeners $s.Port
-    Start-Sleep -Milliseconds 400
-    Write-Host ("[stop] {0} :{1}" -f $s.Name, $s.Port)
+Push-Location $Root
+try {
+  foreach ($s in $services) {
+    if ($Force -and (Test-PortListen $s.Port)) {
+      Stop-PortListeners $s.Port
+      Start-Sleep -Milliseconds 400
+      Write-Host ("[stop] {0} :{1}" -f $s.Name, $s.Port)
+    }
+    if (Test-PortListen $s.Port) {
+      Write-Host ("[skip] {0} :{1} already listening" -f $s.Name, $s.Port)
+      continue
+    }
+    $exe = Join-Path $bin "$($s.Name).exe"
+    & go build -o $exe "./cmd/$($s.Name)"
+    if ($LASTEXITCODE -ne 0) { throw "go build $($s.Name) failed (exit $LASTEXITCODE)" }
+    $errLog = Join-Path $bin "$($s.Name).err.log"
+    Start-Process -FilePath $exe -WorkingDirectory $Root -WindowStyle Hidden -RedirectStandardError $errLog
+    Write-Host ("[start] {0} :{1}" -f $s.Name, $s.Port)
   }
-  if (Test-PortListen $s.Port) {
-    Write-Host ("[skip] {0} :{1} already listening" -f $s.Name, $s.Port)
-    continue
-  }
-  Start-Process go -ArgumentList "run ./cmd/$($s.Name)" -WorkingDirectory $Root -WindowStyle Hidden
-  Write-Host ("[start] {0} :{1}" -f $s.Name, $s.Port)
+} finally {
+  Pop-Location
 }
 
 Write-Host '==> web :5173'

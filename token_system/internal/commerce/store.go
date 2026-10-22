@@ -19,6 +19,18 @@ func NewStore(db *sql.DB) *Store {
 	return &Store{DB: db}
 }
 
+func (s *Store) TenantBillingMode(ctx context.Context, tenantID int64) (string, error) {
+	var mode sql.NullString
+	err := s.DB.QueryRowContext(ctx, `SELECT billing_mode FROM tenant WHERE id = ?`, tenantID).Scan(&mode)
+	if err != nil {
+		return "", err
+	}
+	if !mode.Valid || strings.TrimSpace(mode.String) == "" {
+		return "prepaid", nil
+	}
+	return strings.ToLower(strings.TrimSpace(mode.String)), nil
+}
+
 func (s *Store) TenantCurrency(ctx context.Context, tenantID int64) (string, error) {
 	var cur sql.NullString
 	err := s.DB.QueryRowContext(ctx, `SELECT settlement_currency FROM tenant WHERE id = ?`, tenantID).Scan(&cur)
@@ -188,6 +200,14 @@ func (s *Store) ListOrders(ctx context.Context, f ListFilter) ([]Order, int, err
 	if f.Status != "" {
 		where = append(where, "o.status = ?")
 		args = append(args, f.Status)
+	}
+	if !f.From.IsZero() {
+		where = append(where, "o.created_at >= ?")
+		args = append(args, f.From.UTC())
+	}
+	if !f.To.IsZero() {
+		where = append(where, "o.created_at <= ?")
+		args = append(args, f.To.UTC())
 	}
 	clause := strings.Join(where, " AND ")
 	var total int
@@ -481,11 +501,27 @@ func (s *Store) MarkBillOverdue(ctx context.Context, billNo string, at time.Time
 	return err
 }
 
+const receivableBillWhere = `
+	b.status IN (?, ?, ?)
+	AND b.due_at IS NOT NULL
+	AND b.paid_at IS NULL
+	AND IFNULL(t.billing_mode, 'prepaid') = 'postpay'
+	AND b.total_amount - IFNULL(a.credited, 0) > 0`
+
+const receivableBillFrom = `
+	FROM billing_record b
+	JOIN tenant t ON t.id = b.tenant_id
+	LEFT JOIN (
+		SELECT bill_no, COALESCE(SUM(amount), 0) AS credited
+		FROM billing_adjustment
+		GROUP BY bill_no
+	) a ON a.bill_no = b.bill_no`
+
 func (s *Store) ListUnpaidIssuedBills(ctx context.Context) ([]UnpaidBill, error) {
 	rows, err := s.DB.QueryContext(ctx, `
-		SELECT bill_no, tenant_id, due_at, status
-		FROM billing_record
-		WHERE status IN (?, ?, ?) AND due_at IS NOT NULL AND paid_at IS NULL`,
+		SELECT b.bill_no, b.tenant_id, b.due_at, b.status
+		`+receivableBillFrom+`
+		WHERE `+receivableBillWhere,
 		BillBilled, BillIssued, BillOverdue)
 	if err != nil {
 		return nil, err
@@ -519,10 +555,66 @@ func (s *Store) LatestBillNo(ctx context.Context, tenantID int64) (string, error
 func (s *Store) CountUnpaidOverdue(ctx context.Context, tenantID int64, now time.Time) (int, error) {
 	var n int
 	err := s.DB.QueryRowContext(ctx, `
-		SELECT COUNT(*) FROM billing_record
-		WHERE tenant_id = ? AND status IN (?, ?, ?) AND paid_at IS NULL AND due_at IS NOT NULL AND due_at < ?`,
-		tenantID, BillBilled, BillIssued, BillOverdue, now).Scan(&n)
+		SELECT COUNT(*)
+		`+receivableBillFrom+`
+		WHERE b.tenant_id = ? AND b.due_at < ? AND `+receivableBillWhere,
+		tenantID, now, BillBilled, BillIssued, BillOverdue).Scan(&n)
 	return n, err
+}
+
+func (s *Store) ReleaseNonReceivableBills(ctx context.Context) (int64, error) {
+	res, err := s.DB.ExecContext(ctx, `
+		UPDATE billing_record b
+		JOIN tenant t ON t.id = b.tenant_id
+		LEFT JOIN (
+			SELECT bill_no, COALESCE(SUM(amount), 0) AS credited
+			FROM billing_adjustment
+			GROUP BY bill_no
+		) a ON a.bill_no = b.bill_no
+		SET b.status = IF(b.status = ?, ?, b.status),
+		    b.due_at = NULL,
+		    b.overdue_at = NULL
+		WHERE b.paid_at IS NULL
+		  AND b.status IN (?, ?, ?)
+		  AND (
+		    IFNULL(t.billing_mode, 'prepaid') <> 'postpay'
+		    OR b.total_amount - IFNULL(a.credited, 0) <= 0
+		  )`,
+		BillOverdue, BillBilled, BillBilled, BillIssued, BillOverdue)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
+}
+
+func (s *Store) ReleaseStatementBill(ctx context.Context, billNo string) error {
+	_, err := s.DB.ExecContext(ctx, `
+		UPDATE billing_record
+		SET status = IF(status = ?, ?, status), due_at = NULL, overdue_at = NULL
+		WHERE bill_no = ? AND paid_at IS NULL AND status IN (?, ?, ?)`,
+		BillOverdue, BillBilled, billNo, BillBilled, BillIssued, BillOverdue)
+	return err
+}
+
+func (s *Store) ListArrearsTenantIDs(ctx context.Context) ([]int64, error) {
+	rows, err := s.DB.QueryContext(ctx, `
+		SELECT id FROM tenant
+		WHERE status IN (?, ?) AND status_reason = ?`,
+		TenantGracePeriod, TenantSuspended, ReasonArrears)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]int64, 0)
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
 }
 
 func (s *Store) GetTenantArrears(ctx context.Context, tenantID int64) (TenantArrearsState, error) {

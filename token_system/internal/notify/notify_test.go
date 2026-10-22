@@ -123,7 +123,7 @@ func TestWaveEventsDedupAndCopy(t *testing.T) {
 		t.Fatal("no cap means no button")
 	}
 	act, ok := PickAction(TypeGrace, func(code string) bool { return code == "bill.read" })
-	if !ok || act.Path != "/bills" {
+	if !ok || act.Path != "/billing-details?section=bills" {
 		t.Fatalf("fallback action %+v", act)
 	}
 	pay, ok := PickAction(TypeGrace, func(code string) bool { return code == "recharge.read" })

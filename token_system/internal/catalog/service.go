@@ -80,7 +80,7 @@ func (s *Service) ListCatalog(ctx context.Context, resourceType, status string) 
 		if p, ok := prices[items[i].SKUCode]; ok {
 			items[i].Price = &p
 		} else {
-			items[i].Price = &DisplayPrice{HasPublished: false, BillingMode: items[i].BillingMode, PriceHint: "尚未发布价格，改价请到价格页"}
+			items[i].Price = &DisplayPrice{HasPublished: false, BillingMode: items[i].BillingMode, PriceHint: "尚未发布价格"}
 		}
 		items[i].Inventory = s.inventoryOf(ctx, items[i])
 		s.attachSKURefs(ctx, &items[i])

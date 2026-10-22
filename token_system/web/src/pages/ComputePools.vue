@@ -3,7 +3,7 @@
     <article class="hero-card">
       <div class="stat-kicker">GPU 余量</div>
       <div class="hero-money">{{ totalAvailable }}<span class="stat-den"> / {{ totalCapacity }}</span></div>
-      <p class="muted tiny">已占用 {{ totalUsed }} 张。单价不在池上，只走价格页。</p>
+      <p class="muted tiny">已占用 {{ totalUsed }} 张。单价不在池上。</p>
     </article>
     <article class="hero-card">
       <div class="stat-kicker">节点</div>

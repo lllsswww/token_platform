@@ -1,19 +1,19 @@
 <template>
   <section class="hero-row">
     <article class="hero-card">
-      <div class="stat-kicker">{{ portal ? '待付合计' : '本期应付（已出账未付）' }}</div>
+      <div class="stat-kicker">{{ portal ? '待付合计' : '后付待收' }}</div>
       <div class="hero-money amt-frozen">{{ formatMoney(payableSum) }}</div>
-      <p v-if="!portal" class="muted tiny">由 CHARGE 汇总，不可手填。</p>
+      <p class="muted tiny">{{ portal ? '预付在调用时已经扣款。这里只剩后付还要付的金额。' : '只统计后付、红字之后还要收的金额。预付账单用来核对。' }}</p>
     </article>
     <article class="hero-card">
       <div class="stat-kicker">{{ portal ? '账单数' : '已出账张数' }}</div>
       <div class="hero-money">{{ billedCount }}</div>
-      <p v-if="!portal" class="muted tiny">红字调整不改已出账金额。</p>
+      <p v-if="!portal" class="muted tiny">预付和后付都算在内。红字不改已经出账的金额。</p>
     </article>
     <article class="hero-card">
       <div class="stat-kicker">对账异常</div>
       <div class="hero-money" :class="{ 'amt-frozen': mismatchCount }">{{ mismatchCount }}</div>
-      <p class="muted tiny">{{ portal ? '需人工核对真差异' : '真差异开工单；出账后新增消费标为 drifted，不改账。' }}</p>
+      <p class="muted tiny">{{ portal ? '金额对不上时需要人工看一下。' : '金额对不上会开工单。出账之后新产生的消费只做标记，不改这张账单。' }}</p>
     </article>
   </section>
 
@@ -42,7 +42,7 @@
           <input v-else v-model="form.period" type="month" required />
         </div>
       </div>
-      <p class="muted tiny" style="margin-top:10px;">{{ cycleHint(selectedCycle) }} 正式出账仅允许<strong>已结束</strong>账期（对齐云厂商次月出账）；未关账期返回 PERIOD_NOT_CLOSED。完整账期仍会自动扫。</p>
+      <p class="muted tiny" style="margin-top:10px;">{{ cycleHint(selectedCycle) }} 只能给已经结束的账期出账。还没结束的账期会拒绝。后台仍会自动扫已经结束的账期。</p>
       <div class="actions" style="margin-top: 14px;">
         <button class="btn" type="submit" :disabled="saving">按账期出账</button>
       </div>
@@ -51,16 +51,16 @@
 
     <div class="bill-list">
       <article v-if="!loading && items.length === 0" class="empty-board" style="padding: 28px 8px;">
-        <p class="lead">{{ portal ? '还没有账单。' : '还没有账单。有 CHARGE 后按账期出账。' }}</p>
+        <p class="lead">{{ portal ? '还没有账单。' : '还没有账单。账期结束后，有扣费才会出账。' }}</p>
       </article>
       <article v-for="row in items" :key="row.bill_no" class="bill-card" :class="{ open: open === row.bill_no }">
         <header class="bill-card-head" @click="toggle(row)">
           <div>
             <div class="account-name">{{ cycleLabel(row.billing_cycle) }} {{ row.period_label }} · {{ row.tenant_name || ('租户 #' + row.tenant_id) }}</div>
-            <div class="muted tiny mono">{{ row.bill_no }}{{ row.due_at ? ' · 到期 ' + formatTime(row.due_at) : '' }}</div>
+            <div class="muted tiny mono">{{ row.bill_no }}<template v-if="showDue(row)"> · 到期 {{ formatTime(row.due_at) }}</template></div>
           </div>
           <div class="bill-head-meta">
-            <span class="badge" :class="statusClass(row.status)">{{ statusLabel(row.status, row) }}</span>
+            <span class="badge" :class="statusClass(row)">{{ statusLabel(row.status, row) }}</span>
             <span class="badge" :class="reconBadgeClass(row.reconciliation_status)">
               {{ reconLabel(row.reconciliation_status) }}
             </span>
@@ -270,6 +270,7 @@ import { hasCap, isTenantScope, session } from '../auth'
 import Can from '../components/Can.vue'
 import TenantSelect from '../components/TenantSelect.vue'
 import { cycleHint, cycleLabel, defaultPeriod, quarterOptions } from '../billing-cycle'
+import { isReceivable, receivableAmount } from '../dashboard-util'
 
 const items = ref([])
 const tenants = ref([])
@@ -296,13 +297,17 @@ const selectedCycle = computed(() => {
   return hit?.billing_cycle || 'monthly'
 })
 const quarters = computed(() => quarterOptions())
-const payableSum = computed(() => items.value.filter((x) => x.status === 'billed' || x.status === 'overdue' || x.status === 'issued').reduce((n, x) => n + Number(x.total_amount || 0), 0))
+const payableSum = computed(() => items.value.filter(isReceivable).reduce((n, row) => n + receivableAmount(row), 0))
 const billedCount = computed(() => items.value.filter((x) => x.status !== 'unbilled').length)
 const mismatchCount = computed(() => items.value.filter((x) => x.reconciliation_status === 'mismatched').length)
 
 watch(selectedCycle, (cycle) => {
   form.period = defaultPeriod(cycle)
 })
+
+function showDue(row) {
+  return !!row?.due_at && String(row.billing_mode || 'prepaid').toLowerCase() === 'postpay' && receivableAmount(row) > 0
+}
 
 function formatMoney(v) {
   const n = Number(v)
@@ -398,15 +403,16 @@ function meterLabel(meter) {
 }
 function statusLabel(s, row) {
   if (s === 'paid') return row?.billing_mode === 'postpay' ? '已收款' : '已核对'
-  if (s === 'overdue') return '逾期'
-  if (s === 'billed' || s === 'issued') return '已出账'
+  if (s === 'overdue' && isReceivable(row)) return '逾期'
+  if (s === 'billed' || s === 'issued' || s === 'overdue') return '已出账'
   return '未出账'
 }
 
-function statusClass(s) {
+function statusClass(row) {
+  const s = row?.status
   if (s === 'paid') return 'on'
-  if (s === 'overdue') return 'danger-badge'
-  if (s === 'billed' || s === 'issued') return 'tone-available'
+  if (s === 'overdue' && isReceivable(row)) return 'danger-badge'
+  if (s === 'billed' || s === 'issued' || s === 'overdue') return 'tone-available'
   return 'off'
 }
 

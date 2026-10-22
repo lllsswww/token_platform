@@ -109,8 +109,21 @@ export function pickCurrentBill(items) {
 
 export const payableStatuses = ['billed', 'overdue', 'issued']
 
+export function receivableAmount(row) {
+  const total = Number(row?.total_amount) || 0
+  const credit = Number(row?.adjustment_total) || 0
+  return Math.max(0, total - credit)
+}
+
+export function isReceivable(row) {
+  if (!row || row.paid_at) return false
+  if (String(row.billing_mode || 'prepaid').toLowerCase() !== 'postpay') return false
+  if (!payableStatuses.includes(row.status)) return false
+  return receivableAmount(row) > 0
+}
+
 export function payableBill(row) {
-  return row && payableStatuses.includes(row.status)
+  return isReceivable(row)
 }
 
 export async function collectStatus(listFn, statuses, pageSize = 100) {

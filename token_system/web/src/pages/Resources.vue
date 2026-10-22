@@ -1,6 +1,6 @@
 <template>
   <section class="card">
-    <p class="lead tight">开通成功后的实例。释放后 GPU 卡退回计算池，绑定一并停用。下架目录不会自动释放这里的实例。订单不退款。</p>
+    <p class="lead tight">开通成功后的实例。释放后 GPU 卡退回计算池，绑定一并停用。在商品广场下架不会自动释放这里的实例。订单不退款。</p>
     <div v-if="error" class="alert err">{{ error }}</div>
     <div v-if="notice" class="alert ok">{{ notice }}</div>
     <div class="toolbar">
@@ -26,7 +26,7 @@
       <router-link class="usage-link" to="/provisioning">开通任务</router-link>
     </div>
     <div v-if="!items.length" class="empty-board" style="padding:28px 8px;">
-      <p class="lead">{{ statusFilter === 'RUNNING' ? '没有运行中的资源。已释放的实例在状态下拉里选「已释放」或「全部」。' : '还没有资源。先到目录下单 GPU 或 Token 能力，支付后会自动出现在这里。' }}</p>
+      <p class="lead">{{ statusFilter === 'RUNNING' ? '没有运行中的资源。已释放的实例在状态下拉里选「已释放」或「全部」。' : '还没有资源。先到商品广场下单 GPU 或 Token 能力，支付后会自动出现在这里。' }}</p>
     </div>
     <div class="sku-grid">
       <article v-for="item in items" :key="item.instance_id" class="sku-card" :class="{ off: item.status === 'RELEASED' }">
@@ -43,7 +43,7 @@
           <span v-for="b in item.bindings" :key="b.id" class="bind-node">{{ b.bind_type }} → {{ shortId(b.bind_instance_id) }}</span>
         </div>
         <p class="muted tiny">开通 {{ item.provisioning_id }}</p>
-        <p v-if="item.status === 'RELEASED'" class="muted tiny">已释放。这里没有删除按钮，回到目录即可删除对应 SKU。</p>
+        <p v-if="item.status === 'RELEASED'" class="muted tiny">已释放。这里没有删除按钮，回到商品广场即可删除对应商品。</p>
         <div class="actions" style="margin-top:auto; justify-content:flex-start;">
           <Can cap="provisioning.release">
             <button

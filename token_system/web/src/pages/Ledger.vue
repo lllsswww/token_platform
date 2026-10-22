@@ -22,6 +22,14 @@
           <option value="REFUND">退款</option>
         </select>
       </label>
+      <label>
+        开始时间
+        <input v-model="filters.from" type="datetime-local" />
+      </label>
+      <label>
+        结束时间
+        <input v-model="filters.to" type="datetime-local" />
+      </label>
       <label class="filter-span">
         请求号
         <input v-model="filters.request_id" class="mono" placeholder="完整 request_id" />
@@ -33,7 +41,7 @@
     </form>
 
     <div v-if="!loading && !groups.length" class="empty-board" style="padding: 20px 8px;">
-      <p class="lead">还没有流水。</p>
+      <p class="lead">{{ timeFiltered ? '这段时间没有流水。' : '还没有流水。' }}</p>
     </div>
 
     <div v-else class="ledger-groups">
@@ -93,9 +101,9 @@
                   <td colspan="5">
                     <div class="ledger-rating-panel">
                       <p class="ledger-rating-sum muted tiny">
-                        实扣 <strong class="money">{{ formatMoney(ratingCard(item).cost_real) }}</strong>
+                        实扣 <strong class="money">{{ formatLineMoney(ratingCard(item).cost_real) }}</strong>
                         <template v-if="showList(ratingCard(item))">
-                          · 标价 {{ formatMoney(ratingCard(item).list_amount) }}
+                          · 标价 {{ formatLineMoney(ratingCard(item).list_amount) }}
                         </template>
                         <template v-if="showFx(ratingCard(item))">
                           · 汇率 {{ formatCoef(ratingCard(item).fx_rate) }}
@@ -117,10 +125,18 @@
                           <tr v-for="(ln, i) in ratingCard(item).lines" :key="item.id + '-ln-' + i">
                             <td>{{ meterLabel(ln.meter) }}</td>
                             <td class="num mono">{{ formatInt(ln.quantity) }}</td>
-                            <td class="num mono">{{ formatPrice(ln.unit_price) }}</td>
+                            <td class="num mono">{{ unitPriceLabel(ln) }}</td>
                             <td v-if="ratingCard(item).hasCoef" class="num mono">{{ formatCoef(ln.tier_coef) }}</td>
                             <td v-if="ratingCard(item).hasCoef" class="num mono">{{ formatCoef(ln.time_coef) }}</td>
-                            <td class="num money">{{ formatMoney(ln.list_amount) }}</td>
+                            <td class="num money">{{ formatLineMoney(ln.list_amount) }}</td>
+                          </tr>
+                          <tr v-if="ratingCard(item).lines.length" class="ledger-rating-total">
+                            <td>合计</td>
+                            <td></td>
+                            <td></td>
+                            <td v-if="ratingCard(item).hasCoef"></td>
+                            <td v-if="ratingCard(item).hasCoef"></td>
+                            <td class="num money">{{ formatLineMoney(ratingCard(item).subtotal) }}</td>
                           </tr>
                           <tr v-if="!ratingCard(item).lines.length">
                             <td :colspan="ratingCard(item).hasCoef ? 6 : 4" class="muted">无有效计费量</td>
@@ -179,6 +195,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { api } from '../api'
 import { hasCap, isTenantScope, session } from '../auth'
+import { toMillionPrice } from '../token-price'
 import TenantSelect from '../components/TenantSelect.vue'
 
 const route = useRoute()
@@ -191,9 +208,10 @@ const pageSize = 20
 const loading = ref(false)
 const error = ref('')
 const openRating = reactive({})
-const filters = reactive({ tenant_id: '', type: '', request_id: '' })
+const filters = reactive({ tenant_id: '', type: '', request_id: '', from: '', to: '' })
 
 const portal = computed(() => isTenantScope())
+const timeFiltered = computed(() => !!(filters.from || filters.to))
 const canPickTenant = computed(() => hasCap('tenant.read') && session.data_scope?.type !== 'tenant')
 const canUsage = computed(() => hasCap('usage.read'))
 const pages = computed(() => Math.max(1, Math.ceil(total.value / pageSize)))
@@ -250,6 +268,24 @@ function formatPrice(v) {
   if (!Number.isFinite(n)) return v || '0'
   if (n === 0) return '0'
   return n.toFixed(6).replace(/\.?0+$/, '')
+}
+
+function formatLineMoney(v) {
+  const n = Number(v)
+  if (!Number.isFinite(n)) return '0.00'
+  const trimmed = n.toFixed(8).replace(/0+$/, '').replace(/\.$/, '')
+  const dot = trimmed.indexOf('.')
+  const frac = dot < 0 ? '' : trimmed.slice(dot + 1)
+  if (frac.length >= 2) return trimmed
+  const whole = dot < 0 ? trimmed : trimmed.slice(0, dot)
+  return `${whole}.${frac.padEnd(2, '0')}`
+}
+
+function unitPriceLabel(ln) {
+  const unit = ln?.unit || '1k_tokens'
+  if (unit === '1k_tokens') return `${toMillionPrice(ln.unit_price) || '0'} 元/百万 tokens`
+  if (unit === 'count') return `${formatPrice(ln.unit_price)} 元/次`
+  return `${formatLineMoney(ln.unit_price)} 元`
 }
 
 function formatCoef(v) {
@@ -343,6 +379,7 @@ function ratingCard(item) {
   if (!doc) return null
   const lines = (doc.lines || []).filter((ln) => Number(ln.quantity) > 0 || Number(ln.list_amount) > 0)
   const hasCoef = (doc.lines || []).some((ln) => coefActive(ln.tier_coef) || coefActive(ln.time_coef))
+  const subtotal = Math.round(lines.reduce((n, ln) => n + (Number(ln.list_amount) || 0), 0) * 1e8) / 1e8
   return {
     cost_real: doc.cost_real,
     list_amount: doc.list_amount,
@@ -350,6 +387,7 @@ function ratingCard(item) {
     fx_rate: doc.fx_rate,
     lines,
     hasCoef,
+    subtotal,
   }
 }
 
@@ -382,6 +420,13 @@ function toggleRating(id) {
   openRating[id] = !openRating[id]
 }
 
+function toRFC3339(local) {
+  if (!local) return ''
+  const d = new Date(local)
+  if (Number.isNaN(d.getTime())) return ''
+  return d.toISOString()
+}
+
 function query() {
   const q = new URLSearchParams()
   q.set('page', String(page.value))
@@ -389,6 +434,10 @@ function query() {
   if (filters.tenant_id) q.set('tenant_id', filters.tenant_id)
   if (filters.type) q.set('type', filters.type)
   if (filters.request_id.trim()) q.set('request_id', filters.request_id.trim())
+  const from = toRFC3339(filters.from)
+  const to = toRFC3339(filters.to)
+  if (from) q.set('from', from)
+  if (to) q.set('to', to)
   return q.toString()
 }
 
@@ -420,6 +469,8 @@ function reset() {
   filters.tenant_id = ''
   filters.type = ''
   filters.request_id = ''
+  filters.from = ''
+  filters.to = ''
   page.value = 1
   refresh()
 }

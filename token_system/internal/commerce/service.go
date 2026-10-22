@@ -797,6 +797,10 @@ func (s *Service) GenerateBill(ctx context.Context, in GenerateBillIn) (Bill, er
 		status = BillUnbilled
 	}
 	total := tokenCost.Add(computeCost).Add(storageCost).Add(networkCost)
+	mode, err := s.Store.TenantBillingMode(ctx, in.TenantID)
+	if err != nil {
+		return Bill{}, wrapNotFound(err)
+	}
 	b := Bill{
 		BillNo:               billNo(in.TenantID, start, cycle),
 		TenantID:             in.TenantID,
@@ -812,9 +816,10 @@ func (s *Service) GenerateBill(ctx context.Context, in GenerateBillIn) (Bill, er
 		Status:               status,
 		ReconciliationStatus: ReconPending,
 		InvoiceStatus:        invoiceForStatus(status),
+		BillingMode:          mode,
 		Lines:                make([]BillLine, 0, len(byModel)),
 	}
-	if status == BillBilled {
+	if status == BillBilled && billNeedsCollection(mode, total) {
 		due := s.now().Add(time.Duration(s.dueDays()) * 24 * time.Hour)
 		b.DueAt = due
 		b.HasDue = true
@@ -1094,7 +1099,12 @@ func (s *Service) attachRatings(ctx context.Context, b *Bill) {
 }
 
 func billNeedsCollection(mode string, total decimal.Decimal) bool {
-	return strings.EqualFold(strings.TrimSpace(mode), "postpay") && total.GreaterThan(decimal.Zero)
+	return billCollects(mode, total, decimal.Zero)
+}
+
+// billCollects is the only receivable test: postpay, and still something to collect after red letters.
+func billCollects(mode string, total, credited decimal.Decimal) bool {
+	return strings.EqualFold(strings.TrimSpace(mode), "postpay") && netDue(total, credited).GreaterThan(decimal.Zero)
 }
 
 func (s *Service) CollectBill(ctx context.Context, billNo, psp string) (Payment, error) {

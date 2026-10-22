@@ -412,6 +412,8 @@ type ListFilter struct {
 	Type      string
 	Status    string
 	Model     string
+	From      time.Time
+	To        time.Time
 	Page      int
 	PageSize  int
 }

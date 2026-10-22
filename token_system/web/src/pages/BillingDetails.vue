@@ -1,145 +1,351 @@
 <template>
-  <section class="card">
-    <form class="filter-board" @submit.prevent="query">
-      <label>
-        统计口径
-        <select v-model="grain">
-          <option value="day">按天（本地自然日）</option>
+  <div class="bill-hub">
+    <div class="asset-tabs bill-sections" role="tablist">
+      <button v-if="canUsage" type="button" :class="{ on: section === 'usage' }" @click="openSection('usage')">用量</button>
+      <button v-if="canOrders" type="button" :class="{ on: section === 'orders' }" @click="openSection('orders')">订单</button>
+      <button v-if="canLedger" type="button" :class="{ on: section === 'ledger' }" @click="openSection('ledger')">流水</button>
+      <button v-if="canBills" type="button" :class="{ on: section === 'bills' }" @click="openSection('bills')">账单</button>
+      <button v-if="canInvoices" type="button" :class="{ on: section === 'invoices' }" @click="openSection('invoices')">发票</button>
+    </div>
+    <p v-if="section !== 'usage'" class="muted tiny bill-section-note">{{ sectionNote }}</p>
+
+    <section v-if="section === 'usage'" class="bill-usage">
+      <form class="bill-toolbar" @submit.prevent="query">
+        <select v-model="grain" aria-label="统计口径">
+          <option value="day">按天</option>
         </select>
-      </label>
-      <label>
-        开始
-        <input v-model="from" type="date" required />
-      </label>
-      <label>
-        结束
-        <input v-model="to" type="date" required />
-      </label>
-      <label>
-        产品
-        <input v-model="product" placeholder="模型名称，可空" />
-      </label>
-      <label>
-        计费项
-        <select v-model="meter">
-          <option value="all">全部</option>
+        <div class="bill-range">
+          <input v-model="from" type="date" required aria-label="开始日期" />
+          <span class="bill-range-sep" aria-hidden="true">—</span>
+          <input v-model="to" type="date" required aria-label="结束日期" />
+        </div>
+        <input v-model="product" class="bill-product" placeholder="模型或商品，可空" aria-label="产品" autocomplete="off" />
+        <select v-if="showMeter" v-model="meter" aria-label="计量">
+          <option value="all">全部计量</option>
           <option value="input">输入</option>
           <option value="output">输出</option>
         </select>
-      </label>
-      <div class="filter-actions">
-        <button class="btn" type="submit" :disabled="loading">查询</button>
-        <button class="btn secondary" type="button" :disabled="!queried || !rows.length" @click="exportCsv">导出</button>
-        <router-link class="usage-link" to="/ledger">查看变动记录</router-link>
+        <select v-model="kind" aria-label="计费项">
+          <option value="all">全部计费项</option>
+          <option value="token">Token</option>
+          <option value="compute">算力</option>
+          <option value="storage">存储</option>
+          <option value="network">网络</option>
+        </select>
+        <button class="btn" type="submit" :disabled="loading">{{ loading ? '查询中…' : '查询' }}</button>
+      </form>
+
+      <div class="bill-formula" aria-label="账单金额计算公式">
+        <div class="bill-term is-total">
+          <span class="bill-label">账单金额</span>
+          <span class="bill-amt">¥ {{ money(displayTotals.bill) }}</span>
+        </div>
+        <span class="bill-op" aria-hidden="true">=</span>
+        <div class="bill-term">
+          <span class="bill-label">计费金额</span>
+          <span class="bill-amt">¥ {{ money(displayTotals.gross) }}</span>
+        </div>
+        <span class="bill-op" aria-hidden="true">−</span>
+        <div class="bill-term">
+          <span class="bill-label">折扣优惠金额</span>
+          <span class="bill-amt">¥ {{ money(displayTotals.discount) }}</span>
+        </div>
+        <span class="bill-op" aria-hidden="true">−</span>
+        <div class="bill-term">
+          <span class="bill-label">代金券抵扣金额</span>
+          <span class="bill-amt">¥ {{ money(displayTotals.gift) }}</span>
+        </div>
       </div>
-    </form>
+      <p class="muted tiny bill-usage-note">查询范围是开始日 00:00 到结束日 24:00（本地时间）。代金券抵扣来自赠送余额，账单金额来自账户余额。金额来自已有批价和流水，本页不重新计价。</p>
+      <p v-if="error" class="alert err">{{ error }}</p>
+      <p v-if="meterStale" class="bill-stale" role="status">计量已改，请重新查询。</p>
+      <p v-if="notice" class="muted tiny bill-usage-note">{{ notice }}</p>
 
-    <p v-if="error" class="alert err">{{ error }}</p>
+      <div class="bill-viewbar">
+        <div class="asset-tabs" role="tablist">
+          <button type="button" :class="{ on: viewMode === 'detail' }" @click="viewMode = 'detail'">明细</button>
+          <button type="button" :class="{ on: viewMode === 'alloc' }" @click="viewMode = 'alloc'">分摊</button>
+          <select v-if="viewMode === 'alloc'" v-model="allocDim" class="bill-dim" aria-label="分摊维度">
+            <option value="">请选择分摊维度</option>
+            <option value="minute">分钟级</option>
+            <option value="key">按密钥</option>
+            <option value="model">模型任务视图</option>
+          </select>
+        </div>
+        <button class="btn secondary" type="button" :disabled="!canExport" @click="exportCsv">导出</button>
+      </div>
 
-    <p v-if="queried" class="lead tight">
-      账单金额 ¥{{ money(bill) }} = 计费金额 ¥{{ money(gross) }} − 折扣优惠金额 ¥{{ money(discount) }} − 代金券抵扣金额 ¥{{ money(gift) }}
-    </p>
-    <p v-if="queried" class="muted tiny">查询范围是开始日 00:00 到结束日 24:00（本地时间）。代金券抵扣来自赠送余额，账单金额来自账户余额。金额来自已有批价和流水，本页不重新计价。</p>
-    <p v-if="notice" class="muted tiny">{{ notice }}</p>
-
-    <div class="asset-tabs" role="tablist">
-      <button type="button" :class="{ on: view === 'detail' }" @click="view = 'detail'">明细</button>
-      <button type="button" :class="{ on: view === 'minute' }" @click="view = 'minute'">分钟级</button>
-      <button type="button" :class="{ on: view === 'key' }" @click="view = 'key'">按密钥</button>
-      <button type="button" :class="{ on: view === 'model' }" @click="view = 'model'">模型任务视图</button>
-    </div>
-
-    <div v-if="!queried" class="empty-art">
-      <svg viewBox="0 0 120 80" aria-hidden="true"><rect x="28" y="22" width="64" height="40" rx="6" fill="#efeaff"/><path d="M40 42h40M40 50h24" stroke="#6d4aff" stroke-width="3" stroke-linecap="round"/></svg>
-      <p>请选择明细维度进行查询</p>
-    </div>
-    <div v-else class="table-wrap">
-      <table>
-        <thead>
-          <tr>
-            <th v-if="view === 'minute'">时间</th>
-            <th>API Key</th>
-            <th>API Key 描述</th>
-            <th>模型名称</th>
-            <th class="num">原始用量</th>
-            <th class="num">抵扣用量</th>
-            <th>用量单位</th>
-            <th class="num">折扣优惠金额</th>
-            <th class="num">代金券抵扣金额</th>
-            <th class="num">账单金额</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-if="!shown.length">
-            <td v-if="!shown.length" :colspan="view === 'minute' ? 10 : 9" class="muted">这段时间没有用量。</td>
-          </tr>
-          <tr v-for="row in shown" :key="row.key">
-            <td v-if="view === 'minute'">{{ row.minute }}</td>
-            <td class="mono tiny">{{ row.keyMask }}</td>
-            <td>{{ row.keyName }}</td>
-            <td class="mono tiny">{{ row.model }}</td>
-            <td class="num">{{ row.usage }}</td>
-            <td class="num">{{ offsetText(row) }}</td>
-            <td>tokens</td>
-            <td class="num">{{ money(row.discount) }}</td>
-            <td class="num">{{ money(row.gift) }}</td>
-            <td class="num">{{ money(row.bill) }}</td>
-          </tr>
-        </tbody>
-      </table>
-    </div>
-  </section>
+      <div class="table-wrap bill-table">
+        <table>
+          <thead>
+            <tr>
+              <th v-for="col in columns" :key="col.key" :class="{ num: col.num }">{{ col.label }}</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-if="!shown.length">
+              <td :colspan="columns.length" class="bill-empty-cell">
+                <div class="empty-art">
+                  <svg viewBox="0 0 160 100" aria-hidden="true">
+                    <ellipse cx="80" cy="82" rx="42" ry="7" fill="#efeaff" />
+                    <path d="M54 70.5V46.5L80 32l26 14.5V70.5H54z" fill="#fbfaff" stroke="#ddd4ff" stroke-width="1.6" stroke-linejoin="round" />
+                    <path d="M54 46.5L80 32l26 14.5" fill="#efeaff" stroke="#d4c9ff" stroke-width="1.6" stroke-linejoin="round" />
+                    <rect x="73.5" y="54" width="13" height="16.5" rx="1.5" fill="#e6defc" />
+                  </svg>
+                  <p>{{ emptyText }}</p>
+                </div>
+              </td>
+            </tr>
+            <tr v-for="row in shown" :key="row.key">
+              <td v-for="col in columns" :key="col.key" :class="[col.num ? 'num' : '', col.td]">{{ col.value(row) }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+    <Orders v-else-if="section === 'orders'" />
+    <Ledger v-else-if="section === 'ledger'" />
+    <Bills v-else-if="section === 'bills'" />
+    <Invoices v-else-if="section === 'invoices'" />
+  </div>
 </template>
 
 <script setup>
 import { computed, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { api } from '../api'
 import { hasCap } from '../auth'
+import Orders from './Orders.vue'
+import Ledger from './Ledger.vue'
+import Bills from './Bills.vue'
+import Invoices from './Invoices.vue'
 
-const today = new Date().toISOString().slice(0, 10)
+const route = useRoute()
+const router = useRouter()
+const canUsage = computed(() => hasCap('usage.read'))
+const canOrders = computed(() => hasCap('order.read'))
+const canLedger = computed(() => hasCap('ledger.read'))
+const canBills = computed(() => hasCap('bill.read'))
+const canInvoices = computed(() => hasCap('invoice.read'))
+
+function allowedSection(name) {
+  const allowed = {
+    usage: canUsage.value,
+    orders: canOrders.value,
+    ledger: canLedger.value,
+    bills: canBills.value,
+    invoices: canInvoices.value,
+  }
+  if (allowed[name]) return name
+  if ((!name || name === 'usage') && allowed.usage) return 'usage'
+  return ['usage', 'orders', 'ledger', 'bills', 'invoices'].find((id) => allowed[id]) || 'usage'
+}
+
+const section = computed(() => allowedSection(String(route.query.section || 'usage')))
+const sectionNote = computed(() => {
+  if (section.value === 'orders') return '购买记录。在商品广场下单后回到这里支付，不会从赠送余额扣。'
+  if (section.value === 'ledger') return '账户变动。扣费成功、充值和退款在这里；冻结和释放不占列表。'
+  if (section.value === 'bills') return '按账期汇总已扣费用。预付只核对，没有到期日。后付在这里支付；到期还没付会变成逾期。'
+  if (section.value === 'invoices') return '企业开票资料、申请与红冲。金额来自已出账账单，不能手填。'
+  return ''
+})
+
+function openSection(name) {
+  const next = allowedSection(name)
+  const query = { ...route.query }
+  if (next === 'usage') delete query.section
+  else query.section = next
+  router.replace({ path: '/billing-details', query })
+}
+
+function localToday() {
+  const now = new Date()
+  const pad = (n) => String(n).padStart(2, '0')
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
+}
+
+const today = localToday()
 const from = ref(today)
 const to = ref(today)
 const product = ref('')
+const kind = ref('all')
 const meter = ref('all')
 const grain = ref('day')
-const view = ref('detail')
+const viewMode = ref('detail')
+const allocDim = ref('')
 const loading = ref(false)
 const queried = ref(false)
+const queriedMeter = ref('all')
 const notice = ref('')
 const error = ref('')
 const rows = ref([])
-const gross = ref(0)
-const gift = ref(0)
-const discount = ref(0)
-const bill = ref(0)
+
+const showMeter = computed(() => kind.value === 'all' || kind.value === 'token')
+const activeView = computed(() => (viewMode.value === 'detail' ? 'detail' : allocDim.value))
+const showTime = computed(() => activeView.value === 'detail' || activeView.value === 'minute')
+const showKind = computed(() => kind.value === 'all' && (activeView.value === 'detail' || activeView.value === 'minute' || activeView.value === 'model'))
+const showKey = computed(() => activeView.value === 'detail' || activeView.value === 'key' || activeView.value === '')
+const meterStale = computed(() => queried.value && !loading.value && showMeter.value && meter.value !== queriedMeter.value)
+
+const filtered = computed(() => {
+  if (kind.value === 'all') return rows.value
+  return rows.value.filter((row) => row.kind === kind.value)
+})
+
+const totals = computed(() => {
+  let gift = 0
+  let bill = 0
+  let discount = 0
+  for (const row of filtered.value) {
+    gift += row.gift
+    bill += row.bill
+    discount += row.discount
+  }
+  return { gift, bill, discount, gross: bill + gift + discount }
+})
+
+const displayTotals = computed(() => (
+  queried.value ? totals.value : { gift: 0, bill: 0, discount: 0, gross: 0 }
+))
 
 const shown = computed(() => {
-  if (view.value === 'detail') return rows.value
+  if (viewMode.value === 'alloc' && !allocDim.value) return []
+  if (!queried.value) return []
+  const source = filtered.value
+  if (viewMode.value === 'detail') return source
+  return groupRows(source, allocDim.value)
+})
+
+const columns = computed(() => {
+  const cols = []
+  const push = (key, label, value, extra = {}) => cols.push({ key, label, value, ...extra })
+  if (showTime.value) push('time', '时间', (row) => row.minute || '—', { td: 'muted tiny' })
+  if (showKind.value) push('kind', '计费项', (row) => (row.unitMix ? '混合' : kindLabel(row.kind)))
+  if (showKey.value) {
+    push('key', 'API Key', (row) => row.keyMask || '—', { td: 'mono tiny' })
+    push('keyName', 'API Key 描述', (row) => row.keyName || '—')
+  }
+  push('model', '模型名称', (row) => row.model || '—', { td: 'mono tiny' })
+  push('usage', '原始用量', (row) => qtyText(row.usage), { num: true })
+  push('offset', '抵扣用量', (row) => offsetText(row), { num: true })
+  push('unit', '用量单位', (row) => (row.unitMix ? '混合' : unitLabel(row.kind)))
+  push('discount', '折扣优惠金额', (row) => money(row.discount), { num: true })
+  push('gift', '代金券抵扣金额', (row) => money(row.gift), { num: true })
+  push('bill', '账单金额', (row) => money(row.bill), { num: true, td: 'bill-strong' })
+  return cols
+})
+
+const canExport = computed(() => queried.value && shown.value.length > 0 && !loading.value && !meterStale.value)
+
+const emptyText = computed(() => {
+  if (viewMode.value === 'alloc' && !allocDim.value) return '请选择分摊维度查看'
+  if (loading.value && !queried.value) return '查询中…'
+  if (error.value) return '查询没有完成，请看上方提示'
+  if (!queried.value) return '暂无数据'
+  if (kind.value === 'storage' || kind.value === 'network') return '这段时间没有这项按量用量。包月的存储和网络在订单里。'
+  if (kind.value === 'compute') return '这段时间没有算力用量。'
+  if (kind.value === 'token') return '这段时间没有 Token 用量。'
+  return '这段时间没有用量。'
+})
+
+function groupRows(source, view) {
   const groups = new Map()
-  for (const row of rows.value) {
-    const key = view.value === 'minute' ? `${row.minute}|${row.model}` : view.value === 'key' ? row.keyMask : row.model
-    const prev = groups.get(key) || { ...row, key, usage: 0, offsetUsage: 0, offsetUnknown: false, discount: 0, gift: 0, bill: 0 }
+  for (const row of source) {
+    const key = view === 'minute'
+      ? `${row.minute}|${row.model}|${row.kind}`
+      : view === 'key'
+        ? row.keyMask
+        : `${row.model}|${row.kind}`
+    let prev = groups.get(key)
+    if (!prev) {
+      prev = {
+        key,
+        kind: row.kind,
+        keyMask: row.keyMask,
+        keyName: row.keyName,
+        model: row.model,
+        minute: row.minute,
+        usage: 0,
+        offsetUsage: 0,
+        offsetUnknown: false,
+        discount: 0,
+        gift: 0,
+        bill: 0,
+        unitMix: false,
+        modelMix: false,
+      }
+      groups.set(key, prev)
+    } else if (prev.model !== row.model) {
+      prev.modelMix = true
+    }
+    if (prev.kind !== row.kind) prev.unitMix = true
     prev.usage += row.usage
     if (row.offsetUsage == null) prev.offsetUnknown = true
     else prev.offsetUsage += row.offsetUsage
     prev.discount += row.discount
     prev.gift += row.gift
     prev.bill += row.bill
-    if (view.value === 'model') prev.keyMask = '—'
-    if (view.value !== 'detail' && view.value !== 'minute') prev.model = view.value === 'model' ? row.model : '多个'
-    groups.set(key, prev)
   }
-  return [...groups.values()]
-})
+  return [...groups.values()].map((row) => ({
+    ...row,
+    model: row.modelMix ? '多个' : row.model,
+  }))
+}
 
 function money(v) {
   const n = Number(v) || 0
-  return n.toFixed(2)
+  const trimmed = n.toFixed(8).replace(/0+$/, '').replace(/\.$/, '')
+  const dot = trimmed.indexOf('.')
+  const frac = dot < 0 ? '' : trimmed.slice(dot + 1)
+  if (frac.length >= 2) return trimmed
+  const whole = dot < 0 ? trimmed : trimmed.slice(0, dot)
+  return `${whole}.${frac.padEnd(2, '0')}`
 }
 
 function offsetText(row) {
   if (row.offsetUsage == null || row.offsetUnknown) return '—'
-  return row.offsetUsage
+  return qtyText(row.offsetUsage)
+}
+
+function qtyText(v) {
+  const n = Number(v) || 0
+  if (Number.isInteger(n)) return String(n)
+  return n.toFixed(2).replace(/0+$/, '').replace(/\.$/, '')
+}
+
+function kindLabel(kindName) {
+  return { token: 'Token', compute: '算力', storage: '存储', network: '网络' }[kindName] || 'Token'
+}
+
+function unitLabel(kindName) {
+  return { token: 'tokens', compute: 'GPU·秒', storage: 'GB·月', network: '月' }[kindName] || 'tokens'
+}
+
+function parseExtra(raw) {
+  if (!raw) return {}
+  if (typeof raw === 'object') return raw
+  try { return JSON.parse(raw) } catch { return {} }
+}
+
+function itemKind(item) {
+  const extra = parseExtra(item.extra_usage)
+  if (extra.compute_usage) return 'compute'
+  if (extra.storage_usage) return 'storage'
+  if (extra.network_usage) return 'network'
+  const sku = String(item.sku_code || '')
+  if (/storage/i.test(sku)) return 'storage'
+  if (/net/i.test(sku)) return 'network'
+  if (/gpu|compute/i.test(sku)) return 'compute'
+  return 'token'
+}
+
+function usageOf(item, itemKindName) {
+  const extra = parseExtra(item.extra_usage)
+  if (itemKindName === 'compute') return Number(extra.compute_usage?.gpu_seconds) || 0
+  if (itemKindName === 'storage' || itemKindName === 'network') return Number(extra.quantity) || 0
+  if (meter.value === 'input') return Number(item.prompt_tokens) || 0
+  if (meter.value === 'output') return Number(item.completion_tokens) || 0
+  return Number(item.total_tokens) || Number(item.prompt_tokens || 0) + Number(item.completion_tokens || 0)
 }
 
 function localMinute(iso) {
@@ -168,12 +374,6 @@ function dayStart(value) {
   return new Date(`${value}T00:00:00`)
 }
 
-function usageOf(item) {
-  if (meter.value === 'input') return Number(item.prompt_tokens) || 0
-  if (meter.value === 'output') return Number(item.completion_tokens) || 0
-  return Number(item.total_tokens) || Number(item.prompt_tokens || 0) + Number(item.completion_tokens || 0)
-}
-
 function ratingDiscount(item) {
   let raw = item?.rating_detail
   if (!raw) return 0
@@ -190,14 +390,17 @@ function ledgerKey(requestID) {
 }
 
 async function query() {
+  const start = dayStart(from.value)
+  const end = dayStart(to.value)
+  end.setDate(end.getDate() + 1)
+  if (!(start < end) || Number.isNaN(start.getTime())) {
+    error.value = '结束日期不能早于开始日期'
+    return
+  }
   loading.value = true
   error.value = ''
   notice.value = ''
-  queried.value = true
   try {
-    const start = dayStart(from.value)
-    const end = dayStart(to.value)
-    end.setDate(end.getDate() + 1)
     const model = product.value.trim()
     const usage = await fetchPages((page) => {
       const q = new URLSearchParams()
@@ -270,44 +473,49 @@ async function query() {
         /* description stays empty */
       }
     }
-    let g = 0
-    let cash = 0
-    let off = 0
+    const appliedMeter = meter.value
     rows.value = (usage.items || []).map((item) => {
       const moneyRow = byRequest.get(item.request_id) || { gift: 0, cash: 0, discount: 0 }
-      g += moneyRow.gift
-      cash += moneyRow.cash
-      off += moneyRow.discount
       const prefix = item.token_prefix || ''
+      const rowKind = itemKind(item)
       return {
         key: item.request_id,
-        keyMask: prefix ? `sk-${prefix}…` : '—',
-        keyName: names.get(prefix) || '—',
+        kind: rowKind,
+        keyMask: prefix ? `sk-${prefix}…` : (item.resource_id ? String(item.resource_id).slice(0, 10) + '…' : '—'),
+        keyName: names.get(prefix) || (rowKind === 'token' ? '—' : kindLabel(rowKind)),
         model: item.model || item.sku_code || '—',
         minute: localMinute(item.created_at),
-        usage: usageOf(item),
+        usage: usageOf(item, rowKind),
         offsetUsage: moneyRow.gift ? null : 0,
         discount: moneyRow.discount,
         gift: moneyRow.gift,
         bill: moneyRow.cash,
       }
     })
-    gift.value = g
-    discount.value = off
-    gross.value = cash + g + off
-    bill.value = cash
+    queriedMeter.value = appliedMeter
+    queried.value = true
   } catch (e) {
     error.value = e.message
     rows.value = []
+    queried.value = true
+    queriedMeter.value = meter.value
   } finally {
     loading.value = false
   }
 }
 
+function csvCell(value) {
+  const text = String(value ?? '')
+  if (/[",\n]/.test(text)) return `"${text.replace(/"/g, '""')}"`
+  return text
+}
+
 function exportCsv() {
-  const head = ['时间', 'API Key', '描述', '模型', '原始用量', '抵扣用量', '折扣', '代金券', '账单金额']
-  const lines = shown.value.map((row) => [row.minute || '', row.keyMask, row.keyName, row.model, row.usage, offsetText(row), money(row.discount), money(row.gift), money(row.bill)].join(','))
-  const blob = new Blob([`\uFEFF${head.join(',')}\n${lines.join('\n')}`], { type: 'text/csv;charset=utf-8' })
+  if (!shown.value.length) return
+  const cols = columns.value
+  const head = cols.map((col) => csvCell(col.label)).join(',')
+  const lines = shown.value.map((row) => cols.map((col) => csvCell(col.value(row))).join(','))
+  const blob = new Blob([`\uFEFF${head}\n${lines.join('\n')}`], { type: 'text/csv;charset=utf-8' })
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
   a.href = url
@@ -316,3 +524,191 @@ function exportCsv() {
   URL.revokeObjectURL(url)
 }
 </script>
+
+<style scoped>
+.bill-sections { margin-bottom: 0.35rem; }
+.bill-section-note { margin: 0 0 0.85rem; }
+.bill-usage { margin-top: 0.35rem; }
+
+.bill-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+  margin-bottom: 1.15rem;
+}
+.bill-toolbar select,
+.bill-toolbar .bill-product {
+  width: auto;
+  flex: 0 1 auto;
+  min-height: 2.35rem;
+  padding: 0.38rem 0.7rem;
+  border-radius: 0.65rem;
+  font-size: 0.875rem;
+  background: #fff;
+}
+.bill-toolbar select[aria-label="统计口径"] { min-width: 5.2rem; }
+.bill-toolbar select[aria-label="计量"] { min-width: 7.2rem; }
+.bill-toolbar select[aria-label="计费项"] { min-width: 8.4rem; }
+.bill-product { min-width: 11rem; }
+.bill-toolbar .btn {
+  min-height: 2.35rem;
+  padding: 0.38rem 1.05rem;
+}
+.bill-range {
+  display: flex;
+  align-items: center;
+  gap: 0.15rem;
+  min-height: 2.35rem;
+  padding: 0 0.45rem;
+  border: 1px solid var(--line);
+  border-radius: 0.65rem;
+  background: #fff;
+}
+.bill-range:focus-within {
+  border-color: rgba(109, 74, 255, 0.45);
+  box-shadow: 0 0 0 4px rgba(109, 74, 255, 0.14);
+}
+.bill-range input {
+  width: 10.2rem;
+  border: 0;
+  border-radius: 0.4rem;
+  box-shadow: none;
+  padding: 0.32rem 0.15rem;
+  background: transparent;
+}
+.bill-range input:focus { box-shadow: none; }
+.bill-range-sep { color: #b0b6c6; padding: 0 0.15rem; }
+
+.bill-formula {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 0.85rem 1.35rem;
+  margin: 0.1rem 0 0.55rem;
+}
+.bill-term {
+  display: flex;
+  flex-direction: column;
+  gap: 0.28rem;
+  min-width: 6.5rem;
+}
+.bill-label {
+  font-size: 0.8125rem;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  line-height: 1.2;
+  color: #9aa3b5;
+}
+.bill-amt {
+  font-size: 1.2rem;
+  font-weight: 650;
+  letter-spacing: 0.01em;
+  line-height: 1.15;
+  color: #1c1d27;
+  font-variant-numeric: tabular-nums;
+}
+.bill-term.is-total .bill-label {
+  color: var(--accent);
+  font-size: 0.875rem;
+  font-weight: 650;
+}
+.bill-term.is-total .bill-amt {
+  color: var(--accent);
+  font-size: 1.7rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+.bill-op {
+  align-self: flex-end;
+  margin-bottom: 0.15rem;
+  font-size: 1.15rem;
+  font-weight: 500;
+  line-height: 1;
+  color: #b0b6c6;
+}
+.bill-usage-note { margin: 0 0 0.75rem; line-height: 1.55; }
+.bill-stale {
+  margin: -0.35rem 0 0.75rem;
+  font-size: 0.8125rem;
+  color: #8a6d1a;
+}
+
+.bill-viewbar {
+  display: flex;
+  align-items: stretch;
+  justify-content: space-between;
+  gap: 1rem;
+  border-bottom: 1px solid var(--line);
+  margin: 0.15rem 0 0.85rem;
+}
+.bill-viewbar .asset-tabs {
+  flex: 1;
+  align-items: stretch;
+  gap: 1.15rem;
+  margin: 0;
+  border-bottom: 0;
+}
+.bill-viewbar .asset-tabs button { padding: 0.65rem 0.05rem 0.7rem; }
+.bill-dim {
+  width: auto;
+  flex: 0 0 auto;
+  align-self: center;
+  min-width: 11rem;
+  min-height: 2.15rem;
+  margin: 0.3rem 0;
+  padding: 0.28rem 0.65rem;
+  border-radius: 0.55rem;
+  font-size: 0.8125rem;
+  background: #fff;
+}
+.bill-viewbar .btn {
+  align-self: center;
+  margin: 0.35rem 0;
+  box-shadow: none;
+}
+
+.bill-table {
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 0.9rem;
+  overflow: auto;
+}
+.bill-table table { min-width: 100%; }
+.bill-table th,
+.bill-table td {
+  white-space: nowrap;
+  padding: 0.72rem 0.85rem;
+}
+.bill-table th {
+  letter-spacing: 0;
+  text-transform: none;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: #8b93a7;
+  background: #f6f7fb;
+}
+.bill-table .bill-strong { font-weight: 650; }
+.bill-table td.bill-empty-cell {
+  white-space: normal;
+  border-bottom: 0;
+  padding: 0;
+  text-align: center;
+}
+.bill-table tbody tr:hover td.bill-empty-cell { background: transparent; }
+.bill-empty-cell .empty-art { padding: 3.6rem 1rem 4rem; }
+.bill-empty-cell .empty-art p {
+  max-width: 26rem;
+  margin: 0.2rem auto 0;
+  line-height: 1.55;
+}
+
+@media (max-width: 860px) {
+  .bill-toolbar .btn { width: auto; }
+  .bill-range { width: 100%; }
+  .bill-range input { flex: 1; width: auto; min-width: 0; }
+  .bill-product { flex: 1 1 12rem; }
+  .bill-viewbar { align-items: flex-start; }
+  .bill-viewbar .asset-tabs { flex-wrap: wrap; }
+}
+</style>

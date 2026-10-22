@@ -160,6 +160,18 @@ func (s *Service) AdjustBill(ctx context.Context, billNo string, amount decimal.
 	if err != nil {
 		return Bill{}, err
 	}
+	if !billCollects(out.BillingMode, out.TotalAmount, credited.Add(amount)) {
+		if err := s.Store.ReleaseStatementBill(ctx, out.BillNo); err != nil {
+			return Bill{}, err
+		}
+		if err := s.restoreIfNoOverdue(ctx, out.TenantID); err != nil {
+			return Bill{}, err
+		}
+		out, err = s.Store.GetBill(ctx, out.BillNo)
+		if err != nil {
+			return Bill{}, err
+		}
+	}
 	return s.withRecon(ctx, out), nil
 }
 

@@ -29,14 +29,8 @@ import Budgets from './pages/Budgets.vue'
 import Validate from './pages/Validate.vue'
 import Safety from './pages/Safety.vue'
 import Counters from './pages/Counters.vue'
-import Accounts from './pages/Accounts.vue'
-import Ledger from './pages/Ledger.vue'
 import Holds from './pages/Holds.vue'
-import Prices from './pages/Prices.vue'
 import Recharges from './pages/Recharges.vue'
-import Orders from './pages/Orders.vue'
-import Bills from './pages/Bills.vue'
-import Invoices from './pages/Invoices.vue'
 import ReconTickets from './pages/ReconTickets.vue'
 import BillingGuide from './pages/BillingGuide.vue'
 import ComputePools from './pages/ComputePools.vue'
@@ -45,7 +39,6 @@ import KnowledgeBases from './pages/KnowledgeBases.vue'
 import Tools from './pages/Tools.vue'
 import Agents from './pages/Agents.vue'
 import Catalog from './pages/Catalog.vue'
-import Bundles from './pages/Bundles.vue'
 import Provisioning from './pages/Provisioning.vue'
 import Resources from './pages/Resources.vue'
 import Members from './pages/Members.vue'
@@ -83,7 +76,7 @@ const router = createRouter({
     { path: '/studio/image', component: StudioBench, meta: { caps: ['playground.execute'], studio: 'image' } },
     { path: '/studio/video', component: StudioBench, meta: { caps: ['playground.execute'], studio: 'video' } },
     { path: '/studio/speech', component: StudioBench, meta: { caps: ['playground.execute'], studio: 'speech' } },
-    { path: '/billing-details', component: BillingDetails, meta: { caps: ['usage.read'] } },
+    { path: '/billing-details', component: BillingDetails, meta: { caps: ['usage.read', 'order.read', 'ledger.read', 'bill.read', 'invoice.read'] } },
     { path: '/playground', component: Playground, meta: { caps: ['playground.execute'] } },
     { path: '/api-guide', component: CallGuide, meta: { caps: ['token.read', 'playground.execute'] } },
     { path: '/usage', component: Usage, meta: { caps: ['usage.read'] } },
@@ -99,18 +92,18 @@ const router = createRouter({
     { path: '/validate', component: Validate, meta: { caps: ['validate.read'] } },
     { path: '/safety', component: Safety, meta: { caps: ['safety.read'] } },
     { path: '/counters', component: Counters, meta: { caps: ['ratelimit.read', 'quota.read'] } },
-    { path: '/accounts', component: Accounts, meta: { caps: ['account.read'] } },
-    { path: '/ledger', component: Ledger, meta: { caps: ['ledger.read'] } },
+    { path: '/accounts', redirect: '/recharges' },
+    { path: '/ledger', redirect: (to) => ({ path: '/billing-details', query: { ...to.query, section: 'ledger' } }) },
     { path: '/holds', component: Holds, meta: { caps: ['hold.read'] } },
-    { path: '/credits', redirect: '/accounts' },
-    { path: '/prices', component: Prices, meta: { caps: ['price.read', 'sku.read'] } },
+    { path: '/credits', redirect: '/recharges' },
+    { path: '/prices', redirect: '/home' },
     { path: '/recharges', component: Recharges, meta: { caps: ['recharge.read'] } },
     { path: '/payments', redirect: '/orders' },
     { path: '/cashier/order/:orderNo', redirect: '/orders' },
     { path: '/cashier/:paymentNo', redirect: '/orders' },
-    { path: '/orders', component: Orders, meta: { caps: ['order.read'] } },
-    { path: '/bills', component: Bills, meta: { caps: ['bill.read'] } },
-    { path: '/invoices', component: Invoices, meta: { caps: ['invoice.read'] } },
+    { path: '/orders', redirect: (to) => ({ path: '/billing-details', query: { ...to.query, section: 'orders' } }) },
+    { path: '/bills', redirect: (to) => ({ path: '/billing-details', query: { ...to.query, section: 'bills' } }) },
+    { path: '/invoices', redirect: (to) => ({ path: '/billing-details', query: { ...to.query, section: 'invoices' } }) },
     { path: '/recon-tickets', component: ReconTickets, meta: { caps: ['bill.read'] } },
     { path: '/billing-guide', component: BillingGuide, meta: { caps: ['bill.read'] } },
     { path: '/compute/pools', component: ComputePools, meta: { caps: ['compute.pool.read'] } },
@@ -119,7 +112,7 @@ const router = createRouter({
     { path: '/tools', component: Tools, meta: { caps: ['tool.read'] } },
     { path: '/agents', component: Agents, meta: { caps: ['agent.read'] } },
     { path: '/catalog', component: Catalog, meta: { caps: ['sku.read'] } },
-    { path: '/bundles', component: Bundles, meta: { caps: ['sku.read'] } },
+    { path: '/bundles', redirect: (to) => ({ path: '/catalog', query: { ...to.query, view: to.query.view || 'bundle' } }) },
     { path: '/provisioning', component: Provisioning, meta: { caps: ['provisioning.read'] } },
     { path: '/resources', component: Resources, meta: { caps: ['provisioning.read'] } },
     { path: '/members', component: Members, meta: { caps: ['member.read'] } },

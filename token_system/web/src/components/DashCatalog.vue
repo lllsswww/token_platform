@@ -36,7 +36,7 @@ const groups = computed(() => {
     g.items.push(item)
   }
   if (props.portal) {
-    const order = ['选购', '费用', '资源', '通知']
+    const order = ['探索', '体验中心', '账户管理', '选购', '费用', '资源', '通知']
     out.sort((a, b) => order.indexOf(a.name) - order.indexOf(b.name))
   }
   return out

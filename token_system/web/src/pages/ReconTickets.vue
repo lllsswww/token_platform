@@ -39,7 +39,7 @@
           <tr v-for="row in items" :key="row.ticket_no">
             <td class="mono tiny">{{ row.ticket_no }}</td>
             <td class="mono tiny">
-              <router-link class="usage-link" :to="`/bills`">{{ row.bill_no }}</router-link>
+              <router-link class="usage-link" to="/billing-details?section=bills">{{ row.bill_no }}</router-link>
             </td>
             <td>{{ row.tenant_name || ('#' + row.tenant_id) }}</td>
             <td class="num money">{{ formatMoney(row.amount_gap) }}</td>

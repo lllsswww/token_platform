@@ -21,7 +21,7 @@
     <div v-if="error" class="alert err">{{ error }}</div>
     <div v-if="notice" class="alert ok">{{ notice }}</div>
     <div v-if="!items.length" class="empty-board" style="padding:28px 8px;">
-      <p class="lead">还没有开通任务。从目录或套餐下单并确认支付后会出现在这里。</p>
+      <p class="lead">还没有开通任务。从商品广场下单并确认支付后会出现在这里。</p>
     </div>
     <article v-for="row in items" :key="row.provisioning_id" class="account-card job-card" style="margin-bottom:12px;">
       <header class="account-card-head">

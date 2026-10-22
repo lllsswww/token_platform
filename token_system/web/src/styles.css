@@ -941,6 +941,7 @@ h1 {
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.72);
 }
+.kind-switch.wrap { flex-wrap: wrap; max-width: 100%; }
 .kind-switch button {
   border: 0;
   background: transparent;
@@ -1911,6 +1912,7 @@ td .usage-link { margin-left: 0; }
 }
 .ledger-rating-sum { margin: 0 0 0.4rem; }
 .ledger-rating-sum strong { font-weight: 700; }
+.ledger-rating-total td { font-weight: 700; border-top: 1px solid var(--line); }
 
 .bill-detail { margin-top: 0.95rem; padding-top: 0.85rem; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 0.85rem; }
 .bill-core {
@@ -2106,6 +2108,26 @@ td .usage-link { margin-left: 0; }
   border-radius: 0.7rem;
   padding: 0.5rem 0.65rem;
   line-height: 1.45;
+}
+.plaza-note {
+  margin: -0.35rem 0 0.95rem;
+  color: var(--muted);
+  font-size: 0.875rem;
+  line-height: 1.55;
+}
+.offer-rows { display: flex; flex-direction: column; gap: 0.28rem; }
+.offer-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.75rem;
+  align-items: baseline;
+  font-size: 0.8125rem;
+}
+.offer-row span { color: var(--muted); white-space: nowrap; }
+.sku-card.is-bundle {
+  background:
+    linear-gradient(180deg, rgba(109, 74, 255, 0.07), transparent 2.6rem),
+    var(--card-inner);
 }
 .job-card { padding: 1.05rem 1.15rem; }
 .bind-graph {

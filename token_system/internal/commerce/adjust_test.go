@@ -43,6 +43,19 @@ func TestNetDueAfterRedLetter(t *testing.T) {
 	}
 }
 
+func TestBillCollectsUsesNetDue(t *testing.T) {
+	eight := decimal.RequireFromString("8")
+	if billCollects("postpay", eight, eight) {
+		t.Fatal("a fully credited postpay bill is a statement")
+	}
+	if !billCollects("postpay", eight, decimal.RequireFromString("1")) {
+		t.Fatal("remaining postpay balance is still collected")
+	}
+	if billCollects("prepaid", eight, decimal.Zero) || billCollects("postpay", decimal.Zero, decimal.Zero) {
+		t.Fatal("prepaid and zero bills are statements")
+	}
+}
+
 func TestFundsLayerDoesNotRewritePrepaid(t *testing.T) {
 	if billNeedsCollection("prepaid", decimal.RequireFromString("8")) {
 		t.Fatal("prepaid statement is not a receivable")

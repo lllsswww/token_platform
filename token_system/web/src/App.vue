@@ -33,7 +33,6 @@
       </nav>
       <div class="side-foot">
         <router-link v-if="hasCap('token.read') || hasCap('playground.execute')" to="/api-guide">文档中心</router-link>
-        <router-link v-if="hasCap('sku.read')" to="/catalog">工程名录</router-link>
         <span>商务合作待补充</span>
       </div>
     </aside>
@@ -57,9 +56,8 @@
               <strong>{{ session.user?.name }}</strong>
               <span class="muted tiny">{{ session.user?.phone || session.user?.email || '未填写联系方式' }}</span>
             </div>
-            <router-link v-if="hasCap('account.read')" to="/accounts" role="menuitem" @click="menuOpen = false">账户余额</router-link>
-            <router-link v-if="hasCap('recharge.read')" to="/recharges" role="menuitem" @click="menuOpen = false">充值</router-link>
-            <router-link v-if="hasCap('order.read')" to="/orders" role="menuitem" @click="menuOpen = false">订单</router-link>
+            <router-link v-if="hasCap('recharge.read')" to="/recharges" role="menuitem" @click="menuOpen = false">余额充值</router-link>
+            <router-link v-if="hasCap('order.read')" to="/billing-details?section=orders" role="menuitem" @click="menuOpen = false">订单</router-link>
             <router-link v-if="hasCap('token.read')" to="/tokens" role="menuitem" @click="menuOpen = false">API Key</router-link>
             <router-link v-if="hasCap('notify.read')" to="/inbox" role="menuitem" @click="menuOpen = false">通知<span v-if="unread > 0" class="nav-count">{{ unreadLabel }}</span></router-link>
             <button type="button" role="menuitem" @click="onLogout">退出</button>

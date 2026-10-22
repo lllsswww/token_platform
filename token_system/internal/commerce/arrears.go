@@ -117,6 +117,37 @@ func (s *Service) graceDays() int {
 	return 7
 }
 
+func (s *Service) RepairStatementArrears(ctx context.Context) error {
+	if s == nil || s.Store == nil {
+		return nil
+	}
+	n, err := s.Store.ReleaseNonReceivableBills(ctx)
+	if err != nil {
+		return err
+	}
+	if n > 0 {
+		fmt.Printf("billing released %d statement bill(s) from due and overdue\n", n)
+	}
+	ids, err := s.Store.ListArrearsTenantIDs(ctx)
+	if err != nil {
+		return err
+	}
+	now := s.now()
+	for _, id := range ids {
+		remain, err := s.Store.CountUnpaidOverdue(ctx, id, now)
+		if err != nil {
+			return err
+		}
+		if remain > 0 {
+			continue
+		}
+		if err := s.RestoreTenantAfterPayment(ctx, id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (s *Service) EvaluateOverdue(ctx context.Context, now time.Time) (int, error) {
 	if s == nil || s.Store == nil {
 		return 0, nil

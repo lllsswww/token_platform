@@ -606,9 +606,19 @@ func (s *Store) backfillBillDueAt() error {
 		return err
 	}
 	_, err = s.DB.Exec(`
-		UPDATE billing_record
-		SET due_at = DATE_ADD(created_at, INTERVAL 7 DAY)
-		WHERE due_at IS NULL AND status IN ('billed', 'issued') AND paid_at IS NULL`)
+		UPDATE billing_record b
+		JOIN tenant t ON t.id = b.tenant_id
+		LEFT JOIN (
+			SELECT bill_no, COALESCE(SUM(amount), 0) AS credited
+			FROM billing_adjustment
+			GROUP BY bill_no
+		) a ON a.bill_no = b.bill_no
+		SET b.due_at = DATE_ADD(b.created_at, INTERVAL 7 DAY)
+		WHERE b.due_at IS NULL
+		  AND b.status IN ('billed', 'issued')
+		  AND b.paid_at IS NULL
+		  AND IFNULL(t.billing_mode, 'prepaid') = 'postpay'
+		  AND b.total_amount - IFNULL(a.credited, 0) > 0`)
 	if err != nil {
 		return fmt.Errorf("migrate billing_record.due_at backfill: %w", err)
 	}

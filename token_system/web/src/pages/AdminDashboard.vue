@@ -142,7 +142,7 @@ import DonutChart from '../components/DonutChart.vue'
 import DashCatalog from '../components/DashCatalog.vue'
 import {
   hello, clock, shortTime, intFmt, fillDays, topGroups, usageQuery, monthUsageQuery,
-  channelBucket, channelColors, collectStatus, payableStatuses,
+  channelBucket, channelColors, collectStatus, isReceivable, payableStatuses, receivableAmount,
 } from '../dashboard-util'
 
 const health = ref(null)
@@ -191,7 +191,7 @@ const quick = computed(() => [
   { path: '/traces', name: '请求排查', caps: ['trace.read'] },
   { path: '/channels', name: '渠道', caps: ['channel.read'] },
   { path: '/tenants', name: '租户', caps: ['tenant.read'] },
-  { path: '/bills', name: '账单', caps: ['bill.read'] },
+  { path: '/billing-details?section=bills', name: '账单', caps: ['bill.read'] },
 ].filter((item) => item.caps.some((c) => hasCap(c))))
 
 const dailyRequests = computed(() => fillDays(usage.value, () => 1))
@@ -297,9 +297,9 @@ const kpis = computed(() => {
 const todos = computed(() => {
   const out = []
   if (seen.bills && payableTotal.value > 0) {
-    const sum = payableItems.value.reduce((n, x) => n + (Number(x.total_amount) || 0), 0)
+    const sum = payableItems.value.reduce((n, x) => n + receivableAmount(x), 0)
     const amount = payableComplete.value ? `，合计 ${sum.toFixed(4)}` : ''
-    out.push({ text: `${payableTotal.value} 张账单待收${amount}`, to: '/bills', tone: 'tone-warn' })
+    out.push({ text: `${payableTotal.value} 张账单待收${amount}`, to: '/billing-details?section=bills', tone: 'tone-warn' })
   }
   if (seen.orders && openOrderTotal.value > 0) {
     out.push({ text: `${openOrderTotal.value} 笔订单待支付`, to: '/orders', tone: '' })
@@ -373,8 +373,9 @@ async function load(liveOnly = false) {
     })
     track('审计', 'audit', canAudit.value, () => api.listAudit('page=1&page_size=6'), (data) => { audit.value = data.items || [] })
     track('账单', 'bills', hasCap('bill.read'), () => collectStatus(api.listBills, payableStatuses), (data) => {
-      payableItems.value = data.items
-      payableTotal.value = data.total
+      const rows = (data.items || []).filter(isReceivable)
+      payableItems.value = rows
+      payableTotal.value = rows.length
       payableComplete.value = data.complete
     })
     track('订单', 'orders', hasCap('order.read'), () => api.listOrders('status=created&page_size=1'), (data) => {

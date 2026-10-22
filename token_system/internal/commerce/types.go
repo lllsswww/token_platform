@@ -52,7 +52,7 @@ const (
 	ReconMismatched = "mismatched"
 	// ReconDrifted: bill amount frozen while live ledger grew (post-issue spend in same period).
 	// Not a integrity failure; do not open recon tickets.
-	ReconDrifted = "drifted"
+	ReconDrifted     = "drifted"
 	InvoiceNone      = "none"
 	InvoiceRequested = "requested"
 	InvoiceIssued    = "issued"
@@ -72,13 +72,13 @@ const (
 
 	TenantKindEnterprise = "enterprise"
 	TenantKindPersonal   = "personal"
-	CycleMinutely   = "minutely"
-	CycleHourly     = "hourly"
-	CycleDaily      = "daily"
-	CycleWeekly     = "weekly"
-	CycleMonthly    = "monthly"
-	CycleQuarterly  = "quarterly"
-	CycleYearly     = "yearly"
+	CycleMinutely        = "minutely"
+	CycleHourly          = "hourly"
+	CycleDaily           = "daily"
+	CycleWeekly          = "weekly"
+	CycleMonthly         = "monthly"
+	CycleQuarterly       = "quarterly"
+	CycleYearly          = "yearly"
 
 	IdemRecharge = "recharge"
 	IdemPayment  = "payment"
@@ -542,6 +542,8 @@ type ListFilter struct {
 	TenantID int64
 	Status   string
 	PSP      string
+	From     time.Time
+	To       time.Time
 	Page     int
 	PageSize int
 }

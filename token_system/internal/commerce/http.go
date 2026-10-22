@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/shopspring/decimal"
 )
@@ -625,9 +626,25 @@ func queryFilter(r *http.Request) ListFilter {
 		TenantID: tenantID,
 		Status:   strings.TrimSpace(q.Get("status")),
 		PSP:      strings.TrimSpace(q.Get("psp")),
+		From:     parseFilterTime(q.Get("from")),
+		To:       parseFilterTime(q.Get("to")),
 		Page:     page,
 		PageSize: size,
 	}
+}
+
+func parseFilterTime(raw string) time.Time {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return time.Time{}
+	}
+	if t, err := time.Parse(time.RFC3339Nano, raw); err == nil {
+		return t
+	}
+	if t, err := time.Parse(time.RFC3339, raw); err == nil {
+		return t
+	}
+	return time.Time{}
 }
 
 func pageOf(r *http.Request) int {

@@ -115,7 +115,7 @@ import DonutChart from '../components/DonutChart.vue'
 import DashCatalog from '../components/DashCatalog.vue'
 import {
   hello, clock, money, intFmt, fillDays, topGroups, usageQuery, monthUsageQuery, pickCurrentBill, payableBill,
-  collectStatus, payableStatuses,
+  collectStatus, isReceivable, payableStatuses, receivableAmount,
 } from '../dashboard-util'
 
 const VERIFY_KEY = 'portal_verify_token'
@@ -172,9 +172,9 @@ const quick = computed(() => [
   { path: '/recharges', name: '充值', caps: ['recharge.read'] },
   { path: '/tokens', name: 'API Key', caps: ['token.read'] },
   { path: '/playground', name: '试调用', caps: ['playground.execute'] },
-  { path: '/catalog', name: '选购', caps: ['sku.read'] },
+  { path: '/catalog', name: '商品广场', caps: ['sku.read'] },
   { path: '/usage', name: '用量', caps: ['usage.read'] },
-  { path: '/bills', name: '账单', caps: ['bill.read'] },
+  { path: '/billing-details?section=bills', name: '账单', caps: ['bill.read'] },
 ].filter((item) => item.caps.some((c) => hasCap(c))))
 
 const spendable = computed(() => accounts.value.reduce((n, a) => n + (Number(a.spendable) || 0), 0))
@@ -294,13 +294,13 @@ const todos = computed(() => {
   if (seen.members && pendingMembers.value) out.push({ text: `${pendingMembers.value} 名子账号待启用`, to: '/members', tone: '' })
   if (seen.bills && payableTotal.value > 0) {
     const amount = payableComplete.value ? `，合计 ${payableSum.value.toFixed(4)}` : ''
-    out.push({ text: `${payableTotal.value} 张账单待支付${amount}`, to: '/bills', tone: 'tone-warn' })
+    out.push({ text: `${payableTotal.value} 张账单待支付${amount}`, to: '/billing-details?section=bills', tone: 'tone-warn' })
   }
   if (seen.orders && openOrderTotal.value > 0) out.push({ text: `${openOrderTotal.value} 笔订单待支付`, to: '/orders', tone: '' })
   if (seen.resources && resourceFailed.value > 0) out.push({ text: `${resourceFailed.value} 个资源开通失败`, to: '/resources', tone: 'tone-danger' })
   const creditsKnown = !canCredit.value || seen.credits
   if (seen.accounts && creditsKnown && balanceTone.value && gift.value <= 0) {
-    out.push({ text: '可用余额和额度都是 0', to: hasCap('recharge.read') ? '/recharges' : '/accounts', tone: 'tone-warn' })
+    out.push({ text: '可用余额和额度都是 0', to: hasCap('recharge.read') ? '/recharges' : '', tone: 'tone-warn' })
   }
   return out
 })
@@ -345,9 +345,10 @@ async function load() {
     return { recent, payable }
   }, (data) => {
     bills.value = data.recent.items || []
-    payableTotal.value = data.payable.total
+    const due = (data.payable.items || []).filter(isReceivable)
+    payableTotal.value = due.length
     payableComplete.value = data.payable.complete
-    payableSum.value = data.payable.items.reduce((n, x) => n + (Number(x.total_amount) || 0), 0)
+    payableSum.value = due.reduce((n, x) => n + receivableAmount(x), 0)
   })
   track('Key', 'tokens', hasCap('token.read'), () => api.listTokens('all'), (data) => { tokens.value = data.items || [] })
   track('用量', 'usage', canUsage.value, () => api.listUsage(usageQuery(7)), (data) => {

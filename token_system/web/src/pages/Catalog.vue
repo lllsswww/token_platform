@@ -1,252 +1,360 @@
 <template>
   <section class="hero-row">
     <article class="hero-card">
-      <div class="stat-kicker">在售 SKU</div>
-      <div class="hero-money">{{ onSale.length }}</div>
-      <p class="muted tiny">目录只展示生效价。改价去价格页发新版本，不在这里手填单价。</p>
+      <div class="stat-kicker">在售单品</div>
+      <div class="hero-money">{{ loading ? '…' : onSale.length }}</div>
+      <p class="muted tiny">按 GPU、存储、网络分开买。这里只显示已经发布的价格。</p>
     </article>
     <article class="hero-card">
-      <div class="stat-kicker">类型</div>
-      <div class="hero-money">{{ types.length }}</div>
-      <p class="muted tiny">在售商品必须关联模型、算力资源池，或明确的容量与带宽。</p>
+      <div class="stat-kicker">在售套餐</div>
+      <div class="hero-money">{{ loading ? '…' : onSaleBundles.length }}</div>
+      <p class="muted tiny">想一次配齐，直接选一套。里面的商品会一起开通。</p>
     </article>
     <article class="hero-card">
-      <div class="stat-kicker">绑定规则</div>
-      <div class="hero-money">{{ hintCount }}</div>
-      <p class="muted tiny">GPU 必须绑定网络和存储。规则来自配置表，不是按客户写死。</p>
+      <div class="stat-kicker">自动搭配</div>
+      <div class="hero-money">{{ loading ? '…' : hintCount }}</div>
+      <p class="muted tiny">{{ pairHint }}</p>
     </article>
   </section>
 
   <section class="card">
     <div v-if="error" class="alert err">{{ error }}</div>
     <div v-if="notice" class="alert ok">{{ notice }}</div>
+
+    <div class="kind-switch wrap" role="tablist" aria-label="商品范围">
+      <button type="button" role="tab" :aria-selected="view === 'all'" :class="{ 'is-on': view === 'all' }" @click="setView('all')">全部</button>
+      <button type="button" role="tab" :aria-selected="view === 'bundle'" :class="{ 'is-on': view === 'bundle' }" @click="setView('bundle')">套餐 {{ shelfBundles.length }}</button>
+      <button type="button" role="tab" :aria-selected="view === 'compute'" :class="{ 'is-on': view === 'compute' }" @click="setView('compute')">GPU {{ skuCount('compute') }}</button>
+      <button type="button" role="tab" :aria-selected="view === 'storage'" :class="{ 'is-on': view === 'storage' }" @click="setView('storage')">存储 {{ skuCount('storage') }}</button>
+      <button type="button" role="tab" :aria-selected="view === 'network'" :class="{ 'is-on': view === 'network' }" @click="setView('network')">网络 {{ skuCount('network') }}</button>
+    </div>
+    <p class="plaza-note">{{ viewNote }}</p>
+
     <div class="toolbar">
       <Can cap="sku.write">
-        <button class="btn" type="button" @click="startCreate">新建 SKU</button>
+        <button class="btn" type="button" @click="startCreate">上架单品</button>
+      </Can>
+      <Can cap="bundle.write">
+        <button class="btn secondary" type="button" @click="startCreateBundle">编排套餐</button>
       </Can>
       <label v-if="!portal" class="inline-filter">
         状态
         <select v-model="shelfFilter">
           <option value="on_sale">在售</option>
-          <option value="off_sale">已下架{{ offSale.length ? `（${offSale.length}）` : '' }}</option>
-        </select>
-      </label>
-      <label class="inline-filter">
-        类型
-        <select v-model="typeFilter">
-          <option value="">全部</option>
-          <option value="compute">GPU</option>
-          <option value="storage">存储</option>
-          <option value="network">网络</option>
+          <option value="off_sale">已下架{{ offShelfCount ? `（${offShelfCount}）` : '' }}</option>
         </select>
       </label>
       <label class="inline-filter grow">
         搜索
-        <input v-model="keyword" placeholder="名称或 sku_code" autocomplete="off" />
+        <input v-model="keyword" placeholder="搜索名称或商品编码" autocomplete="off" />
       </label>
-      <router-link v-if="!portal" class="usage-link" to="/prices">价格版本</router-link>
-      <router-link class="usage-link" to="/bundles">套餐</router-link>
     </div>
-    <form v-if="editing" class="inset-form" @submit.prevent="save">
-      <div class="grid2">
-        <div>
-          <label>名称</label>
-          <input v-model="form.name" required placeholder="GPU H100 实例" />
-        </div>
-        <div>
-          <label>SKU 编码</label>
-          <input v-model="form.sku_code" required placeholder="sku-gpu-h100" autocomplete="off" :disabled="!!form.id" />
-        </div>
-        <div>
-          <label>类型</label>
-          <select v-model="form.resource_type" :disabled="form.lockShape" @change="onTypeChange">
-            <option value="compute">GPU</option>
-            <option value="storage">存储</option>
-            <option value="network">网络</option>
-          </select>
-        </div>
-        <div>
-          <label>计费</label>
-          <select v-model="form.billing_mode" :disabled="form.lockShape" @change="onBillChange">
-            <option v-if="form.resource_type === 'compute'" value="metered">按量</option>
-            <option value="subscription">包月</option>
-          </select>
-        </div>
-        <div>
-          <label>计费单位</label>
-          <select v-model="form.bill_unit">
-            <option v-for="u in unitChoices" :key="u.value" :value="u.value">{{ u.label }}</option>
-          </select>
-        </div>
-        <div>
-          <label>交付</label>
-          <input value="开通实例" disabled />
-        </div>
-        <div>
-          <label>状态</label>
-          <select v-model="form.status">
-            <option value="on_sale">在售</option>
-            <option value="off_sale">下架</option>
-          </select>
-        </div>
-        <div>
-          <label>可售对象</label>
-          <select v-model="form.audience">
-            <option value="all">企业和个人</option>
-            <option value="enterprise">仅企业</option>
-            <option value="personal">仅个人</option>
-          </select>
-        </div>
-        <div v-if="form.resource_type === 'compute'" style="grid-column: 1 / -1;">
-          <label>关联模型</label>
-          <SearchSelect
-            v-model="form.public_model"
-            :options="modelOptions"
-            :required="form.status === 'on_sale'"
-            placeholder="选择已启用路由上的模型"
-            search-placeholder="搜索模型"
-          />
-          <p class="muted tiny" style="margin-top:6px;">
-            必须是路由页里已启用的模型。
-            <router-link class="usage-link" to="/routes">去配置路由</router-link>
-          </p>
-        </div>
-        <div v-if="form.resource_type === 'compute'">
-          <label>算力资源池</label>
-          <SearchSelect
-            v-model="form.pool_id"
-            :options="poolOptions"
-            :required="form.status === 'on_sale'"
-            placeholder="选择启用中的资源池"
-            search-placeholder="搜索资源池"
-          />
-        </div>
-        <div v-if="form.resource_type === 'compute'">
-          <label>GPU 数量</label>
-          <input v-model.number="form.gpu_count" type="number" min="1" step="1" required />
-          <p class="muted tiny" style="margin-top:6px;">
-            卡型和上限跟资源池走，不能手填一套对不上的规格。
-            <router-link class="usage-link" to="/compute/pools">去看资源池</router-link>
-          </p>
-        </div>
-        <div v-if="form.resource_type === 'storage'">
-          <label>容量（GB）</label>
-          <input v-model.number="form.capacity_gb" type="number" min="1" step="1" required />
-        </div>
-        <div v-if="form.resource_type === 'network'">
-          <label>带宽（Mbps）</label>
-          <input v-model.number="form.bandwidth_mbps" type="number" min="1" step="1" required />
-        </div>
-        <div v-if="form.resource_type === 'storage' || form.resource_type === 'network'">
-          <label>可售库存</label>
-          <input v-model.number="form.stock" type="number" min="0" step="1" required />
-        </div>
-        <div v-if="form.resource_type === 'storage' || form.resource_type === 'network'">
-          <label class="inline-filter">
-            <input v-model="form.delivery_ready" type="checkbox" />
-            交付就绪（可下单）
-          </label>
-          <p class="muted tiny" style="margin-top:6px;">存储/网络仍为 Fake Provider 时默认不可下单；仅平台确认真实交付后再勾选。</p>
-        </div>
-      </div>
-      <p class="muted tiny" style="margin-top:10px;">{{ linkHint }} 单价不在这里填。保存后到价格页用同一个 sku_code 发布版本，目录才会显示生效价。</p>
-      <div class="actions" style="margin-top:14px;">
-        <button class="btn secondary" type="button" @click="editing = false">取消</button>
-        <button class="btn" type="submit" :disabled="saving">保存</button>
-      </div>
-    </form>
-    <div v-if="!filtered.length" class="empty-board" style="padding:28px 8px;">
-      <p class="lead">{{ emptyText }}</p>
-    </div>
-    <div class="sku-grid">
-      <article v-for="item in filtered" :key="item.id" class="sku-card" :class="{ off: item.status !== 'on_sale' }">
-        <header class="sku-card-head">
+
+    <div ref="editorEl">
+      <form v-if="skuEditing" class="inset-form" @submit.prevent="saveSku">
+        <h2 class="section-label" style="margin-top:0;">{{ form.id ? '修改单品' : '上架一件单品' }}</h2>
+        <div class="grid2">
           <div>
-            <div class="sku-type">{{ typeLabel(item.resource_type) }}</div>
-            <div class="account-name">{{ item.name }}</div>
-            <div class="muted tiny mono">{{ item.sku_code }} · {{ billLabel(item.billing_mode) }}</div>
-            <div class="tiny" :class="bindingOk(item) ? 'muted' : ''">
-              {{ bindingLabel(item) }}
-              <span v-if="item.status === 'on_sale' && !bindingOk(item)" class="badge warn">关联不完整</span>
-            </div>
+            <label>名称</label>
+            <input v-model="form.name" required placeholder="例如 GPU H100 实例" />
           </div>
-          <div style="display:flex; flex-direction:column; align-items:flex-end; gap:6px;">
-            <span class="badge" :class="item.status === 'on_sale' ? 'tone-available' : 'off'">
-              {{ item.status === 'on_sale' ? '在售' : '已下架' }}
-            </span>
-            <span v-if="!item.delivery_ready" class="badge warn">假交付·不可下单</span>
+          <div>
+            <label>商品编码</label>
+            <input v-model="form.sku_code" required placeholder="sku-gpu-h100" autocomplete="off" :disabled="!!form.id" />
+            <p class="muted tiny" style="margin-top:6px;">保存后不能改。单价按这个编码匹配已发布价格。</p>
           </div>
-        </header>
-        <div class="sku-price">
-          <span class="cur">{{ item.price?.currency || 'CNY' }}</span>
-          {{ priceText(item) }}
-          <span class="unit">{{ priceUnit(item) }}</span>
-        </div>
-        <p class="muted tiny">{{ item.price?.price_hint || '尚未发布价格' }}</p>
-        <div v-if="item.inventory && !item.inventory.unlimited" class="muted tiny">
-          库存 {{ item.inventory.available }} / {{ item.inventory.capacity }}
-          <div class="meter" :class="{ warn: item.inventory.available <= 1 }">
-            <span :style="{ width: invPct(item) + '%' }"></span>
+          <div>
+            <label>类型</label>
+            <select v-model="form.resource_type" :disabled="form.lockShape" @change="onTypeChange">
+              <option value="compute">GPU</option>
+              <option value="storage">存储</option>
+              <option value="network">网络</option>
+            </select>
+          </div>
+          <div>
+            <label>怎么计费</label>
+            <select v-model="form.billing_mode" :disabled="form.lockShape" @change="onBillChange">
+              <option v-if="form.resource_type === 'compute'" value="metered">按量，用了再扣</option>
+              <option value="subscription">包月</option>
+            </select>
+          </div>
+          <div>
+            <label>计费单位</label>
+            <select v-model="form.bill_unit">
+              <option v-for="u in unitChoices" :key="u.value" :value="u.value">{{ u.label }}</option>
+            </select>
+          </div>
+          <div>
+            <label>交付方式</label>
+            <input value="开通实例" disabled />
+          </div>
+          <div>
+            <label>是否在售</label>
+            <select v-model="form.status">
+              <option value="on_sale">在售</option>
+              <option value="off_sale">下架</option>
+            </select>
+          </div>
+          <div>
+            <label>谁可以买</label>
+            <select v-model="form.audience">
+              <option value="all">企业和个人都能买</option>
+              <option value="enterprise">只卖给企业</option>
+              <option value="personal">只卖给个人</option>
+            </select>
+          </div>
+          <div v-if="form.resource_type === 'compute'" style="grid-column: 1 / -1;">
+            <label>开通时用的模型</label>
+            <SearchSelect
+              v-model="form.public_model"
+              :options="modelOptions"
+              :required="form.status === 'on_sale'"
+              placeholder="选择已启用路由上的模型"
+              search-placeholder="搜索模型"
+            />
+            <p class="muted tiny" style="margin-top:6px;">
+              必须是路由页里已启用的模型。
+              <router-link class="usage-link" to="/routes">去配置路由</router-link>
+            </p>
+          </div>
+          <div v-if="form.resource_type === 'compute'">
+            <label>算力资源池</label>
+            <SearchSelect
+              v-model="form.pool_id"
+              :options="poolOptions"
+              :required="form.status === 'on_sale'"
+              placeholder="选择启用中的资源池"
+              search-placeholder="搜索资源池"
+            />
+          </div>
+          <div v-if="form.resource_type === 'compute'">
+            <label>GPU 数量</label>
+            <input v-model.number="form.gpu_count" type="number" min="1" step="1" required />
+            <p class="muted tiny" style="margin-top:6px;">
+              卡型和上限跟资源池走，避免填一套对不上的规格。
+              <router-link class="usage-link" to="/compute/pools">去看资源池</router-link>
+            </p>
+          </div>
+          <div v-if="form.resource_type === 'storage'">
+            <label>容量（GB）</label>
+            <input v-model.number="form.capacity_gb" type="number" min="1" step="1" required />
+          </div>
+          <div v-if="form.resource_type === 'network'">
+            <label>带宽（Mbps）</label>
+            <input v-model.number="form.bandwidth_mbps" type="number" min="1" step="1" required />
+          </div>
+          <div v-if="form.resource_type === 'storage' || form.resource_type === 'network'">
+            <label>可售数量</label>
+            <input v-model.number="form.stock" type="number" min="0" step="1" required />
+          </div>
+          <div v-if="form.resource_type === 'storage' || form.resource_type === 'network'">
+            <label class="inline-filter">
+              <input v-model="form.delivery_ready" type="checkbox" />
+              可以真实交付，允许下单
+            </label>
+            <p class="muted tiny" style="margin-top:6px;">存储和网络如果还是模拟交付，默认不能下单。确认能开通后再勾选。</p>
           </div>
         </div>
-        <div v-for="h in item.bind_hints" :key="h.target_sku_code + h.relation" class="hint-chip">{{ h.hint }}</div>
-        <p v-if="orderBlock(item)" class="tiny danger-text">{{ orderBlock(item) }}</p>
-        <div class="actions" style="margin-top:auto; justify-content:flex-start;">
-          <Can cap="order.write">
-            <button
-              v-if="item.status === 'on_sale'"
-              class="btn btn-sm"
-              type="button"
-              :disabled="!!orderBlock(item)"
-              @click="openCheckout(item)"
-            >立即下单</button>
-          </Can>
-          <Can cap="sku.write">
-            <button class="btn link" type="button" @click="startEdit(item)">编辑</button>
-            <button class="btn link" type="button" @click="toggleShelf(item)">
-              {{ item.status === 'on_sale' ? '下架' : '重新上架' }}
-            </button>
-            <button v-if="item.deletable" class="btn link" type="button" @click="remove(item)">删除</button>
-            <span v-else-if="item.refs?.live" class="muted tiny">仍有开通实例，不能删除</span>
-            <span v-else class="muted tiny">先从套餐或绑定规则里去掉</span>
-          </Can>
-          <Can cap="price.publish">
-            <router-link class="usage-link" to="/prices">改价</router-link>
-          </Can>
+        <p class="muted tiny" style="margin-top:10px;">{{ linkHint }} 单价不在这里填，按商品编码匹配已发布价格。</p>
+        <div class="actions" style="margin-top:14px;">
+          <button class="btn secondary" type="button" @click="skuEditing = false">取消</button>
+          <button class="btn" type="submit" :disabled="saving">保存</button>
         </div>
-      </article>
+      </form>
+
+      <form v-if="bundleEditing" class="inset-form" @submit.prevent="saveBundle">
+        <h2 class="section-label" style="margin-top:0;">{{ bundleForm.id ? '修改套餐' : '编排一套套餐' }}</h2>
+        <div class="grid2">
+          <div>
+            <label>套餐名称</label>
+            <input v-model="bundleForm.name" required placeholder="例如 GPU 工作站" />
+          </div>
+          <div>
+            <label>是否在售</label>
+            <select v-model="bundleForm.status">
+              <option value="on_sale">在售</option>
+              <option value="off_sale">下架</option>
+            </select>
+          </div>
+          <div>
+            <label>可用月数</label>
+            <input v-model="bundleForm.duration_months" type="number" min="0" step="1" placeholder="不填表示不限时长" />
+          </div>
+        </div>
+        <p class="muted tiny" style="margin-top:10px;">勾选要放进这套的商品，每件按 1 份。下单时还会按规则补上必须一起开通的网络和存储。结算价以已发布的价格为准。</p>
+        <p v-if="!skuPickGroups.length" class="muted tiny" style="margin-top:10px;">还没有单品。先上架 GPU、存储或网络，再来编排套餐。</p>
+        <div v-for="group in skuPickGroups" :key="group.type" style="margin-top:12px;">
+          <p class="muted tiny">{{ group.label }}</p>
+          <div class="check-grid">
+            <label v-for="sku in group.items" :key="sku.id" class="check">
+              <input v-model="bundleForm.sku_ids" type="checkbox" :value="sku.id" />
+              <span>{{ sku.name }}</span>
+              <span class="mono muted">{{ sku.sku_code }}</span>
+              <span v-if="sku.status !== 'on_sale'" class="muted tiny">已下架</span>
+            </label>
+          </div>
+        </div>
+        <div class="actions" style="margin-top:14px;">
+          <button class="btn secondary" type="button" @click="bundleEditing = false">取消</button>
+          <button class="btn" type="submit" :disabled="saving || !bundleForm.sku_ids.length">保存套餐</button>
+        </div>
+      </form>
     </div>
+
+    <p v-if="loading" class="muted">正在整理商品…</p>
+
+    <template v-else>
+      <template v-if="showBundles">
+        <h2 class="section-label">套餐</h2>
+        <p v-if="!filteredBundles.length" class="plaza-note">{{ bundleEmpty }}</p>
+        <div v-else class="sku-grid">
+          <article v-for="item in filteredBundles" :key="'b' + item.id" class="sku-card is-bundle" :class="{ off: item.status !== 'on_sale' }">
+            <header class="sku-card-head">
+              <div>
+                <div class="sku-type">套餐</div>
+                <div class="account-name">{{ item.name }}</div>
+                <div class="muted tiny">{{ bundleTypeLabel(item.bundle_type) }} · {{ durationText(item) }}</div>
+              </div>
+              <span class="badge" :class="item.status === 'on_sale' ? 'tone-available' : 'off'">
+                {{ item.status === 'on_sale' ? '在售' : '已下架' }}
+              </span>
+            </header>
+            <div class="offer-rows">
+              <div v-for="it in item.items" :key="it.sku_code" class="offer-row">
+                <strong>{{ it.sku_name || it.sku_code }}</strong>
+                <span>{{ typeLabel(it.resource_type) }}{{ qtySuffix(it.quantity) }}</span>
+              </div>
+            </div>
+            <div class="sku-price" style="font-size:1.35rem;">
+              <template v-if="bundleQuote(item).showOpening">
+                <span class="cur">{{ bundleQuote(item).currency }}</span>
+                {{ formatMoney(bundleQuote(item).opening) }}
+                <span class="unit">开通参考</span>
+              </template>
+              <template v-else-if="bundleQuote(item).metered && !bundleQuote(item).unpublished">开通后按用量计</template>
+              <template v-else>确认时看应付</template>
+            </div>
+            <p class="muted tiny">{{ bundlePriceHint(item) }}</p>
+            <div v-for="h in item.bind_hints" :key="h.target_sku_code + h.relation" class="hint-chip">{{ h.hint }}</div>
+            <p v-if="bundleBlock(item)" class="tiny danger-text">{{ bundleBlock(item) }}</p>
+            <div class="actions" style="margin-top:auto; justify-content:flex-start;">
+              <Can cap="order.write">
+                <button
+                  v-if="item.status === 'on_sale'"
+                  class="btn btn-sm"
+                  type="button"
+                  :disabled="!!bundleBlock(item)"
+                  @click="openBundleCheckout(item)"
+                >{{ portal ? '选这套' : '下单这套' }}</button>
+              </Can>
+              <Can cap="bundle.write">
+                <button class="btn link" type="button" @click="startEditBundle(item)">编辑</button>
+                <button class="btn link" type="button" @click="toggleBundleShelf(item)">
+                  {{ item.status === 'on_sale' ? '下架' : '重新上架' }}
+                </button>
+              </Can>
+            </div>
+          </article>
+        </div>
+      </template>
+
+      <template v-if="showSkus">
+        <h2 class="section-label">单品</h2>
+        <p v-if="!filteredSkus.length" class="plaza-note">{{ skuEmpty }}</p>
+        <div v-else class="sku-grid">
+          <article v-for="item in filteredSkus" :key="item.id" class="sku-card" :class="{ off: item.status !== 'on_sale' }">
+            <header class="sku-card-head">
+              <div>
+                <div class="sku-type">{{ typeLabel(item.resource_type) }}</div>
+                <div class="account-name">{{ item.name }}</div>
+                <div class="muted tiny mono">{{ item.sku_code }} · {{ billLabel(item.billing_mode) }}</div>
+                <div class="tiny" :class="bindingOk(item) ? 'muted' : ''">
+                  {{ bindingLabel(item) }}
+                  <span v-if="item.status === 'on_sale' && !bindingOk(item)" class="badge warn">还没配齐</span>
+                </div>
+              </div>
+              <div style="display:flex; flex-direction:column; align-items:flex-end; gap:6px;">
+                <span class="badge" :class="item.status === 'on_sale' ? 'tone-available' : 'off'">
+                  {{ item.status === 'on_sale' ? '在售' : '已下架' }}
+                </span>
+                <span v-if="audienceLabel(item.audience)" class="badge">{{ audienceLabel(item.audience) }}</span>
+                <span v-if="!item.delivery_ready" class="badge warn">还不能交付</span>
+              </div>
+            </header>
+            <div class="sku-price">
+              <span class="cur">{{ item.price?.currency || 'CNY' }}</span>
+              {{ priceText(item) }}
+              <span class="unit">{{ priceUnit(item) }}</span>
+            </div>
+            <p class="muted tiny">{{ item.price?.price_hint || '还没有发布价格' }}</p>
+            <div v-if="item.inventory && !item.inventory.unlimited" class="muted tiny">
+              还可卖 {{ item.inventory.available }} / {{ item.inventory.capacity }}
+              <div class="meter" :class="{ warn: item.inventory.available <= 1 }">
+                <span :style="{ width: invPct(item) + '%' }"></span>
+              </div>
+            </div>
+            <div v-for="h in item.bind_hints" :key="h.target_sku_code + h.relation" class="hint-chip">{{ h.hint }}</div>
+            <p v-if="orderBlock(item)" class="tiny danger-text">{{ orderBlock(item) }}</p>
+            <div class="actions" style="margin-top:auto; justify-content:flex-start;">
+              <Can cap="order.write">
+                <button
+                  v-if="item.status === 'on_sale'"
+                  class="btn btn-sm"
+                  type="button"
+                  :disabled="!!orderBlock(item)"
+                  @click="openSkuCheckout(item)"
+                >{{ portal ? '立即开通' : '下单开通' }}</button>
+              </Can>
+              <Can cap="sku.write">
+                <button class="btn link" type="button" @click="startEdit(item)">编辑</button>
+                <button class="btn link" type="button" @click="toggleShelf(item)">
+                  {{ item.status === 'on_sale' ? '下架' : '重新上架' }}
+                </button>
+                <button v-if="item.deletable" class="btn link" type="button" @click="remove(item)">删除</button>
+                <span v-else-if="item.refs?.live" class="muted tiny">还有开通中的实例，先释放再删</span>
+                <span v-else class="muted tiny">先从套餐或搭配规则里去掉</span>
+              </Can>
+            </div>
+          </article>
+        </div>
+      </template>
+    </template>
   </section>
 
   <div v-if="checkout" class="checkout-mask" @click.self="checkout = null">
-    <section class="card checkout-panel">
-      <h2 class="section-label" style="margin-top:0;">确认开通清单</h2>
-      <p class="muted tiny">按量 SKU 开通款为 0，之后按用量扣费。包月开通费含在应付金额里：支付后入账，开通时扣回同一笔，不会再从原有余额扣一次。必须绑定的网络/存储会自动加入。</p>
+    <section class="card checkout-panel" role="dialog" aria-modal="true" :aria-label="checkoutTitle">
+      <h2 class="section-label" style="margin-top:0;">{{ checkoutTitle }}</h2>
+      <p class="muted tiny">按量的部分这次应付是 0，用了再扣。包月费用已经算在下面：支付后入账，开通时扣回这一笔，不会从原来的余额再扣一次。必须一起开通的网络和存储会自动加进来。</p>
       <div v-if="canPickTenant" style="margin:12px 0;">
         <label>开通到哪个租户</label>
         <TenantSelect v-model="checkoutTenant" :tenants="tenants" required placeholder="选择租户" />
       </div>
-      <div v-if="previewError" class="alert err">{{ previewError }}</div>
+      <p v-if="previewLoading" class="muted tiny" style="margin-top:12px;">正在计算应付金额…</p>
+      <div v-else-if="previewError" class="alert err">{{ previewError }}</div>
       <ul v-else class="step-list" style="margin:12px 0;">
         <li v-for="row in preview" :key="row.sku_code">
           <strong>{{ row.name || row.sku_code }}</strong>
-          <span v-if="row.auto_bound" class="badge warn" style="margin-left:8px;">自动绑定</span>
-          <p class="muted tiny">{{ typeLabel(row.resource_type) }} · {{ row.billing_mode === 'subscription' ? '包月' : '按量' }} · {{ formatMoney(row.amount || 0) }}</p>
+          <span v-if="row.auto_bound" class="badge warn" style="margin-left:8px;">自动带上</span>
+          <p class="muted tiny">
+            {{ typeLabel(row.resource_type) }} · {{ row.billing_mode === 'subscription' ? '包月' : '按量' }}
+            <template v-if="qtySuffix(row.quantity)">{{ qtySuffix(row.quantity) }}</template>
+            · {{ formatMoney(row.amount || 0) }}
+          </p>
         </li>
       </ul>
       <div class="sku-price" style="font-size:22px;">应付 {{ formatMoney(previewTotal) }}</div>
-      <p class="muted tiny">确认后生成订单。支付和关闭在订单页完成，支付成功后才会开通。</p>
+      <p class="muted tiny">确认后生成订单。支付和关闭在订单里完成，付完才会开通。</p>
       <div class="actions" style="margin-top:16px;">
         <button class="btn secondary" type="button" @click="checkout = null">返回</button>
-        <button class="btn" type="button" :disabled="!!previewError || submitting" @click="placeOrder">创建订单</button>
+        <button class="btn" type="button" :disabled="previewLoading || !!previewError || submitting || !preview.length" @click="placeOrder">创建订单</button>
       </div>
     </section>
   </div>
 </template>
 
 <script setup>
-import { computed, onMounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { api } from '../api'
 import { hasCap, session } from '../auth'
 import Can from '../components/Can.vue'
@@ -255,23 +363,37 @@ import TenantSelect from '../components/TenantSelect.vue'
 import { BILL_UNITS, billUnitLabel, defaultBillUnit } from '../bill-unit'
 import { toMillionPrice } from '../token-price'
 
+const route = useRoute()
 const router = useRouter()
 const items = ref([])
+const bundles = ref([])
 const tenants = ref([])
 const error = ref('')
 const notice = ref('')
-const typeFilter = ref('')
 const shelfFilter = ref('on_sale')
 const keyword = ref('')
+const view = ref(normalizeView(route.query.view))
 const checkout = ref(null)
 const checkoutTenant = ref('')
 const preview = ref([])
 const previewError = ref('')
+const previewLoading = ref(false)
 const submitting = ref(false)
-const editing = ref(false)
+const skuEditing = ref(false)
+const bundleEditing = ref(false)
 const saving = ref(false)
+const loading = ref(true)
+const editorEl = ref(null)
 const portal = computed(() => session.data_scope?.type === 'tenant')
 const canPickTenant = computed(() => hasCap('tenant.read') && !portal.value)
+
+const bundleForm = reactive({
+  id: 0,
+  name: '',
+  status: 'on_sale',
+  duration_months: '',
+  sku_ids: [],
+})
 
 const targets = ref({ models: [], pools: [] })
 const targetsLoaded = ref(false)
@@ -299,6 +421,16 @@ function emptyForm() {
   }
 }
 const form = ref(emptyForm())
+
+function normalizeView(v) {
+  const raw = Array.isArray(v) ? v[0] : v
+  if (raw === 'bundle' || raw === 'bundles' || raw === 'combo') return 'bundle'
+  if (raw === 'compute' || raw === 'gpu') return 'compute'
+  if (raw === 'storage') return 'storage'
+  if (raw === 'network') return 'network'
+  return 'all'
+}
+
 const modelOptions = computed(() => {
   const models = targets.value.models || []
   const opts = models.map((m) => ({ value: m, label: m }))
@@ -320,45 +452,114 @@ const poolOptions = computed(() => {
   return opts
 })
 const linkHint = computed(() => {
-  if (form.value.resource_type === 'compute') return '在售时必须关联启用中的算力资源池和模型。下单时再按资源池剩余卡数校验。'
-  if (form.value.resource_type === 'storage') return '平台没有独立存储池，开通时按这里的容量创建。在售时容量和库存都要填写。Fake 交付默认不可下单。'
-  return '平台没有独立带宽池，开通时按这里的带宽创建。在售时带宽和库存都要填写。Fake 交付默认不可下单。'
+  if (form.value.resource_type === 'compute') return '在售时要关联启用中的资源池和模型。下单时再按资源池剩余卡数核对。'
+  if (form.value.resource_type === 'storage') return '平台没有独立存储池，开通时按这里的容量创建。在售时容量和可售数量都要填。模拟交付默认不能下单。'
+  return '平台没有独立带宽池，开通时按这里的带宽创建。在售时带宽和可售数量都要填。模拟交付默认不能下单。'
 })
 const unitChoices = computed(() => {
   const preferred = defaultBillUnit(form.value.resource_type, form.value.billing_mode)
   return BILL_UNITS.filter((u) => u.value === preferred)
 })
+const showBundles = computed(() => view.value === 'all' || view.value === 'bundle')
+const showSkus = computed(() => view.value !== 'bundle')
+const skuViewType = computed(() => (['compute', 'storage', 'network'].includes(view.value) ? view.value : ''))
 
-function inShelf(item) {
+function skuInShelf(item) {
   if (portal.value) return item.status === 'on_sale' && !!item.delivery_ready
   return item.status === shelfFilter.value
 }
-const filtered = computed(() => {
+function bundleInShelf(item) {
+  if (portal.value) return item.status === 'on_sale'
+  return item.status === shelfFilter.value
+}
+function matchesKeyword(parts) {
   const q = keyword.value.trim().toLowerCase()
-  return items.value.filter((x) => {
-    if (!inShelf(x)) return false
-    if (typeFilter.value && x.resource_type !== typeFilter.value) return false
-    if (!q) return true
-    return String(x.name || '').toLowerCase().includes(q) || String(x.sku_code || '').toLowerCase().includes(q)
-  })
-})
-const onSale = computed(() => items.value.filter((x) => x.status === 'on_sale' && (!portal.value || x.delivery_ready)))
-const offSale = computed(() => items.value.filter((x) => x.status !== 'on_sale'))
-const types = computed(() => [...new Set(onSale.value.map((x) => x.resource_type))])
-const emptyText = computed(() => {
-  if (keyword.value.trim() || typeFilter.value) return '没有符合筛选的商品。'
-  if (portal.value) return '还没有可购买的商品。'
-  if (shelfFilter.value === 'off_sale') return '没有已下架的商品。'
-  return '还没有在售商品。用「新建 SKU」添加，或启动控制面写入预置 Token / GPU。'
-})
-const hintCount = computed(() => items.value.reduce((n, x) => n + (x.bind_hints?.length || 0), 0))
-const previewTotal = computed(() => preview.value.reduce((n, x) => n + Number(x.amount || 0), 0))
+  if (!q) return true
+  return parts.some((part) => String(part || '').toLowerCase().includes(q))
+}
 
+const shelfSkus = computed(() => items.value.filter(skuInShelf))
+const shelfBundles = computed(() => bundles.value.filter(bundleInShelf))
+const filteredSkus = computed(() => shelfSkus.value.filter((item) => {
+  if (skuViewType.value && item.resource_type !== skuViewType.value) return false
+  return matchesKeyword([item.name, item.sku_code])
+}))
+const filteredBundles = computed(() => shelfBundles.value.filter((item) => {
+  const parts = [item.name]
+  for (const it of item.items || []) parts.push(it.sku_name, it.sku_code)
+  return matchesKeyword(parts)
+}))
+const onSale = computed(() => items.value.filter((x) => x.status === 'on_sale' && (!portal.value || x.delivery_ready)))
+const onSaleBundles = computed(() => bundles.value.filter((x) => x.status === 'on_sale'))
+const offShelfCount = computed(() => (
+  items.value.filter((x) => x.status !== 'on_sale').length
+  + bundles.value.filter((x) => x.status !== 'on_sale').length
+))
+const hintCount = computed(() => items.value.reduce((n, x) => n + (x.bind_hints?.length || 0), 0))
+const pairHint = computed(() => (
+  hintCount.value
+    ? '买 GPU 时，必须的网络和存储会一起算进订单。'
+    : '目前没有必须一起买的搭配。'
+))
+const viewNote = computed(() => ({
+  all: '套餐一次配齐；单品用来只补 GPU、存储或网络。',
+  bundle: '一套里的商品会一起开通。还缺的网络或存储，确认订单时会自动补上。',
+  compute: '买 GPU 时，必须的网络和存储会自动加进订单，不用再单独找。',
+  storage: '存储按容量卖。卖完就不能再下单。',
+  network: '网络按带宽卖。卖完就不能再下单。',
+}[view.value] || ''))
+const bundleEmpty = computed(() => {
+  if (keyword.value.trim()) return '没有名称对得上的套餐。'
+  if (!portal.value && shelfFilter.value === 'off_sale') return '没有已下架的套餐。'
+  if (portal.value) return '还没有可买的套餐。可以先看单品。'
+  return '还没有套餐。点「编排套餐」，把几件单品配成一套。'
+})
+const skuEmpty = computed(() => {
+  if (keyword.value.trim() || skuViewType.value) return '没有符合条件的单品。'
+  if (portal.value) return '还没有可买的单品。'
+  if (shelfFilter.value === 'off_sale') return '没有已下架的单品。'
+  return '还没有在售单品。点「上架单品」添加。'
+})
+const skuPickGroups = computed(() => ['compute', 'storage', 'network']
+  .map((type) => ({
+    type,
+    label: typeLabel(type),
+    items: items.value.filter((sku) => sku.resource_type === type),
+  }))
+  .filter((group) => group.items.length))
+const previewTotal = computed(() => preview.value.reduce((n, x) => n + Number(x.amount || 0), 0))
+const checkoutTitle = computed(() => {
+  if (!checkout.value) return ''
+  if (checkout.value.mode === 'bundle') return `开通套餐「${checkout.value.bundle.name}」`
+  return `开通「${checkout.value.sku.name}」`
+})
+
+function skuCount(type) {
+  return shelfSkus.value.filter((item) => item.resource_type === type).length
+}
 function typeLabel(t) {
-  return { token: 'Token', compute: 'GPU', storage: '存储', network: '网络' }[t] || t
+  return { token: 'Token', compute: 'GPU', storage: '存储', network: '网络' }[t] || t || '商品'
 }
 function billLabel(t) {
-  return t === 'subscription' ? '包月按规格' : '按量'
+  return t === 'subscription' ? '包月' : '按量'
+}
+function audienceLabel(a) {
+  if (a === 'enterprise') return '只卖给企业'
+  if (a === 'personal') return '只卖给个人'
+  return ''
+}
+function bundleTypeLabel(t) {
+  if (!t || t === 'standard') return '标准套餐'
+  if (t === 'custom') return '定制套餐'
+  return t
+}
+function durationText(item) {
+  return item.duration_months ? `可用 ${item.duration_months} 个月` : '不限使用时长'
+}
+function qtySuffix(q) {
+  const n = Number(q)
+  if (!Number.isFinite(n) || n === 1) return ''
+  return ` × ${n}`
 }
 function formatMoney(v) {
   const n = Number(v)
@@ -385,36 +586,111 @@ function invPct(item) {
   if (!cap) return 0
   return Math.max(4, Math.round((item.inventory.available / cap) * 100))
 }
+function skuByCode(code) {
+  return items.value.find((item) => item.sku_code === code)
+}
+function bundleQuote(bundle) {
+  let opening = 0
+  let currency = 'CNY'
+  let metered = 0
+  let unpublished = 0
+  let priced = 0
+  for (const it of bundle.items || []) {
+    const sku = skuByCode(it.sku_code)
+    if (!sku?.price?.has_published) {
+      unpublished += 1
+      continue
+    }
+    currency = sku.price.currency || currency
+    const qty = Number(it.quantity || 1) || 1
+    if (sku.billing_mode === 'metered') {
+      metered += 1
+      continue
+    }
+    priced += 1
+    opening += Number(sku.price.unit_price || 0) * qty
+  }
+  return {
+    opening,
+    currency,
+    metered,
+    unpublished,
+    priced,
+    showOpening: priced > 0 && opening > 0,
+  }
+}
+function bundlePriceHint(bundle) {
+  const quote = bundleQuote(bundle)
+  if (quote.unpublished) return '有商品还没发布价格。创建订单前会按生效价算出应付。'
+  if (quote.metered && quote.showOpening) return '按量商品这次不收费，用了再扣。'
+  if (quote.metered) return '这套按用量计费，开通时不收费。'
+  return '这是已发布价格加总的开通参考，以确认订单时的金额为准。'
+}
 
 function tenantId() {
   if (checkoutTenant.value) return Number(checkoutTenant.value)
   return session.data_scope?.tenant_id || Number(tenants.value[0]?.id || 0)
 }
 
+function setView(next) {
+  if (next !== view.value) {
+    skuEditing.value = false
+    bundleEditing.value = false
+    view.value = next
+  }
+  const query = { ...route.query }
+  if (next === 'all') delete query.view
+  else query.view = next
+  const current = route.query.view
+  const unchanged = next === 'all' ? current == null || current === '' : current === next
+  if (!unchanged) router.replace({ path: '/catalog', query }).catch(() => {})
+}
+
+function scrollEditor() {
+  nextTick(() => editorEl.value?.scrollIntoView({ behavior: 'smooth', block: 'start' }))
+}
+
 async function reload() {
   error.value = ''
   try {
-    const data = await api.listSKUs()
-    items.value = (data.items || []).filter((x) => x.resource_type !== 'token')
+    const [skuData, bundleData] = await Promise.all([api.listSKUs(), api.listBundles()])
+    items.value = (skuData.items || []).filter((x) => x.resource_type !== 'token')
+    bundles.value = bundleData.items || []
   } catch (e) {
     error.value = e.message
+  } finally {
+    loading.value = false
   }
 }
 
-async function openCheckout(item) {
-  if (orderBlock(item)) return
-  checkout.value = item
+async function openPreview(query) {
   preview.value = []
   previewError.value = ''
+  previewLoading.value = true
   if (canPickTenant.value && !checkoutTenant.value && tenants.value[0]) {
     checkoutTenant.value = String(tenants.value[0].id)
   }
   try {
-    const data = await api.previewPlan(`sku_code=${encodeURIComponent(item.sku_code)}`)
+    const data = await api.previewPlan(query)
     preview.value = data.items || []
+    if (!preview.value.length) previewError.value = '这单里没有可开通的商品。'
   } catch (e) {
     previewError.value = e.message
+  } finally {
+    previewLoading.value = false
   }
+}
+
+async function openSkuCheckout(item) {
+  if (orderBlock(item)) return
+  checkout.value = { mode: 'sku', sku: item, bundle: null }
+  await openPreview(`sku_code=${encodeURIComponent(item.sku_code)}`)
+}
+
+async function openBundleCheckout(item) {
+  if (bundleBlock(item)) return
+  checkout.value = { mode: 'bundle', sku: null, bundle: item }
+  await openPreview(`bundle_id=${item.id}`)
 }
 
 async function placeOrder() {
@@ -426,8 +702,11 @@ async function placeOrder() {
   submitting.value = true
   previewError.value = ''
   try {
-    const row = await api.createOrder({ tenant_id, sku_code: checkout.value.sku_code })
-    notice.value = `已创建 ${row.order_no}。请在订单页完成支付。`
+    const body = { tenant_id }
+    if (checkout.value.mode === 'bundle') body.bundle_id = checkout.value.bundle.id
+    else body.sku_code = checkout.value.sku.sku_code
+    const row = await api.createOrder(body)
+    notice.value = `已创建 ${row.order_no}。请到订单里完成支付。`
     checkout.value = null
     router.push('/orders')
   } catch (e) {
@@ -452,8 +731,36 @@ async function toggleShelf(item) {
       delivery_ready: !!item.delivery_ready,
     })
     notice.value = item.status === 'on_sale'
-      ? '已下架。目录默认只显示在售商品，切到「已下架」可以重新上架。'
-      : '已重新上架。切回「在售」即可看到。'
+      ? '已下架。默认只显示在售，切到「已下架」可以重新上架。'
+      : '已重新上架。切回「在售」就能看到。'
+    await reload()
+  } catch (e) {
+    error.value = e.message
+  }
+}
+
+function bundlePayload(item, overrides = {}) {
+  return {
+    name: overrides.name ?? item.name,
+    status: overrides.status ?? item.status,
+    bundle_type: item.bundle_type || 'standard',
+    duration_months: Number(overrides.duration_months ?? item.duration_months) || 0,
+    price_mode: item.price_mode || 'sum',
+    items: (item.items || []).map((it) => ({
+      sku_id: it.sku_id,
+      quantity: String(it.quantity || '1'),
+    })),
+  }
+}
+
+async function toggleBundleShelf(item) {
+  error.value = ''
+  const next = item.status === 'on_sale' ? 'off_sale' : 'on_sale'
+  try {
+    await api.updateBundle(item.id, bundlePayload(item, { status: next }))
+    notice.value = next === 'off_sale'
+      ? '套餐已下架。默认只显示在售，切到「已下架」可以再上架。'
+      : '套餐已重新上架。切回「在售」就能看到。'
     await reload()
   } catch (e) {
     error.value = e.message
@@ -480,11 +787,11 @@ function bindingLabel(item) {
   const s = specOf(item)
   if (item.resource_type === 'token') {
     const model = s.public_model || s.model || (Array.isArray(s.models) ? s.models[0] : '')
-    if (!model) return '未关联模型'
+    if (!model) return '还没关联模型'
     return listedModel(model) ? `模型 ${model}` : `模型 ${model}（路由未启用）`
   }
   if (item.resource_type === 'compute') {
-    if (!s.pool_id) return '未关联算力资源池'
+    if (!s.pool_id) return '还没关联算力资源池'
     const model = s.model || s.public_model || ''
     const poolText = listedPool(s.pool_id) ? `资源池 #${s.pool_id}` : `资源池 #${s.pool_id}（未启用）`
     const cards = `${s.gpu_type || '资源池'} × ${s.gpu_count || 1}`
@@ -492,30 +799,47 @@ function bindingLabel(item) {
     return `${poolText} · ${cards}${modelText}`
   }
   if (item.resource_type === 'storage') {
-    if (!s.capacity_gb) return '未填写存储容量'
-    return `容量 ${s.capacity_gb} GB · 库存 ${s.stock ?? '—'}`
+    if (!s.capacity_gb) return '还没填写存储容量'
+    return `容量 ${s.capacity_gb} GB · 还可卖 ${s.stock ?? '—'}`
   }
-  if (!s.bandwidth_mbps) return '未填写带宽'
-  return `带宽 ${s.bandwidth_mbps} Mbps · 库存 ${s.stock ?? '—'}`
+  if (!s.bandwidth_mbps) return '还没填写带宽'
+  return `带宽 ${s.bandwidth_mbps} Mbps · 还可卖 ${s.stock ?? '—'}`
 }
 
 function orderBlock(item) {
   if (!item || item.status !== 'on_sale') return ''
-  if (!item.delivery_ready) return '交付未就绪，暂不能下单'
+  if (!item.delivery_ready) return '还不能交付，暂时不能下单'
   const needsModel = item.resource_type === 'token' || item.resource_type === 'compute'
-  if (needsModel && !targetsLoaded.value) return '正在核对已启用的映射模型'
-  if (!bindingOk(item)) return '关联的模型或资源未启用，暂不能下单'
+  if (needsModel && !targetsLoaded.value) return '正在核对已启用的模型'
+  if (!bindingOk(item)) return '关联的模型或资源没启用，暂时不能下单'
   const blocked = []
   for (const hint of item.bind_hints || []) {
     if (hint.relation !== 'must_bind') continue
     const name = hint.target_name || hint.target_sku_code
     const target = items.value.find((x) => x.sku_code === hint.target_sku_code)
-    if (!target) blocked.push(`「${name}」当前不可售`)
+    if (!target) blocked.push(`「${name}」现在买不了`)
     else if (target.status !== 'on_sale') blocked.push(`「${name}」已下架`)
     else if (!target.delivery_ready) blocked.push(`「${name}」还不能交付`)
   }
   if (!blocked.length) return ''
-  return `必须同时开通的${blocked.join('、')}，暂不能下单`
+  return `必须一起开通的${blocked.join('、')}，暂时不能下单`
+}
+
+function bundleBlock(item) {
+  if (!item || item.status !== 'on_sale') return ''
+  const problems = []
+  for (const it of item.items || []) {
+    const name = it.sku_name || it.sku_code
+    const sku = skuByCode(it.sku_code)
+    if (!sku) problems.push(`「${name}」不在可售商品里`)
+    else if (sku.status !== 'on_sale') problems.push(`「${name}」已下架`)
+    else if (!sku.delivery_ready) problems.push(`「${name}」还不能交付`)
+    else {
+      const block = orderBlock(sku)
+      if (block) problems.push(`「${name}」${block}`)
+    }
+  }
+  return problems.slice(0, 2).join('；')
 }
 
 function bindingOk(item) {
@@ -537,15 +861,19 @@ function bindingOk(item) {
 function startCreate() {
   error.value = ''
   notice.value = ''
+  bundleEditing.value = false
+  if (view.value === 'bundle') setView('all')
   form.value = emptyForm()
-  editing.value = true
+  skuEditing.value = true
   loadTargets()
+  scrollEditor()
 }
 
 function startEdit(item) {
   const s = specOf(item)
   error.value = ''
   notice.value = ''
+  bundleEditing.value = false
   form.value = {
     ...emptyForm(),
     id: item.id,
@@ -567,8 +895,34 @@ function startEdit(item) {
     enforce_models: !!s.enforce_models,
     lockShape: !!(item.refs && (item.refs.orders || item.refs.instances)),
   }
-  editing.value = true
+  skuEditing.value = true
   loadTargets()
+  scrollEditor()
+}
+
+function startCreateBundle() {
+  error.value = ''
+  notice.value = ''
+  skuEditing.value = false
+  Object.assign(bundleForm, { id: 0, name: '', status: 'on_sale', duration_months: '', sku_ids: [] })
+  setView('bundle')
+  bundleEditing.value = true
+  scrollEditor()
+}
+
+function startEditBundle(item) {
+  error.value = ''
+  notice.value = ''
+  skuEditing.value = false
+  Object.assign(bundleForm, {
+    id: item.id,
+    name: item.name,
+    status: item.status || 'on_sale',
+    duration_months: item.duration_months || '',
+    sku_ids: (item.items || []).map((it) => it.sku_id).filter(Boolean),
+  })
+  bundleEditing.value = true
+  scrollEditor()
 }
 
 function onTypeChange() {
@@ -597,18 +951,18 @@ function onBillChange() {
 
 function buildSpec() {
   const f = form.value
-  const onSale = f.status === 'on_sale'
+  const selling = f.status === 'on_sale'
   if (f.resource_type === 'token') {
-    if (onSale && !f.public_model) throw new Error('请选择已启用路由上的模型')
+    if (selling && !f.public_model) throw new Error('请选择已启用路由上的模型')
     if (!f.public_model) return {}
     const spec = { public_model: f.public_model, model: f.public_model, models: [f.public_model] }
     if (f.enforce_models) spec.enforce_models = true
     return spec
   }
   if (f.resource_type === 'compute') {
-    if (onSale && !f.pool_id) throw new Error('请选择启用中的算力资源池')
-    if (onSale && !f.public_model) throw new Error('请选择开通实例时使用的模型')
-    if (onSale && (!Number.isInteger(Number(f.gpu_count)) || Number(f.gpu_count) < 1)) {
+    if (selling && !f.pool_id) throw new Error('请选择启用中的算力资源池')
+    if (selling && !f.public_model) throw new Error('请选择开通实例时使用的模型')
+    if (selling && (!Number.isInteger(Number(f.gpu_count)) || Number(f.gpu_count) < 1)) {
       throw new Error('GPU 数量必须是大于 0 的整数')
     }
     const pool = (targets.value.pools || []).find((p) => String(p.id) === String(f.pool_id))
@@ -623,12 +977,12 @@ function buildSpec() {
     return spec
   }
   if (f.resource_type === 'storage') {
-    if (onSale && !(Number(f.capacity_gb) > 0)) throw new Error('请填写大于 0 的存储容量')
-    if (onSale && (f.stock == null || Number(f.stock) < 0)) throw new Error('请填写大于等于 0 的可售库存')
+    if (selling && !(Number(f.capacity_gb) > 0)) throw new Error('请填写大于 0 的存储容量')
+    if (selling && (f.stock == null || Number(f.stock) < 0)) throw new Error('请填写大于等于 0 的可售数量')
     return { capacity_gb: Number(f.capacity_gb) || 0, stock: Number(f.stock) || 0 }
   }
-  if (onSale && !(Number(f.bandwidth_mbps) > 0)) throw new Error('请填写大于 0 的带宽')
-  if (onSale && (f.stock == null || Number(f.stock) < 0)) throw new Error('请填写大于等于 0 的可售库存')
+  if (selling && !(Number(f.bandwidth_mbps) > 0)) throw new Error('请填写大于 0 的带宽')
+  if (selling && (f.stock == null || Number(f.stock) < 0)) throw new Error('请填写大于等于 0 的可售数量')
   return { bandwidth_mbps: Number(f.bandwidth_mbps) || 0, stock: Number(f.stock) || 0 }
 }
 
@@ -644,7 +998,7 @@ async function loadTargets() {
   }
 }
 
-async function save() {
+async function saveSku() {
   saving.value = true
   error.value = ''
   notice.value = ''
@@ -663,12 +1017,46 @@ async function save() {
     }
     if (form.value.id) {
       await api.updateSKU(form.value.id, body)
-      notice.value = '已保存关联。在售商品会按模型、资源池或容量规格开通。'
+      notice.value = '单品已保存。在售商品会按模型、资源池或容量规格开通。'
     } else {
       await api.createSKU(body)
-      notice.value = '已创建 SKU。到价格页用同一个编码发布单价后，目录才会显示价格。'
+      notice.value = '单品已上架。这里显示的是已按同一编码发布的价格。'
     }
-    editing.value = false
+    skuEditing.value = false
+    await reload()
+  } catch (e) {
+    error.value = e.message
+  } finally {
+    saving.value = false
+  }
+}
+
+async function saveBundle() {
+  if (!bundleForm.sku_ids.length) {
+    error.value = '请至少勾选一件商品。'
+    return
+  }
+  saving.value = true
+  error.value = ''
+  notice.value = ''
+  try {
+    const body = {
+      name: bundleForm.name,
+      status: bundleForm.status,
+      duration_months: Number(bundleForm.duration_months) || 0,
+      items: bundleForm.sku_ids.map((id) => ({ sku_id: id, quantity: '1' })),
+    }
+    if (bundleForm.id) {
+      const current = bundles.value.find((item) => item.id === bundleForm.id)
+      body.bundle_type = current?.bundle_type || 'standard'
+      body.price_mode = current?.price_mode || 'sum'
+      await api.updateBundle(bundleForm.id, body)
+      notice.value = '套餐已更新。'
+    } else {
+      await api.createBundle(body)
+      notice.value = '套餐已保存。在售之后，客户可以在这里直接选这套。'
+    }
+    bundleEditing.value = false
     await reload()
   } catch (e) {
     error.value = e.message
@@ -678,7 +1066,7 @@ async function save() {
 }
 
 async function remove(item) {
-  if (!confirm(`删除 SKU「${item.name}」？历史订单仍保留商品编码。未释放的资源需要先到「我的资源」释放。`)) return
+  if (!confirm(`删除「${item.name}」？历史订单仍保留商品编码。还没释放的资源，先到「我的资源」释放。`)) return
   error.value = ''
   notice.value = ''
   try {
@@ -690,10 +1078,24 @@ async function remove(item) {
   }
 }
 
+function onKey(ev) {
+  if (ev.key === 'Escape' && checkout.value) checkout.value = null
+}
+
+watch(() => route.query.view, (v) => {
+  const next = normalizeView(v)
+  if (next !== view.value) view.value = next
+})
+
 onMounted(async () => {
+  window.addEventListener('keydown', onKey)
   if (hasCap('tenant.read')) {
     try { tenants.value = (await api.listTenants()).items || [] } catch { tenants.value = [] }
   }
   await Promise.all([reload(), loadTargets()])
+})
+
+onUnmounted(() => {
+  window.removeEventListener('keydown', onKey)
 })
 </script>

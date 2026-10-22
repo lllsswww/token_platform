@@ -513,6 +513,14 @@ func (s *Store) ListLedger(ctx context.Context, f ListFilter) ([]Ledger, int, er
 		where = append(where, "l.type NOT IN (?, ?)")
 		args = append(args, LedgerHold, LedgerRelease)
 	}
+	if !f.From.IsZero() {
+		where = append(where, "l.created_at >= ?")
+		args = append(args, f.From.UTC())
+	}
+	if !f.To.IsZero() {
+		where = append(where, "l.created_at <= ?")
+		args = append(args, f.To.UTC())
+	}
 	clause := strings.Join(where, " AND ")
 	var total int
 	if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM ledger l WHERE `+clause, args...).Scan(&total); err != nil {

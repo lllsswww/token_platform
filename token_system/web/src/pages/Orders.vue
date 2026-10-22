@@ -3,7 +3,7 @@
     <article class="hero-card">
       <div class="stat-kicker">商品订单</div>
       <div class="hero-money">{{ items.length }}</div>
-      <p class="muted tiny">{{ portal ? '从目录或套餐下单。预付入账请到充值页。' : '只核对，不能代客下单。' }}</p>
+      <p class="muted tiny">{{ portal ? '从商品广场下单。预付入账请到充值页。' : '只核对，不能代客下单。' }}</p>
     </article>
     <article class="hero-card">
       <div class="stat-kicker">待支付</div>
@@ -21,12 +21,27 @@
     <div v-if="error" class="alert err">{{ error }}</div>
     <div v-if="notice" class="alert ok">{{ notice }}</div>
 
-    <p v-if="portal" class="muted tiny">商品在<router-link to="/catalog">目录</router-link>或<router-link to="/bundles">套餐</router-link>里下单。支付和关闭在这张订单上完成。</p>
+    <p v-if="portal" class="muted tiny">商品在<router-link to="/catalog">商品广场</router-link>里下单。支付和关闭在这张订单上完成。</p>
     <p v-else class="muted tiny">这里只核对订单。下单、支付和关闭在客户侧完成。开通状态在<router-link to="/provisioning">开通</router-link>。</p>
+
+    <form class="filter-board" @submit.prevent="applyFilters">
+      <label>
+        开始时间
+        <input v-model="from" type="datetime-local" />
+      </label>
+      <label>
+        结束时间
+        <input v-model="to" type="datetime-local" />
+      </label>
+      <div class="filter-actions">
+        <button class="btn" type="submit" :disabled="loading">筛选</button>
+        <button class="btn secondary" type="button" :disabled="loading" @click="resetFilters">重置</button>
+      </div>
+    </form>
 
     <div class="order-list">
       <article v-if="!loading && items.length === 0" class="empty-board" style="padding: 28px 8px;">
-        <p class="lead">{{ portal ? '还没有订单。到目录选择商品，回到这里支付。' : '还没有可核对的订单。' }}</p>
+        <p class="lead">{{ emptyText }}</p>
       </article>
       <article v-for="row in items" :key="row.order_no" class="order-card">
         <header class="order-card-head">
@@ -148,6 +163,8 @@ const notice = ref('')
 const loading = ref(false)
 const busy = ref('')
 const payingNo = ref('')
+const from = ref('')
+const to = ref('')
 const method = ref('wechat')
 const methods = [
   { id: 'wechat', name: '微信支付', hint: '确认后模拟入账', mark: '微' },
@@ -155,6 +172,11 @@ const methods = [
   { id: 'manual', name: '对公汇款', hint: '模拟到账，不产生真实汇款', mark: '公' },
 ]
 const portal = computed(() => session.data_scope?.type === 'tenant')
+const timeFiltered = computed(() => !!(from.value || to.value))
+const emptyText = computed(() => {
+  if (timeFiltered.value) return '这段时间没有订单。'
+  return portal.value ? '还没有订单。到商品广场挑选商品，回到这里支付。' : '还没有可核对的订单。'
+})
 const createdCount = computed(() => items.value.filter((x) => x.status === 'created').length)
 const completedSum = computed(() => items.value.filter((x) => x.status === 'completed').reduce((n, x) => n + Number(x.total_amount || 0), 0))
 
@@ -208,11 +230,38 @@ function canRefund(row) {
   return true
 }
 
+function toRFC3339(local) {
+  if (!local) return ''
+  const d = new Date(local)
+  if (Number.isNaN(d.getTime())) return ''
+  return d.toISOString()
+}
+
+function orderQuery() {
+  const q = new URLSearchParams()
+  q.set('page_size', '50')
+  const start = toRFC3339(from.value)
+  const end = toRFC3339(to.value)
+  if (start) q.set('from', start)
+  if (end) q.set('to', end)
+  return q.toString()
+}
+
+function applyFilters() {
+  reload()
+}
+
+function resetFilters() {
+  from.value = ''
+  to.value = ''
+  reload()
+}
+
 async function reload() {
   loading.value = true
   error.value = ''
   try {
-    const data = await api.listOrders('page_size=50')
+    const data = await api.listOrders(orderQuery())
     items.value = data.items || []
     if (payingNo.value && !items.value.some((x) => x.order_no === payingNo.value && x.status === 'created')) {
       payingNo.value = ''
