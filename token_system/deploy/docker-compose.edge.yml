@@ -1,0 +1,9 @@
+# 由 deploy/install.sh 使用。Nginx 与宿主机共用网络，反代 127.0.0.1 上的控制面和网关。
+services:
+  edge:
+    image: docker.m.daocloud.io/library/nginx:1.27-alpine
+    container_name: token-gw-edge
+    network_mode: host
+    volumes:
+      - ./nginx.generated.conf:/etc/nginx/nginx.conf:ro
+    restart: unless-stopped

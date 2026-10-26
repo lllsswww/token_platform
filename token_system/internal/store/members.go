@@ -11,6 +11,8 @@ import (
 )
 
 var ErrKYCRequired = errors.New("kyc required")
+var ErrKYCOpen = errors.New("kyc open")
+var ErrKYCDone = errors.New("enterprise kyc already verified")
 var ErrPostpaidDenied = errors.New("postpaid denied")
 var ErrCorporateDenied = errors.New("corporate denied")
 var ErrSubAccountDenied = errors.New("sub account denied")
@@ -59,16 +61,33 @@ type EmailDomain struct {
 }
 
 type KYCRecord struct {
-	ID           int64      `json:"id"`
-	TenantID     int64      `json:"tenant_id"`
-	UserID       int64      `json:"user_id"`
-	IDType       string     `json:"id_type"`
-	IDMask       string     `json:"id_number_mask"`
-	DocObjectKey string     `json:"doc_object_key,omitempty"`
-	Status       string     `json:"status"`
-	RejectReason string     `json:"reject_reason,omitempty"`
-	VerifiedAt   *time.Time `json:"verified_at,omitempty"`
-	CreatedAt    time.Time  `json:"created_at"`
+	ID               int64       `json:"id"`
+	TenantID         int64       `json:"tenant_id"`
+	UserID           int64       `json:"user_id"`
+	Subject          string      `json:"subject,omitempty"`
+	IDType           string      `json:"id_type"`
+	IDMask           string      `json:"id_number_mask"`
+	DocObjectKey     string      `json:"doc_object_key,omitempty"`
+	CompanyName      string      `json:"company_name,omitempty"`
+	LegalPerson      string      `json:"legal_person,omitempty"`
+	ApplicantRole    string      `json:"applicant_role,omitempty"`
+	LicenseObjectKey string      `json:"license_object_key,omitempty"`
+	AuthObjectKey    string      `json:"auth_object_key,omitempty"`
+	VerifyMethod     string      `json:"verify_method,omitempty"`
+	Status           string      `json:"status"`
+	RejectReason     string      `json:"reject_reason,omitempty"`
+	VerifiedAt       *time.Time  `json:"verified_at,omitempty"`
+	CreatedAt        time.Time   `json:"created_at"`
+	Payment          *KYCPayment `json:"payment,omitempty"`
+}
+
+type KYCPayment struct {
+	ExpectedAmount string `json:"expected_amount"`
+	AccountName    string `json:"account_name"`
+	Bank           string `json:"bank"`
+	AccountNo      string `json:"account_no"`
+	Status         string `json:"status"`
+	Attempts       int    `json:"attempts"`
 }
 
 func NormalizeDomain(raw string) (string, error) {
@@ -314,8 +333,7 @@ func (s *Store) TenantKYCVerified(tenantID int64) (bool, error) {
 
 func (s *Store) LatestKYC(tenantID int64) (KYCRecord, error) {
 	row := s.DB.QueryRow(`
-		SELECT id, tenant_id, user_id, id_type, id_number_mask, IFNULL(doc_object_key, ''), status,
-		       IFNULL(reject_reason, ''), verified_at, created_at
+		SELECT `+kycColumns+`
 		FROM kyc_record WHERE tenant_id = ? ORDER BY id DESC LIMIT 1`, tenantID)
 	return scanKYC(row)
 }
@@ -326,9 +344,17 @@ func (s *Store) SubmitKYC(tenantID, userID int64, idType, numberHash, mask, obje
 		return KYCRecord{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if err := lockTenant(tx, tenantID); err != nil {
+		return KYCRecord{}, err
+	}
+	if open, err := kycIsOpen(tx, tenantID); err != nil {
+		return KYCRecord{}, err
+	} else if open {
+		return KYCRecord{}, ErrKYCOpen
+	}
 	res, err := tx.Exec(`
-		INSERT INTO kyc_record (tenant_id, user_id, id_type, id_number_hash, id_number_mask, doc_object_key, status)
-		VALUES (?, ?, ?, ?, ?, ?, 'submitted')`, tenantID, userID, idType, numberHash, mask, nullIfEmpty(objectKey))
+		INSERT INTO kyc_record (tenant_id, user_id, subject, id_type, id_number_hash, id_number_mask, doc_object_key, status)
+		VALUES (?, ?, 'personal', ?, ?, ?, ?, 'submitted')`, tenantID, userID, idType, numberHash, mask, nullIfEmpty(objectKey))
 	if err != nil {
 		return KYCRecord{}, err
 	}
@@ -347,16 +373,14 @@ func (s *Store) SubmitKYC(tenantID, userID int64, idType, numberHash, mask, obje
 
 func (s *Store) GetKYC(id int64) (KYCRecord, error) {
 	row := s.DB.QueryRow(`
-		SELECT id, tenant_id, user_id, id_type, id_number_mask, IFNULL(doc_object_key, ''), status,
-		       IFNULL(reject_reason, ''), verified_at, created_at
+		SELECT `+kycColumns+`
 		FROM kyc_record WHERE id = ?`, id)
 	return scanKYC(row)
 }
 
 func (s *Store) ListKYCReviews(status string) ([]KYCRecord, error) {
 	q := `
-		SELECT id, tenant_id, user_id, id_type, id_number_mask, IFNULL(doc_object_key, ''), status,
-		       IFNULL(reject_reason, ''), verified_at, created_at
+		SELECT ` + kycColumns + `
 		FROM kyc_record`
 	args := []any{}
 	if status != "" && status != "all" {
@@ -386,9 +410,11 @@ func (s *Store) ReviewKYC(id int64, approve bool, reason string) (KYCRecord, err
 		return KYCRecord{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	var tenantID int64
-	var status string
-	if err := tx.QueryRow(`SELECT tenant_id, status FROM kyc_record WHERE id = ? FOR UPDATE`, id).Scan(&tenantID, &status); err != nil {
+	var tenantID, userID int64
+	var status, subject, company string
+	if err := tx.QueryRow(`
+		SELECT tenant_id, user_id, status, IFNULL(subject, 'personal'), IFNULL(company_name, '')
+		FROM kyc_record WHERE id = ? FOR UPDATE`, id).Scan(&tenantID, &userID, &status, &subject, &company); err != nil {
 		return KYCRecord{}, err
 	}
 	if status == KYCVerified || status == "rejected" {
@@ -397,19 +423,7 @@ func (s *Store) ReviewKYC(id int64, approve bool, reason string) (KYCRecord, err
 		}
 		return s.GetKYC(id)
 	}
-	next := "rejected"
-	kycStatus := "rejected"
-	if approve {
-		next = KYCVerified
-		kycStatus = KYCVerified
-	}
-	if _, err := tx.Exec(`
-		UPDATE kyc_record
-		SET status = ?, reject_reason = ?, verified_at = CASE WHEN ? = 'verified' THEN CURRENT_TIMESTAMP(3) ELSE NULL END
-		WHERE id = ?`, next, nullIfEmpty(reason), next, id); err != nil {
-		return KYCRecord{}, err
-	}
-	if _, err := tx.Exec(`UPDATE tenant SET kyc_status = ? WHERE id = ?`, kycStatus, tenantID); err != nil {
+	if err := decideKYC(tx, id, tenantID, userID, subject, company, approve, reason); err != nil {
 		return KYCRecord{}, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -454,10 +468,19 @@ func scanDomain(sc interface{ Scan(dest ...any) error }) (EmailDomain, error) {
 	return d, nil
 }
 
+const kycColumns = `id, tenant_id, user_id, IFNULL(subject, 'personal'), id_type, id_number_mask,
+	IFNULL(doc_object_key, ''), IFNULL(company_name, ''), IFNULL(legal_person, ''),
+	IFNULL(applicant_role, ''), IFNULL(license_object_key, ''), IFNULL(auth_object_key, ''),
+	IFNULL(verify_method, ''), status, IFNULL(reject_reason, ''), verified_at, created_at`
+
 func scanKYC(sc interface{ Scan(dest ...any) error }) (KYCRecord, error) {
 	var r KYCRecord
 	var verified sql.NullTime
-	if err := sc.Scan(&r.ID, &r.TenantID, &r.UserID, &r.IDType, &r.IDMask, &r.DocObjectKey, &r.Status, &r.RejectReason, &verified, &r.CreatedAt); err != nil {
+	if err := sc.Scan(
+		&r.ID, &r.TenantID, &r.UserID, &r.Subject, &r.IDType, &r.IDMask, &r.DocObjectKey,
+		&r.CompanyName, &r.LegalPerson, &r.ApplicantRole, &r.LicenseObjectKey, &r.AuthObjectKey,
+		&r.VerifyMethod, &r.Status, &r.RejectReason, &verified, &r.CreatedAt,
+	); err != nil {
 		return KYCRecord{}, err
 	}
 	if verified.Valid {

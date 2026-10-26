@@ -92,6 +92,10 @@ type Conf struct {
 	PortalExposeVerifyToken    bool
 	PublicAPI                  string
 	NotifyFeishuURL            string
+	FaceCallbackToken          string
+	KYCPayeeName               string
+	KYCPayeeBank               string
+	KYCPayeeAccount            string
 }
 
 func Load() Conf {
@@ -179,6 +183,10 @@ func Load() Conf {
 		PortalExposeVerifyToken:    boolEnv("PORTAL_EXPOSE_VERIFY_TOKEN", true),
 		PublicAPI:                  env("CP_PUBLIC_API", ""),
 		NotifyFeishuURL:            env("NOTIFY_FEISHU_WEBHOOK", ""),
+		FaceCallbackToken:          env("FACE_CALLBACK_TOKEN", ""),
+		KYCPayeeName:               env("KYC_PAYEE_NAME", ""),
+		KYCPayeeBank:               env("KYC_PAYEE_BANK", ""),
+		KYCPayeeAccount:            env("KYC_PAYEE_ACCOUNT", ""),
 	}
 }
 

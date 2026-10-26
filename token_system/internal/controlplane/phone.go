@@ -49,7 +49,8 @@ func (s *Server) phones() PhoneGate {
 }
 
 type phoneBody struct {
-	Phone string `json:"phone"`
+	Phone   string `json:"phone"`
+	Purpose string `json:"purpose"`
 }
 
 func (s *Server) phoneStatus(c *gin.Context) {
@@ -91,6 +92,10 @@ func (s *Server) sendLoginCode(c *gin.Context) {
 		fail(c, http.StatusBadRequest, "invalid phone")
 		return
 	}
+	if strings.EqualFold(strings.TrimSpace(in.Purpose), "register") {
+		s.sendRegisterCode(c, phone)
+		return
+	}
 	gate := s.phones()
 	if gate == nil {
 		fail(c, http.StatusServiceUnavailable, "portal unavailable")
@@ -104,6 +109,28 @@ func (s *Server) sendLoginCode(c *gin.Context) {
 		fail(c, http.StatusInternalServerError, "phone lookup failed")
 		return
 	}
+	s.issuePhoneCode(c, gate, phone)
+}
+
+func (s *Server) sendRegisterCode(c *gin.Context, phone string) {
+	gate := s.phones()
+	if gate == nil {
+		fail(c, http.StatusServiceUnavailable, "portal unavailable")
+		return
+	}
+	_, err := gate.LookupPhone(phone)
+	if err == nil {
+		failCode(c, http.StatusConflict, "phone already registered", "PHONE_TAKEN")
+		return
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		fail(c, http.StatusInternalServerError, "phone lookup failed")
+		return
+	}
+	s.issuePhoneCode(c, gate, phone)
+}
+
+func (s *Server) issuePhoneCode(c *gin.Context, gate PhoneGate, phone string) {
 	if s.Codes == nil && !s.ExposeVerifyToken {
 		fail(c, http.StatusServiceUnavailable, "sms unavailable")
 		return
@@ -167,14 +194,6 @@ func (s *Server) loginBySMS(c *gin.Context, in loginBody) (int64, bool) {
 }
 
 func (s *Server) registerByPhone(c *gin.Context, in registerBody) {
-	kind := strings.ToLower(strings.TrimSpace(in.Path))
-	if kind == "organization" || kind == "org" {
-		kind = "enterprise"
-	}
-	if kind != "personal" && kind != "enterprise" {
-		fail(c, http.StatusBadRequest, "path must be personal or enterprise")
-		return
-	}
 	phone, err := auth.NormalizePhone(in.Phone)
 	if err != nil {
 		fail(c, http.StatusBadRequest, "invalid phone")
@@ -188,12 +207,26 @@ func (s *Server) registerByPhone(c *gin.Context, in registerBody) {
 		fail(c, http.StatusBadRequest, err.Error())
 		return
 	}
+	code := strings.TrimSpace(in.Code)
+	if !smsDigits(code) {
+		fail(c, http.StatusBadRequest, "invalid code")
+		return
+	}
 	if s.DisableLocalRegister {
 		fail(c, http.StatusForbidden, "register disabled")
 		return
 	}
-	if s.Store == nil || s.Auth == nil || s.Sessions == nil {
+	gate := s.phones()
+	if s.Store == nil || s.Auth == nil || s.Sessions == nil || gate == nil {
 		fail(c, http.StatusServiceUnavailable, "portal unavailable")
+		return
+	}
+	if err := gate.TakePhoneCode(phone, hashVerifyToken(code)); err != nil {
+		if errors.Is(err, store.ErrPhoneCodeExpired) {
+			failCode(c, http.StatusUnauthorized, "code expired", "CODE_EXPIRED")
+			return
+		}
+		fail(c, http.StatusUnauthorized, "invalid code")
 		return
 	}
 	hash, err := auth.HashPassword(in.Password)
@@ -201,22 +234,30 @@ func (s *Server) registerByPhone(c *gin.Context, in registerBody) {
 		fail(c, http.StatusInternalServerError, "register failed")
 		return
 	}
-	label := "个人" + phone
-	if kind == "enterprise" {
-		label = "组织" + phone
-	}
 	created, err := s.Store.RegisterPhoneCustomer(store.PhoneRegister{
-		Kind:         kind,
+		Kind:         "personal",
 		Phone:        phone,
-		DisplayName:  label,
+		DisplayName:  "个人" + phone,
 		PasswordHash: hash,
-		BodyHash:     store.RegisterBodyHash(kind, phone, in.Password),
+		BodyHash:     store.RegisterBodyHash("personal", phone, in.Password),
 	})
 	if err != nil {
 		s.failRegister(c, err)
 		return
 	}
 	s.finishRegister(c, created.UserID, created.TenantID, "", created.Replay, "auth.register")
+}
+
+func smsDigits(code string) bool {
+	if len(code) != 6 {
+		return false
+	}
+	for _, r := range code {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func newSMSCode() (string, error) {

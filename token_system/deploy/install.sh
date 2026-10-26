@@ -1,0 +1,525 @@
+#!/usr/bin/env bash
+# 在 Linux 服务器上部署 token_system：依赖容器、编译、systemd、统一入口。
+# 用法（在 token_system 目录，或任意目录用绝对路径）：
+#   sudo bash deploy/install.sh
+#   sudo bash deploy/install.sh upgrade
+#   sudo bash deploy/install.sh check
+#   sudo bash deploy/install.sh stop
+set -euo pipefail
+
+SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+ROOT=$(cd "$SCRIPT_DIR/.." && pwd)
+SERVER_ENV="$SCRIPT_DIR/server.env"
+LOCAL_ENV="$ROOT/configs/local.env"
+NGINX_CONF="$SCRIPT_DIR/nginx.generated.conf"
+EDGE_COMPOSE="$SCRIPT_DIR/docker-compose.edge.yml"
+
+SERVICES=(controlplane gateway billing metering compute inference aiplatform)
+
+usage() {
+  echo "用法: sudo bash deploy/install.sh [install|upgrade|check|stop]"
+  exit 1
+}
+
+die() {
+  echo "错误: $*" >&2
+  exit 1
+}
+
+need() {
+  command -v "$1" >/dev/null 2>&1 || die "未找到命令 $1"
+}
+
+kv() {
+  local file=$1 key=$2 line
+  [[ -f "$file" ]] || return 0
+  line=$(grep -E "^${key}=" "$file" | head -n 1 || true)
+  printf '%s' "${line#${key}=}"
+}
+
+upsert() {
+  local file=$1 key=$2 value=$3 tmp
+  touch "$file"
+  tmp=$(mktemp)
+  if grep -q -E "^${key}=" "$file"; then
+    awk -v k="$key" -v v="$value" '
+      $0 ~ "^" k "=" { print k "=" v; next }
+      { print }
+    ' "$file" > "$tmp"
+    mv "$tmp" "$file"
+  else
+    printf '%s=%s\n' "$key" "$value" >> "$file"
+    rm -f "$tmp"
+  fi
+}
+
+rand_hex() {
+  openssl rand -hex "$1"
+}
+
+detect_ip() {
+  local ip
+  ip=$(hostname -I 2>/dev/null | awk '{print $1}' || true)
+  if [[ -z "$ip" ]]; then
+    ip=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for (i = 1; i <= NF; i++) if ($i == "src") { print $(i + 1); exit }}' || true)
+  fi
+  printf '%s' "$ip"
+}
+
+origin_of() {
+  local host=$1
+  [[ -n "$host" ]] || host=$PUBLIC_HOST
+  if { [[ "$PUBLIC_SCHEME" == http && "$EDGE_PORT" == 80 ]] || [[ "$PUBLIC_SCHEME" == https && "$EDGE_PORT" == 443 ]]; }; then
+    printf '%s://%s' "$PUBLIC_SCHEME" "$host"
+  else
+    printf '%s://%s:%s' "$PUBLIC_SCHEME" "$host" "$EDGE_PORT"
+  fi
+}
+
+ensure_root() {
+  if [[ "$(id -u)" -ne 0 ]]; then
+    exec sudo bash "$SCRIPT_DIR/install.sh" "$@"
+  fi
+}
+
+ensure_os() {
+  [[ "$(uname -s)" == Linux ]] || die "此脚本只在 Linux 服务器上执行"
+  need docker
+  need go
+  need npm
+  need curl
+  need openssl
+  docker compose version >/dev/null 2>&1 || die "需要 Docker Compose 插件（docker compose）"
+}
+
+load_server_env() {
+  if [[ ! -f "$SERVER_ENV" ]]; then
+    cp "$SCRIPT_DIR/server.env.example" "$SERVER_ENV"
+    echo "已生成 $SERVER_ENV"
+  fi
+  # shellcheck disable=SC1090
+  set -a
+  source <(sed 's/\r$//' "$SERVER_ENV")
+  set +a
+  PUBLIC_SCHEME=${PUBLIC_SCHEME:-http}
+  EDGE_PORT=${EDGE_PORT:-8088}
+  PUBLIC_HOST=${PUBLIC_HOST:-}
+  CONSOLE_HOST=${CONSOLE_HOST:-}
+  PORTAL_HOST=${PORTAL_HOST:-}
+  API_HOST=${API_HOST:-}
+  ADMIN_BOOTSTRAP_PASSWORD=${ADMIN_BOOTSTRAP_PASSWORD:-}
+  WITH_FAKE_UPSTREAM=${WITH_FAKE_UPSTREAM:-0}
+  INFERENCE_BACKEND_URL=${INFERENCE_BACKEND_URL:-}
+  INFERENCE_MODELS=${INFERENCE_MODELS:-demo-gpu}
+  AI_CHAT_MODEL=${AI_CHAT_MODEL:-demo-gpu}
+
+  if [[ -z "$PUBLIC_HOST" ]]; then
+    PUBLIC_HOST=$(detect_ip)
+    [[ -n "$PUBLIC_HOST" ]] || die "无法判断本机 IP，请在 deploy/server.env 填写 PUBLIC_HOST"
+    upsert "$SERVER_ENV" PUBLIC_HOST "$PUBLIC_HOST"
+  fi
+  if [[ -z "$ADMIN_BOOTSTRAP_PASSWORD" ]]; then
+    local existing
+    existing=$(kv "$LOCAL_ENV" ADMIN_BOOTSTRAP_PASSWORD)
+    if [[ -n "$existing" ]]; then
+      ADMIN_BOOTSTRAP_PASSWORD=$existing
+    else
+      ADMIN_BOOTSTRAP_PASSWORD=$(rand_hex 12)
+    fi
+    upsert "$SERVER_ENV" ADMIN_BOOTSTRAP_PASSWORD "$ADMIN_BOOTSTRAP_PASSWORD"
+  fi
+  case "$PUBLIC_SCHEME" in
+    http|https) ;;
+    *) die "PUBLIC_SCHEME 只能是 http 或 https" ;;
+  esac
+  [[ "$WITH_FAKE_UPSTREAM" == 0 || "$WITH_FAKE_UPSTREAM" == 1 ]] || die "WITH_FAKE_UPSTREAM 只能是 0 或 1"
+  if [[ "$PUBLIC_SCHEME" == https ]]; then
+    echo "提示: PUBLIC_SCHEME=https，本脚本的入口仍是明文 HTTP。请在更前面的负载均衡终结 TLS。"
+  fi
+}
+
+write_local_env() {
+  local secret internal psp backend console_origin api_origin
+  local seeded
+  seeded=$(kv "$LOCAL_ENV" ADMIN_BOOTSTRAP_PASSWORD)
+  [[ -n "$seeded" ]] && ADMIN_BOOTSTRAP_PASSWORD=$seeded
+  secret=$(kv "$LOCAL_ENV" LOCAL_SECRET_KEY)
+  internal=$(kv "$LOCAL_ENV" AI_INTERNAL_KEY)
+  psp=$(kv "$LOCAL_ENV" PSP_HMAC_SECRET)
+  [[ -n "$secret" ]] || secret=$(rand_hex 24)
+  [[ -n "$internal" ]] || internal=$(rand_hex 24)
+  [[ -n "$psp" ]] || psp=$(rand_hex 24)
+
+  if [[ "$WITH_FAKE_UPSTREAM" == 1 ]]; then
+    backend="http://127.0.0.1:18080/v1"
+  elif [[ -n "$INFERENCE_BACKEND_URL" ]]; then
+    backend=$INFERENCE_BACKEND_URL
+  else
+    backend="http://127.0.0.1:18080/v1"
+    echo "提示: 未配置 INFERENCE_BACKEND_URL，推理仍指向 127.0.0.1:18080。没有假模型时调用会失败。"
+  fi
+
+  console_origin=$(origin_of "${CONSOLE_HOST:-$PUBLIC_HOST}")
+  if [[ -n "${PORTAL_HOST:-}" ]]; then
+    PORTAL_ORIGIN=$(origin_of "$PORTAL_HOST")
+  else
+    PORTAL_ORIGIN=$console_origin
+  fi
+  if [[ -n "${API_HOST:-}" ]]; then
+    api_origin=$(origin_of "$API_HOST")
+  else
+    api_origin=$console_origin
+  fi
+  CONSOLE_ORIGIN=$console_origin
+  API_ORIGIN=$api_origin
+
+  cat > "$LOCAL_ENV" <<EOF
+# 由 deploy/install.sh 生成。密钥在再次执行时保持不变。对外地址来自 deploy/server.env。
+MYSQL_DSN=root:token@tcp(127.0.0.1:3307)/token_gw?parseTime=true&charset=utf8mb4&loc=Local&multiStatements=true
+LOCAL_SECRET_KEY=${secret}
+ADMIN_BOOTSTRAP_PASSWORD=${ADMIN_BOOTSTRAP_PASSWORD}
+AI_INTERNAL_KEY=${internal}
+PSP_HMAC_SECRET=${psp}
+PSP_SANDBOX=true
+ALLOW_TEST_TOPUP=false
+AUTH_TEST_IDP=false
+PORTAL_EXPOSE_VERIFY_TOKEN=false
+AUTH_PUBLIC_BASE=${console_origin}
+AUTH_SSO_REDIRECT=${console_origin}/api/v1/auth/sso/callback
+PSP_NOTIFY_BASE=${console_origin}/api/v1/payments/callback
+WEB_DIST=web/dist
+OBJECT_STORE=fs
+OBJECT_FS_ROOT=data/objects
+CP_HTTP_ADDR=127.0.0.1:8081
+GW_HTTP_ADDR=127.0.0.1:8080
+SNAPSHOT_URL=http://127.0.0.1:8081/internal/v1/config/snapshot
+CP_INTERNAL_URL=http://127.0.0.1:8081
+REDIS_ADDR=127.0.0.1:6379
+KAFKA_BROKERS=127.0.0.1:9092
+METERING_HTTP_ADDR=127.0.0.1:8082
+METERING_URL=http://127.0.0.1:8082
+BILLING_HTTP_ADDR=127.0.0.1:8083
+BILLING_RPC_URL=http://127.0.0.1:8083
+COMPUTE_HTTP_ADDR=127.0.0.1:8084
+COMPUTE_URL=http://127.0.0.1:8084
+INFERENCE_HTTP_ADDR=127.0.0.1:18090
+INFERENCE_BACKEND_URL=${backend}
+INFERENCE_MODELS=${INFERENCE_MODELS}
+AI_HTTP_ADDR=127.0.0.1:8085
+AI_GATEWAY_URL=http://127.0.0.1:8080
+AI_CHAT_MODEL=${AI_CHAT_MODEL}
+EOF
+  echo "已写入 $LOCAL_ENV"
+}
+
+proxy_control() {
+  cat <<'EOF'
+      proxy_http_version 1.1;
+      proxy_set_header Host $host;
+      proxy_set_header X-Request-Id $http_x_request_id;
+      proxy_set_header Cookie $http_cookie;
+      proxy_pass http://127.0.0.1:8081;
+EOF
+}
+
+proxy_gateway() {
+  cat <<'EOF'
+      proxy_http_version 1.1;
+      proxy_set_header Host $host;
+      proxy_set_header X-Request-Id $http_x_request_id;
+      proxy_set_header Authorization $http_authorization;
+      proxy_set_header Connection $connection_upgrade;
+      proxy_set_header Upgrade $http_upgrade;
+      proxy_read_timeout 120s;
+      proxy_pass http://127.0.0.1:8080;
+EOF
+}
+
+write_front_server() {
+  local names=$1
+  cat <<EOF
+  server {
+    listen ${EDGE_PORT};
+    server_name ${names};
+    location /internal/ { return 404; }
+    location = /healthz { proxy_pass http://127.0.0.1:8080/healthz; }
+    location = /readyz { proxy_pass http://127.0.0.1:8080/readyz; }
+    location = /metrics { proxy_pass http://127.0.0.1:8080/metrics; }
+    location /v1 {
+$(proxy_gateway)
+    }
+    location / {
+$(proxy_control)
+    }
+  }
+EOF
+}
+
+write_nginx() {
+  cat > "$NGINX_CONF" <<EOF
+worker_processes 1;
+error_log /var/log/nginx/error.log warn;
+pid /tmp/nginx.pid;
+events { worker_connections 1024; }
+http {
+  map \$http_upgrade \$connection_upgrade {
+    default upgrade;
+    '' close;
+  }
+$(write_front_server _)
+EOF
+  if [[ -n "$CONSOLE_HOST" || -n "$PORTAL_HOST" ]]; then
+    write_front_server "${CONSOLE_HOST} ${PORTAL_HOST}" >> "$NGINX_CONF"
+  fi
+  if [[ -n "$API_HOST" ]]; then
+    cat >> "$NGINX_CONF" <<EOF
+  server {
+    listen ${EDGE_PORT};
+    server_name ${API_HOST};
+    location = /healthz { proxy_pass http://127.0.0.1:8080/healthz; }
+    location = /readyz { proxy_pass http://127.0.0.1:8080/readyz; }
+    location = /metrics { proxy_pass http://127.0.0.1:8080/metrics; }
+    location / {
+$(proxy_gateway)
+    }
+  }
+EOF
+  fi
+  printf '}\n' >> "$NGINX_CONF"
+}
+
+wait_http() {
+  local url=$1 tries=${2:-60} i
+  for i in $(seq 1 "$tries"); do
+    if curl -fsS "$url" >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 1
+  done
+  echo "超时: $url" >&2
+  return 1
+}
+
+start_deps() {
+  echo "==> MySQL / Redis / Kafka"
+  docker compose -f "$ROOT/docker-compose.yml" up -d
+  local i
+  for i in $(seq 1 60); do
+    if docker exec token-gw-mysql mysqladmin ping -h 127.0.0.1 -ptoken --silent >/dev/null 2>&1 \
+      && docker exec token-gw-redis redis-cli ping 2>/dev/null | grep -q PONG; then
+      echo "依赖已就绪"
+      return 0
+    fi
+    sleep 2
+  done
+  die "MySQL 或 Redis 在 2 分钟内没有就绪"
+}
+
+build_web() {
+  echo "==> 构建页面（网关地址 ${API_ORIGIN}）"
+  (cd "$ROOT/web" && npm ci && VITE_GATEWAY_URL="$API_ORIGIN" npm run build)
+  chmod -R a+rX "$ROOT/web/dist"
+}
+
+build_go() {
+  echo "==> 编译 Go 程序"
+  mkdir -p "$ROOT/bin"
+  local name
+  for name in "${SERVICES[@]}"; do
+    CGO_ENABLED=0 go build -C "$ROOT" -o "$ROOT/bin/$name" "./cmd/$name"
+    echo "[build] $name"
+  done
+  if [[ "$WITH_FAKE_UPSTREAM" == 1 ]]; then
+    CGO_ENABLED=0 go build -C "$ROOT" -o "$ROOT/bin/fakeupstream" ./cmd/fakeupstream
+    echo "[build] fakeupstream"
+  fi
+}
+
+write_unit() {
+  local name=$1 pre=${2:-} after=${3:-}
+  local unit="/etc/systemd/system/token-${name}.service"
+  {
+    echo "[Unit]"
+    echo "Description=token ${name}"
+    echo "After=network-online.target docker.service ${after}"
+    echo "Wants=network-online.target"
+    echo
+    echo "[Service]"
+    echo "Type=simple"
+    echo "User=token"
+    echo "Group=token"
+    echo "WorkingDirectory=${ROOT}"
+    echo "Environment=TZ=Asia/Shanghai"
+    echo "TimeoutStartSec=120"
+    if [[ -n "$pre" ]]; then
+      echo "ExecStartPre=${pre}"
+    fi
+    echo "ExecStart=${ROOT}/bin/${name}"
+    echo "Restart=on-failure"
+    echo "RestartSec=3"
+    echo "LimitNOFILE=65535"
+    echo
+    echo "[Install]"
+    echo "WantedBy=multi-user.target"
+  } > "$unit"
+}
+
+install_units() {
+  id token >/dev/null 2>&1 || useradd --system --home "$ROOT" --shell /usr/sbin/nologin token
+  mkdir -p "$ROOT/data/objects" "$ROOT/bin"
+  chown token:token "$LOCAL_ENV" "$ROOT/bin" "$ROOT/data" "$ROOT/data/objects"
+  chmod 640 "$LOCAL_ENV"
+  chmod 755 "$ROOT/bin/"*
+
+  local wait_mysql='/bin/bash -c "for ((i=1;i<=60;i++)); do (: >/dev/tcp/127.0.0.1/3307) >/dev/null 2>&1 && (: >/dev/tcp/127.0.0.1/6379) >/dev/null 2>&1 && exit 0; sleep 1; done; exit 1"'
+  local wait_cp='/bin/bash -c "for ((i=1;i<=60;i++)); do curl -fsS http://127.0.0.1:8081/healthz >/dev/null 2>&1 && exit 0; sleep 1; done; exit 1"'
+  local wait_compute='/bin/bash -c "for ((i=1;i<=60;i++)); do curl -fsS http://127.0.0.1:8084/healthz >/dev/null 2>&1 && exit 0; sleep 1; done; exit 1"'
+  local wait_gw='/bin/bash -c "for ((i=1;i<=60;i++)); do curl -fsS http://127.0.0.1:8080/healthz >/dev/null 2>&1 && exit 0; sleep 1; done; exit 1"'
+
+  write_unit controlplane "$wait_mysql"
+  write_unit billing "$wait_cp" token-controlplane.service
+  write_unit metering "$wait_cp" token-controlplane.service
+  write_unit compute "$wait_cp" token-controlplane.service
+  write_unit gateway "$wait_cp" token-controlplane.service
+  write_unit aiplatform "$wait_gw" token-gateway.service
+  if [[ "$WITH_FAKE_UPSTREAM" == 1 ]]; then
+    write_unit fakeupstream "" token-controlplane.service
+    write_unit inference "$wait_compute" "token-compute.service token-fakeupstream.service"
+  else
+    write_unit inference "$wait_compute" token-compute.service
+    systemctl disable --now token-fakeupstream.service >/dev/null 2>&1 || true
+  fi
+  systemctl daemon-reload
+
+  local name
+  for name in controlplane billing metering compute gateway inference aiplatform; do
+    systemctl enable "token-${name}.service" >/dev/null
+  done
+  if [[ "$WITH_FAKE_UPSTREAM" == 1 ]]; then
+    systemctl enable token-fakeupstream.service >/dev/null
+  fi
+}
+
+start_units() {
+  echo "==> 启动业务进程"
+  systemctl restart token-controlplane
+  wait_http http://127.0.0.1:8081/healthz 90 || die "控制面未就绪，查看 journalctl -u token-controlplane"
+  systemctl restart token-billing token-metering token-compute
+  wait_http http://127.0.0.1:8083/healthz 60 || die "计费未就绪"
+  wait_http http://127.0.0.1:8082/healthz 60 || die "计量未就绪"
+  wait_http http://127.0.0.1:8084/healthz 60 || die "算力未就绪"
+  if [[ "$WITH_FAKE_UPSTREAM" == 1 ]]; then
+    systemctl restart token-fakeupstream
+    wait_http http://127.0.0.1:18080/healthz 30 || die "fakeupstream 未就绪"
+  fi
+  systemctl restart token-inference
+  wait_http http://127.0.0.1:18090/healthz 60 || die "推理未就绪"
+  systemctl restart token-gateway
+  wait_http http://127.0.0.1:8080/healthz 30 || die "网关未就绪"
+  wait_http http://127.0.0.1:8080/readyz 60 || die "网关没有载入配置快照，查看 journalctl -u token-gateway"
+  systemctl restart token-aiplatform
+  wait_http http://127.0.0.1:8085/healthz 60 || die "AI 平台未就绪"
+}
+
+start_edge() {
+  echo "==> 入口 :${EDGE_PORT}"
+  write_nginx
+  docker rm -f token-gw-edge >/dev/null 2>&1 || true
+  docker compose -f "$EDGE_COMPOSE" up -d
+  wait_http "http://127.0.0.1:${EDGE_PORT}/healthz" 30 || die "入口未就绪"
+}
+
+fix_owner() {
+  chown token:token "$LOCAL_ENV" "$ROOT/bin" "$ROOT/data" "$ROOT/data/objects" "$ROOT/bin/"* 2>/dev/null || true
+  chmod 640 "$LOCAL_ENV"
+  chmod 755 "$ROOT/bin/"*
+  chown -R token:token "$ROOT/data"
+}
+
+do_install() {
+  load_server_env
+  write_local_env
+  start_deps
+  build_web
+  build_go
+  install_units
+  fix_owner
+  start_units
+  start_edge
+  do_check
+  cat <<EOF
+
+部署完成。
+  控制台  ${CONSOLE_ORIGIN}/login
+  门户    ${PORTAL_ORIGIN}/portal/login
+  调用    ${API_ORIGIN}/v1
+  管理员  admin
+  密码    $(kv "$LOCAL_ENV" ADMIN_BOOTSTRAP_PASSWORD)
+密码只在数据库还没有用户时用来创建 admin。请登录后立即修改。
+数据库口令与 docker-compose.yml 一致，当前为 token。不要执行 docker compose down -v。
+EOF
+}
+
+do_check() {
+  load_server_env
+  local name port path code pass
+  local -a checks=(
+    "8081 /healthz"
+    "8080 /healthz"
+    "8080 /readyz"
+    "8082 /healthz"
+    "8083 /healthz"
+    "8084 /healthz"
+    "8085 /healthz"
+    "18090 /healthz"
+  )
+  if [[ "$WITH_FAKE_UPSTREAM" == 1 ]]; then
+    checks+=("18080 /healthz")
+  fi
+  for name in "${checks[@]}"; do
+    port=${name%% *}
+    path=${name#* }
+    wait_http "http://127.0.0.1:${port}${path}" 5 \
+      && echo "OK   ${port}${path}" \
+      || echo "DOWN ${port}${path}"
+  done
+  pass=$(kv "$LOCAL_ENV" ADMIN_BOOTSTRAP_PASSWORD)
+  if [[ -n "$pass" ]]; then
+    code=$(curl -sS -o /dev/null -w '%{http_code}' \
+      -H 'Content-Type: application/json' \
+      -d "{\"name\":\"admin\",\"password\":\"${pass}\",\"entry\":\"console\"}" \
+      http://127.0.0.1:8081/api/v1/auth/login || true)
+    echo "登录 ${code}（200 表示管理员密码可用）"
+  fi
+  if curl -fsS "http://127.0.0.1:${EDGE_PORT}/login" >/dev/null 2>&1; then
+    echo "OK   入口 /login"
+  else
+    echo "DOWN 入口 :${EDGE_PORT}/login"
+  fi
+}
+
+do_stop() {
+  systemctl stop token-aiplatform token-gateway token-inference token-fakeupstream token-compute token-metering token-billing token-controlplane >/dev/null 2>&1 || true
+  docker compose -f "$EDGE_COMPOSE" stop >/dev/null 2>&1 || true
+  docker compose -f "$ROOT/docker-compose.yml" stop
+  echo "已停止业务和依赖容器，数据卷仍保留。"
+}
+
+main() {
+  local cmd=${1:-install}
+  case "$cmd" in
+    -h|--help|help) usage ;;
+    install|upgrade|check|stop) ;;
+    *) usage ;;
+  esac
+  ensure_os
+  ensure_root "$@"
+  cd "$ROOT"
+  case "$cmd" in
+    install|upgrade) do_install ;;
+    check) do_check ;;
+    stop) do_stop ;;
+  esac
+}
+
+main "$@"

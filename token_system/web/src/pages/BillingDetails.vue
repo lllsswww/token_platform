@@ -2,9 +2,6 @@
   <div class="bill-hub">
     <div class="asset-tabs bill-sections" role="tablist">
       <button v-if="canUsage" type="button" :class="{ on: section === 'usage' }" @click="openSection('usage')">用量</button>
-      <button v-if="canOrders" type="button" :class="{ on: section === 'orders' }" @click="openSection('orders')">订单</button>
-      <button v-if="canLedger" type="button" :class="{ on: section === 'ledger' }" @click="openSection('ledger')">流水</button>
-      <button v-if="canBills" type="button" :class="{ on: section === 'bills' }" @click="openSection('bills')">账单</button>
       <button v-if="canInvoices" type="button" :class="{ on: section === 'invoices' }" @click="openSection('invoices')">发票</button>
     </div>
     <p v-if="section !== 'usage'" class="muted tiny bill-section-note">{{ sectionNote }}</p>
@@ -103,9 +100,6 @@
         </table>
       </div>
     </section>
-    <Orders v-else-if="section === 'orders'" />
-    <Ledger v-else-if="section === 'ledger'" />
-    <Bills v-else-if="section === 'bills'" />
     <Invoices v-else-if="section === 'invoices'" />
   </div>
 </template>
@@ -115,37 +109,25 @@ import { computed, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api } from '../api'
 import { hasCap } from '../auth'
-import Orders from './Orders.vue'
-import Ledger from './Ledger.vue'
-import Bills from './Bills.vue'
 import Invoices from './Invoices.vue'
 
 const route = useRoute()
 const router = useRouter()
 const canUsage = computed(() => hasCap('usage.read'))
-const canOrders = computed(() => hasCap('order.read'))
-const canLedger = computed(() => hasCap('ledger.read'))
-const canBills = computed(() => hasCap('bill.read'))
 const canInvoices = computed(() => hasCap('invoice.read'))
 
 function allowedSection(name) {
   const allowed = {
     usage: canUsage.value,
-    orders: canOrders.value,
-    ledger: canLedger.value,
-    bills: canBills.value,
     invoices: canInvoices.value,
   }
   if (allowed[name]) return name
   if ((!name || name === 'usage') && allowed.usage) return 'usage'
-  return ['usage', 'orders', 'ledger', 'bills', 'invoices'].find((id) => allowed[id]) || 'usage'
+  return ['usage', 'invoices'].find((id) => allowed[id]) || 'usage'
 }
 
 const section = computed(() => allowedSection(String(route.query.section || 'usage')))
 const sectionNote = computed(() => {
-  if (section.value === 'orders') return '购买记录。在商品广场下单后回到这里支付，不会从赠送余额扣。'
-  if (section.value === 'ledger') return '账户变动。扣费成功、充值和退款在这里；冻结和释放不占列表。'
-  if (section.value === 'bills') return '按账期汇总已扣费用。预付只核对，没有到期日。后付在这里支付；到期还没付会变成逾期。'
   if (section.value === 'invoices') return '企业开票资料、申请与红冲。金额来自已出账账单，不能手填。'
   return ''
 })

@@ -28,7 +28,7 @@ export const api = {
   login: (body) => request('/api/v1/auth/login', { method: 'POST', body: JSON.stringify(body) }),
   register: (body) => request('/api/v1/auth/register', { method: 'POST', body: JSON.stringify(body) }),
   phoneStatus: (phone) => request('/api/v1/auth/phone/status', { method: 'POST', body: JSON.stringify({ phone }) }),
-  sendLoginCode: (phone) => request('/api/v1/auth/sms/send', { method: 'POST', body: JSON.stringify({ phone }) }),
+  sendLoginCode: (phone, purpose) => request('/api/v1/auth/sms/send', { method: 'POST', body: JSON.stringify(purpose ? { phone, purpose } : { phone }) }),
   verifyEmail: (token) => request('/api/v1/auth/verify-email', { method: 'POST', body: JSON.stringify({ token }) }),
   resendVerify: () => request('/api/v1/auth/verify-email/resend', { method: 'POST', body: '{}' }),
   logout: () => request('/api/v1/auth/logout', { method: 'POST' }),
@@ -44,6 +44,22 @@ export const api = {
   getKYC: () => request('/api/v1/kyc'),
   submitKYC: (body) => request('/api/v1/kyc', { method: 'POST', body: JSON.stringify(body) }),
   reviewKYC: (id, body) => request(`/api/v1/kyc/${id}/review`, { method: 'POST', body: JSON.stringify(body) }),
+  confirmKYCPayment: (id, amount) => request(`/api/v1/kyc/${id}/payment`, { method: 'POST', body: JSON.stringify({ amount }) }),
+  startFaceKYC: (id) => request(`/api/v1/kyc/${id}/face/start`, { method: 'POST', body: '{}' }),
+  uploadKYCDocument: async (file, kind) => {
+    const body = new FormData()
+    body.append('file', file)
+    body.append('kind', kind)
+    const res = await fetch('/api/v1/kyc/documents', { method: 'POST', credentials: 'include', body })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok) {
+      const err = new Error(typeof data.error === 'string' ? data.error : res.statusText)
+      err.status = res.status
+      err.code = typeof data.code === 'string' ? data.code : ''
+      throw err
+    }
+    return data
+  },
   corporatePay: (body) => request('/api/v1/payments/corporate', { method: 'POST', body: JSON.stringify(body) }),
   listChannels: () => request('/api/v1/channels'),
   createChannel: (body) => request('/api/v1/channels', { method: 'POST', body: JSON.stringify(body) }),

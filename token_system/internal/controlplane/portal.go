@@ -52,6 +52,7 @@ type registerBody struct {
 	Password        string `json:"password"`
 	PasswordConfirm string `json:"password_confirm"`
 	Phone           string `json:"phone"`
+	Code            string `json:"code"`
 	Invite          string `json:"invite"`
 }
 
@@ -103,27 +104,8 @@ func (s *Server) register(c *gin.Context) {
 	}
 }
 
-func (s *Server) registerEnterprise(c *gin.Context, in registerBody) {
-	tenantName := strings.TrimSpace(in.TenantName)
-	if tenantName == "" || len(tenantName) > 128 {
-		fail(c, http.StatusBadRequest, "tenant_name is required")
-		return
-	}
-	email, hash, ok := s.prepareRegister(c, in)
-	if !ok {
-		return
-	}
-	created, err := s.Store.RegisterCustomer(store.CustomerRegister{
-		TenantName:   tenantName,
-		Email:        email,
-		PasswordHash: hash,
-		BodyHash:     store.RegisterBodyHash(tenantName, email, in.Password),
-	})
-	if err != nil {
-		s.failRegister(c, err)
-		return
-	}
-	s.finishRegister(c, created.UserID, created.TenantID, email, created.Replay, "auth.register")
+func (s *Server) registerEnterprise(c *gin.Context, _ registerBody) {
+	failCode(c, http.StatusForbidden, "enterprise admin is granted after review", "ENTERPRISE_APPLY_REQUIRED")
 }
 
 func (s *Server) registerPersonal(c *gin.Context, in registerBody) {

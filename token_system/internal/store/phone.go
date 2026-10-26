@@ -23,14 +23,12 @@ type PhoneRegister struct {
 	BodyHash     string
 }
 
-// PhoneAccountBinding is the control-plane role and tenant kind created for a phone registration.
-// personal binds the individual role. enterprise binds tenant_admin on an organization tenant.
+// PhoneAccountBinding is the control-plane role created by phone registration.
+// A phone account is always an individual. Enterprise admin is granted after review.
 func PhoneAccountBinding(kind string) (tenantKind, role string, err error) {
 	switch strings.TrimSpace(kind) {
 	case "personal":
 		return "personal", "individual", nil
-	case "enterprise":
-		return "enterprise", "tenant_admin", nil
 	default:
 		return "", "", ErrPhoneKind
 	}

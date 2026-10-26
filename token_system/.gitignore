@@ -6,5 +6,7 @@ web/dist/
 *.test
 .env
 configs/local.env
+deploy/server.env
+deploy/nginx.generated.conf
 .DS_Store
 data/

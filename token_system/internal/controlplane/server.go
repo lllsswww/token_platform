@@ -66,6 +66,10 @@ type Server struct {
 	RequireVerifiedEmail bool
 	ExposeVerifyToken    bool
 	DisableLocalRegister bool
+	FaceCallbackToken    string
+	KYCPayeeName         string
+	KYCPayeeBank         string
+	KYCPayeeAccount      string
 	Mailer               Mailer
 	Notes                *notify.Service
 	Phones               PhoneGate
@@ -336,6 +340,10 @@ func (s *Server) Engine() *gin.Engine {
 		priv.POST("/email-domains/verify", s.requireCap("member.write"), s.requireTenantAudience(), s.verifyEmailDomain)
 		priv.GET("/kyc", s.requireCap("kyc.read"), s.getKYC)
 		priv.POST("/kyc", s.requireCap("kyc.write"), s.requireTenantAudience(), s.submitKYC)
+		priv.POST("/kyc/documents", s.requireCap("kyc.write"), s.requireTenantAudience(), s.uploadKYCDocument)
+		priv.GET("/kyc/documents", s.requireCap("kyc.read"), s.downloadKYCDocument)
+		priv.POST("/kyc/:id/payment", s.requireCap("kyc.write"), s.requireTenantAudience(), s.confirmKYCPayment)
+		priv.POST("/kyc/:id/face/start", s.requireCap("kyc.write"), s.requireTenantAudience(), s.startFaceKYC)
 		priv.POST("/kyc/:id/review", s.requireCap("kyc.review"), s.requirePlatformAudience(), s.reviewKYC)
 		priv.POST("/resources/:id/release", s.requireCap("provisioning.release"), s.requireTenantAudience(), s.releaseResource)
 

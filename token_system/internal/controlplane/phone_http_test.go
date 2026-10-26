@@ -13,9 +13,10 @@ import (
 )
 
 type memPhones struct {
-	user  auth.UserRow
-	hash  string
-	taken bool
+	user   auth.UserRow
+	hash   string
+	taken  bool
+	issued string
 }
 
 func (m *memPhones) LookupPhone(phone string) (auth.UserRow, error) {
@@ -26,16 +27,14 @@ func (m *memPhones) LookupPhone(phone string) (auth.UserRow, error) {
 }
 
 func (m *memPhones) IssuePhoneCode(phone, codeHash string, _ time.Time) error {
-	if phone != m.user.Phone {
-		return sql.ErrNoRows
-	}
+	m.issued = phone
 	m.hash = codeHash
 	m.taken = false
 	return nil
 }
 
 func (m *memPhones) TakePhoneCode(phone, codeHash string) error {
-	if m.taken || phone != m.user.Phone || codeHash != m.hash {
+	if m.taken || phone != m.issued || codeHash != m.hash {
 		return store.ErrPhoneCode
 	}
 	m.taken = true
@@ -53,8 +52,39 @@ func TestRegisterPhoneValidation(t *testing.T) {
 		t.Fatalf("mismatch status=%d body=%s", mismatch.Code, mismatch.Body.String())
 	}
 	ready := doJSON(r, http.MethodPost, "/api/v1/auth/register", `{"path":"organization","phone":"13800138000","password":"secret1","password_confirm":"secret1"}`, nil)
-	if ready.Code != http.StatusServiceUnavailable {
+	if ready.Code != http.StatusBadRequest || !strings.Contains(ready.Body.String(), "invalid code") {
 		t.Fatalf("organization register status=%d body=%s", ready.Code, ready.Body.String())
+	}
+}
+
+func TestRegisterCodeIsOnlyForNewPhones(t *testing.T) {
+	phones := &memPhones{user: auth.UserRow{ID: 8, Phone: "13800138000", Status: "active"}}
+	srv := &Server{
+		Auth:              &stubAuth{name: "admin", password: "secret1", ident: auth.Identity{User: auth.UserInfo{ID: 1, Name: "admin"}}},
+		Sessions:          auth.NewMemoryStore(time.Hour),
+		Phones:            phones,
+		ExposeVerifyToken: true,
+	}
+	r := srv.Engine()
+	taken := doJSON(r, http.MethodPost, "/api/v1/auth/sms/send", `{"phone":"13800138000","purpose":"register"}`, nil)
+	if taken.Code != http.StatusConflict || !strings.Contains(taken.Body.String(), "PHONE_TAKEN") {
+		t.Fatalf("taken status=%d body=%s", taken.Code, taken.Body.String())
+	}
+	sent := doJSON(r, http.MethodPost, "/api/v1/auth/sms/send", `{"phone":"13900139000","purpose":"register"}`, nil)
+	if sent.Code != http.StatusOK || !strings.Contains(sent.Body.String(), "dev_code") {
+		t.Fatalf("send status=%d body=%s", sent.Code, sent.Body.String())
+	}
+	unknown := doJSON(r, http.MethodPost, "/api/v1/auth/sms/send", `{"phone":"13700137000"}`, nil)
+	if unknown.Code != http.StatusNotFound || !strings.Contains(unknown.Body.String(), "PHONE_UNKNOWN") {
+		t.Fatalf("login code status=%d body=%s", unknown.Code, unknown.Body.String())
+	}
+}
+
+func TestFaceCallbackStaysUnconfigured(t *testing.T) {
+	r := testCP(auth.Identity{User: auth.UserInfo{ID: 1, Name: "admin"}}, "secret1")
+	w := doJSON(r, http.MethodPost, "/api/v1/kyc/face/callback", `{"kyc_id":1,"result":"passed"}`, nil)
+	if w.Code != http.StatusNotImplemented {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
 	}
 }
 

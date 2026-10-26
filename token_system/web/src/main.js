@@ -76,7 +76,7 @@ const router = createRouter({
     { path: '/studio/image', component: StudioBench, meta: { caps: ['playground.execute'], studio: 'image' } },
     { path: '/studio/video', component: StudioBench, meta: { caps: ['playground.execute'], studio: 'video' } },
     { path: '/studio/speech', component: StudioBench, meta: { caps: ['playground.execute'], studio: 'speech' } },
-    { path: '/billing-details', component: BillingDetails, meta: { caps: ['usage.read', 'order.read', 'ledger.read', 'bill.read', 'invoice.read'] } },
+    { path: '/billing-details', component: BillingDetails, meta: { caps: ['usage.read', 'invoice.read'] } },
     { path: '/playground', component: Playground, meta: { caps: ['playground.execute'] } },
     { path: '/api-guide', component: CallGuide, meta: { caps: ['token.read', 'playground.execute'] } },
     { path: '/usage', component: Usage, meta: { caps: ['usage.read'] } },

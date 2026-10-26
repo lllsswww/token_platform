@@ -380,8 +380,17 @@ async function load() {
   track('通知', 'notify', hasCap('notify.read'), () => api.listNotifications('unread=1'), (data) => { unread.value = data.unread || 0 })
   track('认证', 'kyc', hasCap('kyc.read'), () => api.getKYC(), (kyc) => {
     const status = kyc?.status || 'none'
-    if (status === 'verified') kycHint.value = ''
+    const admin = hasCap('member.write')
+    if (status === 'verified' && kyc?.subject === 'enterprise' && !admin) {
+      api.me().then((me) => applyIdentity(me)).catch(() => {})
+    }
+    if (status === 'verified' && (kyc?.subject === 'enterprise' || admin)) kycHint.value = ''
+    else if (status === 'verified') kycHint.value = '个人实名已通过。申请企业管理员并通过审核后，才能创建子账号和分配额度'
+    else if (status === 'rejected' && kyc?.subject === 'enterprise') kycHint.value = `申请被驳回${kyc.reject_reason ? '：' + kyc.reject_reason : ''}`
     else if (status === 'rejected') kycHint.value = `认证被驳回${kyc.reject_reason ? '：' + kyc.reject_reason : ''}`
+    else if ((status === 'submitted' || status === 'reviewing') && kyc?.subject === 'enterprise') kycHint.value = '企业管理员申请审核中'
+    else if (status === 'submitted' || status === 'reviewing') kycHint.value = '个人实名审核中'
+    else if (!admin) kycHint.value = '申请企业管理员并通过审核后，才能创建子账号和分配额度'
     else kycHint.value = '认证尚未通过。通过前不能后付、提额、对公或开放企业邮箱域'
   })
   track('子账号', 'members', hasCap('member.read'), () => api.listMembers(), (data) => {

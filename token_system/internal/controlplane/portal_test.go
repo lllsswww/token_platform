@@ -116,13 +116,13 @@ func TestUnverifiedEmailBlocksRecharge(t *testing.T) {
 
 func TestRegisterValidationIsPublic(t *testing.T) {
 	r := testCP(auth.Identity{User: auth.UserInfo{ID: 1, Name: "admin"}}, "secret1")
-	w := doJSON(r, http.MethodPost, "/api/v1/auth/register", `{"tenant_name":"","email":"bad","password":"x"}`, nil)
+	w := doJSON(r, http.MethodPost, "/api/v1/auth/register", `{"path":"personal","email":"bad","password":"x"}`, nil)
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
 	}
-	ok := doJSON(r, http.MethodPost, "/api/v1/auth/register", `{"tenant_name":"星河","email":"a@example.com","password":"secret1"}`, nil)
-	if ok.Code != http.StatusServiceUnavailable {
-		t.Fatalf("status=%d body=%s", ok.Code, ok.Body.String())
+	blocked := doJSON(r, http.MethodPost, "/api/v1/auth/register", `{"tenant_name":"星河","email":"a@example.com","password":"secret1"}`, nil)
+	if blocked.Code != http.StatusForbidden || !strings.Contains(blocked.Body.String(), "ENTERPRISE_APPLY_REQUIRED") {
+		t.Fatalf("status=%d body=%s", blocked.Code, blocked.Body.String())
 	}
 }
 

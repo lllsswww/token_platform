@@ -405,10 +405,17 @@ func (s *Store) ensureIdentityTables() error {
 		  id BIGINT PRIMARY KEY AUTO_INCREMENT,
 		  tenant_id BIGINT NOT NULL,
 		  user_id BIGINT NOT NULL,
+		  subject VARCHAR(16) NOT NULL DEFAULT 'personal',
 		  id_type VARCHAR(32) NOT NULL,
 		  id_number_hash CHAR(64) NOT NULL,
 		  id_number_mask VARCHAR(32) NOT NULL,
 		  doc_object_key VARCHAR(512) NULL,
+		  company_name VARCHAR(128) NULL,
+		  legal_person VARCHAR(64) NULL,
+		  applicant_role VARCHAR(16) NULL,
+		  license_object_key VARCHAR(512) NULL,
+		  auth_object_key VARCHAR(512) NULL,
+		  verify_method VARCHAR(32) NULL,
 		  status VARCHAR(16) NOT NULL,
 		  reject_reason VARCHAR(255) NULL,
 		  verified_at DATETIME(3) NULL,
@@ -451,11 +458,68 @@ func (s *Store) ensureIdentityTables() error {
 		  INDEX idx_corp_tenant (tenant_id, created_at),
 		  CONSTRAINT fk_corp_tenant FOREIGN KEY (tenant_id) REFERENCES tenant (id)
 		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+		`CREATE TABLE IF NOT EXISTS kyc_payment_challenge (
+		  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+		  kyc_id BIGINT NOT NULL,
+		  tenant_id BIGINT NOT NULL,
+		  expected_amount DECIMAL(20,4) NOT NULL,
+		  attempts INT NOT NULL DEFAULT 0,
+		  status VARCHAR(16) NOT NULL DEFAULT 'pending',
+		  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+		  matched_at DATETIME(3) NULL,
+		  UNIQUE KEY uk_kyc_pay (kyc_id),
+		  INDEX idx_kyc_pay_tenant (tenant_id),
+		  CONSTRAINT fk_kyc_pay_record FOREIGN KEY (kyc_id) REFERENCES kyc_record (id),
+		  CONSTRAINT fk_kyc_pay_tenant FOREIGN KEY (tenant_id) REFERENCES tenant (id)
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
 	}
 	for _, stmt := range stmts {
 		if _, err := s.DB.Exec(stmt); err != nil {
 			return fmt.Errorf("migrate identity table: %w", err)
 		}
+	}
+	return s.migrateKYCColumns()
+}
+
+func (s *Store) migrateKYCColumns() error {
+	adds := []struct {
+		column string
+		ddl    string
+	}{
+		{"subject", "ALTER TABLE kyc_record ADD COLUMN subject VARCHAR(16) NOT NULL DEFAULT 'personal'"},
+		{"company_name", "ALTER TABLE kyc_record ADD COLUMN company_name VARCHAR(128) NULL"},
+		{"legal_person", "ALTER TABLE kyc_record ADD COLUMN legal_person VARCHAR(64) NULL"},
+		{"applicant_role", "ALTER TABLE kyc_record ADD COLUMN applicant_role VARCHAR(16) NULL"},
+		{"license_object_key", "ALTER TABLE kyc_record ADD COLUMN license_object_key VARCHAR(512) NULL"},
+		{"auth_object_key", "ALTER TABLE kyc_record ADD COLUMN auth_object_key VARCHAR(512) NULL"},
+		{"verify_method", "ALTER TABLE kyc_record ADD COLUMN verify_method VARCHAR(32) NULL"},
+	}
+	addedSubject := false
+	for _, a := range adds {
+		ok, err := s.hasColumn("kyc_record", a.column)
+		if err != nil {
+			return err
+		}
+		if ok {
+			continue
+		}
+		if _, err := s.DB.Exec(a.ddl); err != nil {
+			return fmt.Errorf("migrate kyc_record.%s: %w", a.column, err)
+		}
+		if a.column == "subject" {
+			addedSubject = true
+		}
+	}
+	if !addedSubject {
+		return nil
+	}
+	// Rows created before subject existed belong to the tenant they were filed on.
+	if _, err := s.DB.Exec(`
+		UPDATE kyc_record r
+		JOIN tenant t ON t.id = r.tenant_id
+		SET r.subject = 'enterprise'
+		WHERE t.kind = 'enterprise' AND r.subject = 'personal'`); err != nil {
+		return fmt.Errorf("migrate kyc_record subject: %w", err)
 	}
 	return nil
 }

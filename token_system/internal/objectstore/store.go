@@ -31,6 +31,14 @@ type Store interface {
 	Delete(ctx context.Context, key string) error
 }
 
+func KYCObjectKey(tenantID int64, filename string) (string, error) {
+	name := SanitizeFilename(filename)
+	if name == "" {
+		return "", fmt.Errorf("filename required")
+	}
+	return fmt.Sprintf("%d/kyc/%d_%s", tenantID, time.Now().UnixNano(), name), nil
+}
+
 func ObjectKey(tenantID, kbID int64, filename string) (string, error) {
 	name := SanitizeFilename(filename)
 	if name == "" {

@@ -1000,10 +1000,17 @@ CREATE TABLE IF NOT EXISTS kyc_record (
   id BIGINT PRIMARY KEY AUTO_INCREMENT,
   tenant_id BIGINT NOT NULL,
   user_id BIGINT NOT NULL,
+  subject VARCHAR(16) NOT NULL DEFAULT 'personal',
   id_type VARCHAR(32) NOT NULL,
   id_number_hash CHAR(64) NOT NULL,
   id_number_mask VARCHAR(32) NOT NULL,
   doc_object_key VARCHAR(512) NULL,
+  company_name VARCHAR(128) NULL,
+  legal_person VARCHAR(64) NULL,
+  applicant_role VARCHAR(16) NULL,
+  license_object_key VARCHAR(512) NULL,
+  auth_object_key VARCHAR(512) NULL,
+  verify_method VARCHAR(32) NULL,
   status VARCHAR(16) NOT NULL,
   reject_reason VARCHAR(255) NULL,
   verified_at DATETIME(3) NULL,
@@ -1048,6 +1055,22 @@ CREATE TABLE IF NOT EXISTS corporate_transfer (
   created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   INDEX idx_corp_tenant (tenant_id, created_at),
   CONSTRAINT fk_corp_tenant FOREIGN KEY (tenant_id) REFERENCES tenant (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- Enterprise-admin verification. This is not a recharge; corporate_transfer stays a payment request.
+CREATE TABLE IF NOT EXISTS kyc_payment_challenge (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  kyc_id BIGINT NOT NULL,
+  tenant_id BIGINT NOT NULL,
+  expected_amount DECIMAL(20,4) NOT NULL,
+  attempts INT NOT NULL DEFAULT 0,
+  status VARCHAR(16) NOT NULL DEFAULT 'pending',
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  matched_at DATETIME(3) NULL,
+  UNIQUE KEY uk_kyc_pay (kyc_id),
+  INDEX idx_kyc_pay_tenant (tenant_id),
+  CONSTRAINT fk_kyc_pay_record FOREIGN KEY (kyc_id) REFERENCES kyc_record (id),
+  CONSTRAINT fk_kyc_pay_tenant FOREIGN KEY (tenant_id) REFERENCES tenant (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- Phase 21: customer notices. Ops alerts stay in Redis (alerts:firing), not these tables.

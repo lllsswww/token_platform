@@ -200,6 +200,10 @@ func main() {
 		RequireVerifiedEmail: cfg.PortalRequireVerifiedEmail,
 		ExposeVerifyToken:    cfg.PortalExposeVerifyToken,
 		DisableLocalRegister: !cfg.AuthLocalEnabled,
+		FaceCallbackToken:    cfg.FaceCallbackToken,
+		KYCPayeeName:         cfg.KYCPayeeName,
+		KYCPayeeBank:         cfg.KYCPayeeBank,
+		KYCPayeeAccount:      cfg.KYCPayeeAccount,
 		Mailer:               mailer,
 		Notes:                notes,
 	}

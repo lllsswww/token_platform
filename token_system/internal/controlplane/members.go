@@ -317,9 +317,16 @@ func (s *Server) verifyEmailDomain(c *gin.Context) {
 }
 
 type kycBody struct {
-	IDType       string `json:"id_type"`
-	IDNumber     string `json:"id_number"`
-	DocObjectKey string `json:"doc_object_key"`
+	Subject       string `json:"subject"`
+	IDType        string `json:"id_type"`
+	IDNumber      string `json:"id_number"`
+	CompanyName   string `json:"company_name"`
+	CreditCode    string `json:"credit_code"`
+	LegalPerson   string `json:"legal_person"`
+	ApplicantRole string `json:"applicant_role"`
+	LicenseKey    string `json:"license_object_key"`
+	AuthKey       string `json:"auth_object_key"`
+	VerifyMethod  string `json:"verify_method"`
 }
 
 func (s *Server) getKYC(c *gin.Context) {
@@ -337,7 +344,7 @@ func (s *Server) getKYC(c *gin.Context) {
 		fail(c, http.StatusInternalServerError, err.Error())
 		return
 	}
-	c.JSON(http.StatusOK, rec)
+	c.JSON(http.StatusOK, s.withKYCPayment(rec))
 }
 
 func (s *Server) submitKYC(c *gin.Context) {
@@ -356,14 +363,22 @@ func (s *Server) submitKYC(c *gin.Context) {
 		fail(c, http.StatusBadRequest, "invalid json")
 		return
 	}
+	if strings.EqualFold(strings.TrimSpace(in.Subject), "enterprise") {
+		s.submitEnterpriseKYC(c, ident, tenantID, in)
+		return
+	}
 	idType := strings.TrimSpace(in.IDType)
 	number := strings.TrimSpace(in.IDNumber)
 	if idType == "" || len(number) < 4 {
 		fail(c, http.StatusBadRequest, "id_type and id_number are required")
 		return
 	}
-	rec, err := s.Store.SubmitKYC(tenantID, ident.User.ID, idType, store.HashSecret(number), store.MaskIDNumber(number), strings.TrimSpace(in.DocObjectKey))
+	rec, err := s.Store.SubmitKYC(tenantID, ident.User.ID, idType, store.HashSecret(number), store.MaskIDNumber(number), "")
 	if err != nil {
+		if errors.Is(err, store.ErrKYCOpen) {
+			failCode(c, http.StatusConflict, "kyc pending", "KYC_OPEN")
+			return
+		}
 		fail(c, http.StatusInternalServerError, err.Error())
 		return
 	}

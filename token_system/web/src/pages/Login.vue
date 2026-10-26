@@ -24,9 +24,9 @@
       <h2 class="auth-title">{{ title }}</h2>
       <p v-if="view === 'employee'" class="auth-note">企业邮箱加入后，需管理员启用才能登录。待启用时停留在此页，不会进入控制台。</p>
       <p v-if="notice" class="auth-note">{{ notice }}</p>
-      <p v-if="view === 'register'" class="auth-lead">个人账号按散户权限绑定，组织账号按管理员权限绑定。两边都用手机号。</p>
+      <p v-if="view === 'register'" class="auth-lead">用手机号和验证码创建普通账号。企业管理员要在登录后提交资料，审核通过才会授予。</p>
       <p v-if="view === 'join'" class="auth-lead">用企业邮箱或邀请码加入；邮箱域注册后需管理员启用才能登录。</p>
-      <p v-if="devCode && (view === 'sms')" class="auth-note">开发环境验证码 {{ devCode }}</p>
+      <p v-if="devCode && (view === 'sms' || view === 'register')" class="auth-note">开发环境验证码 {{ devCode }}</p>
       <div v-if="error" class="alert err">
         <span>{{ error }}</span>
         <button v-if="errorHint === 'help'" type="button" class="auth-link" @click="helpOpen = true">登录遇到困难</button>
@@ -36,13 +36,18 @@
       </div>
 
       <form v-if="view === 'register'" class="field-stack" @submit.prevent="register">
-        <div class="auth-seg" role="tablist" aria-label="账号类型">
-          <button type="button" role="tab" :aria-selected="kind === 'personal'" @click="kind = 'personal'">个人</button>
-          <button type="button" role="tab" :aria-selected="kind === 'enterprise'" @click="kind = 'enterprise'">组织</button>
-        </div>
         <div>
           <label for="reg-phone">手机号</label>
           <input id="reg-phone" v-model="phone" type="tel" inputmode="numeric" required autocomplete="tel" placeholder="11 位手机号" />
+        </div>
+        <div>
+          <label for="reg-code">验证码</label>
+          <div class="code-row">
+            <input id="reg-code" v-model="smsCode" inputmode="numeric" autocomplete="one-time-code" required maxlength="6" placeholder="6 位验证码" />
+            <button class="btn secondary" type="button" :disabled="saving || cooldown > 0" @click="sendCode('register')">
+              {{ cooldown > 0 ? `${cooldown}s` : '获取验证码' }}
+            </button>
+          </div>
         </div>
         <div>
           <label for="reg-password">密码</label>
@@ -137,7 +142,7 @@
           <label for="sms-code">验证码</label>
           <div class="code-row">
             <input id="sms-code" v-model="smsCode" inputmode="numeric" autocomplete="one-time-code" required maxlength="6" placeholder="6 位验证码" />
-            <button class="btn secondary" type="button" :disabled="saving || cooldown > 0" @click="sendCode">
+            <button class="btn secondary" type="button" :disabled="saving || cooldown > 0" @click="sendCode('login')">
               {{ cooldown > 0 ? `${cooldown}s` : '获取验证码' }}
             </button>
           </div>
@@ -218,7 +223,7 @@
         </template>
       </div>
       <div v-if="helpOpen && (view === 'login' || view === 'employee' || view === 'sms' || view === 'password')" class="auth-help">
-        <p>个人和组织共用手机号。未注册会进入注册页，注册时选择个人或组织。</p>
+        <p>未注册的手机号会进入注册页，注册后是普通账号。企业管理员要在登录后申请，审核通过才会授予。</p>
         <p>登录可以用验证码，也可以用密码。控制台仍使用管理员创建的账号。</p>
         <p>企业邮箱走员工加入。员工加入后需管理员启用。</p>
         <p>调用模型使用已签发的 sk- Key，不在这个页面登录。</p>
@@ -284,7 +289,6 @@ const route = useRoute()
 const router = useRouter()
 const name = ref('')
 const phone = ref('')
-const kind = ref('personal')
 const invite = ref('')
 const email = ref('')
 const password = ref('')
@@ -385,6 +389,30 @@ function wrongEntryText() {
   return portalEntry.value ? '平台账号请从管理控制台登录' : '客户账号请从客户门户登录'
 }
 
+async function enterPortal(data, fresh) {
+  applyIdentity(data)
+  if (fresh) {
+    router.replace('/kyc')
+    return
+  }
+  const dest = afterLoginPath(data)
+  const roles = data?.roles || []
+  const individual = roles.includes('individual') && !roles.includes('tenant_admin')
+  if (portalEntry.value && individual && !(typeof route.query.redirect === 'string' && route.query.redirect.startsWith('/'))) {
+    try {
+      const kyc = await api.getKYC()
+      const st = kyc?.status
+      if (st === 'submitted' || st === 'reviewing' || st === 'rejected' || (st === 'verified' && kyc?.subject === 'enterprise')) {
+        router.replace('/kyc')
+        return
+      }
+    } catch {
+      /* 首页仍会提示下一步 */
+    }
+  }
+  router.replace(dest)
+}
+
 function afterLoginPath(data) {
   const raw = route.query.redirect
   const scope = data?.data_scope?.type
@@ -430,7 +458,6 @@ function goView(next) {
     const code = invite.value || (typeof route.query.invite === 'string' ? route.query.invite : '')
     if (code) query.invite = code
   }
-  if (next === 'register') query.kind = kind.value === 'enterprise' ? 'enterprise' : 'personal'
   if (next !== 'login') query.view = next
   router.push({ path: '/portal/login', query })
 }
@@ -451,13 +478,13 @@ async function continuePhone() {
   }
 }
 
-async function sendCode() {
+async function sendCode(purpose) {
   saving.value = true
   error.value = ''
   errorCode.value = ''
   devCode.value = ''
   try {
-    const data = await api.sendLoginCode(phone.value.trim())
+    const data = await api.sendLoginCode(phone.value.trim(), purpose)
     if (data?.dev_code) devCode.value = data.dev_code
     cooldown.value = 60
     window.clearInterval(cooldownTimer)
@@ -484,8 +511,9 @@ async function register() {
     }
     const body = view.value === 'register'
       ? {
-          path: kind.value,
+          path: 'personal',
           phone: phone.value.trim(),
+          code: smsCode.value.trim(),
           password: password.value,
           password_confirm: passwordConfirm.value,
         }
@@ -496,9 +524,9 @@ async function register() {
           password: password.value,
         }
     const data = await api.register(body)
-    applyIdentity(data)
     if (data?.verify_token) sessionStorage.setItem('portal_verify_token', data.verify_token)
-    router.replace('/home')
+    if (view.value === 'register') await enterPortal(data, true)
+    else await enterPortal(data, false)
   } catch (e) {
     applyFailure(e)
   } finally {
@@ -518,8 +546,7 @@ async function submitSms() {
       method: 'sms',
       entry: 'portal',
     })
-    applyIdentity(data)
-    router.replace(afterLoginPath(data))
+    await enterPortal(data, false)
   } catch (e) {
     applyFailure(e)
   } finally {
@@ -537,8 +564,7 @@ async function submit() {
     const data = await api.login(portalPhone
       ? { phone: phone.value.trim(), password: password.value, method: 'password', entry: 'portal' }
       : { name: name.value, password: password.value, entry: portalEntry.value ? 'portal' : 'console' })
-    applyIdentity(data)
-    router.replace(afterLoginPath(data))
+    await enterPortal(data, false)
   } catch (e) {
     applyFailure(e)
   } finally {
@@ -582,8 +608,6 @@ function applyQuery() {
   }
   if (typeof route.query.invite === 'string') invite.value = route.query.invite
   if (typeof route.query.phone === 'string' && route.query.phone) phone.value = route.query.phone
-  if (route.query.view === 'enterprise' || route.query.kind === 'enterprise') kind.value = 'enterprise'
-  if (route.query.view === 'personal' || route.query.kind === 'personal') kind.value = 'personal'
 }
 
 watch(methodsEntry, () => { loadMethods() }, { immediate: true })
