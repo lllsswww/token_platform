@@ -256,6 +256,24 @@ func auditMeta(c *gin.Context) (action, targetType, targetID string) {
 		id = strings.TrimSpace(c.Param("no"))
 	}
 	switch {
+	case strings.Contains(path, "/members/invites") && strings.Contains(path, "/revoke"):
+		return "member.invite.revoke", "invite", id
+	case strings.Contains(path, "/me/invites/decline"):
+		return "", "", ""
+	case strings.Contains(path, "/me/invites") && strings.Contains(path, "/accept"):
+		return "member.invite.accept", "invite", id
+	case strings.Contains(path, "/members/invites"):
+		return "member.invite.create", "invite", id
+	case strings.Contains(path, "/members/sub-accounts") && c.Request.Method == http.MethodDelete:
+		return "member.sub_account.delete", "user", id
+	case strings.Contains(path, "/members/sub-accounts"):
+		return "", "", ""
+	case strings.Contains(path, "/me/enterprise-email"):
+		uid := ""
+		if ident, ok := identityFrom(c); ok {
+			uid = strconv.FormatInt(ident.User.ID, 10)
+		}
+		return "member.email.bind", "user", uid
 	case strings.Contains(path, "/channels"):
 		return verbAction(c.Request.Method, "channel"), "channel", id
 	case strings.Contains(path, "/routes"):

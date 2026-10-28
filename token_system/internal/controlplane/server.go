@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"token_system/internal/admission"
@@ -74,6 +75,8 @@ type Server struct {
 	Notes                *notify.Service
 	Phones               PhoneGate
 	Codes                CodeSender
+	attempts             *loginAttemptGate
+	attemptOnce          sync.Once
 }
 
 func (s *Server) Engine() *gin.Engine {
@@ -106,9 +109,10 @@ func (s *Server) Engine() *gin.Engine {
 	s.mountPublicAPI(api)
 
 	priv := r.Group("/api/v1")
-	priv.Use(s.requireLogin(), s.auditWrites())
+	priv.Use(s.requireLogin(), s.blockUntilPasswordChanged(), s.auditWrites())
 	{
 		priv.GET("/auth/me", s.me)
+		priv.POST("/auth/password", s.changePassword)
 		priv.POST("/auth/verify-email/resend", s.resendVerify)
 
 		priv.GET("/channels", s.requireCap("channel.read"), s.listChannels)
@@ -202,6 +206,7 @@ func (s *Server) Engine() *gin.Engine {
 		priv.GET("/safety/hits", s.requireCap("safety.read"), s.listSafetyHits)
 
 		priv.GET("/usage", s.requireCap("usage.read"), s.listUsage)
+		priv.GET("/usage/members", s.requireCap("usage.read"), s.listMemberUsage)
 		priv.GET("/usage/:request_id", s.requireCap("usage.read"), s.getUsage)
 
 		priv.GET("/metering/pipeline", s.requireCap("metering.read"), s.getMeteringPipeline)
@@ -333,7 +338,14 @@ func (s *Server) Engine() *gin.Engine {
 		priv.GET("/resources/:id", s.requireCap("provisioning.read"), s.getResource)
 		priv.GET("/members", s.requireCap("member.read"), s.listMembers)
 		priv.POST("/members/sub-accounts", s.requireCap("member.write"), s.requireTenantAudience(), s.createSubAccount)
+		priv.DELETE("/members/sub-accounts/:id", s.requireCap("member.write"), s.requireTenantAudience(), s.deleteSubAccount)
+		priv.GET("/members/invites", s.requireCap("member.read"), s.listInvites)
 		priv.POST("/members/invites", s.requireCap("member.write"), s.requireTenantAudience(), s.inviteMember)
+		priv.POST("/members/invites/:id/revoke", s.requireCap("member.write"), s.requireTenantAudience(), s.revokeInvite)
+		priv.GET("/me/invites", s.listMyInvites)
+		priv.POST("/me/invites/accept", s.acceptInvite)
+		priv.POST("/me/invites/decline", s.declineInvite)
+		priv.POST("/me/enterprise-email", s.bindEnterpriseEmail)
 		priv.POST("/members/:id/status", s.requireCap("member.write"), s.requireTenantAudience(), s.setMemberStatus)
 		priv.GET("/email-domains", s.requireCap("member.read"), s.listEmailDomains)
 		priv.POST("/email-domains", s.requireCap("member.write"), s.requireTenantAudience(), s.createEmailDomain)

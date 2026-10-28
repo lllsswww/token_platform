@@ -8,7 +8,7 @@
       <div class="layer layer-mesh"><span class="mesh"></span></div>
       <span class="sheen"></span>
     </div>
-  <div v-if="isPublic" class="auth-shell">
+  <div v-if="isPublic || mustChangePassword" class="auth-shell">
     <router-view />
   </div>
   <div v-else-if="portal" class="shell portal-shell">
@@ -49,16 +49,21 @@
             @keydown.esc="menuOpen = false"
           >
             <span class="avatar">{{ initial }}</span>
-            <span class="who-name">{{ session.user?.name }}</span>
+            <span class="who-text">
+              <span class="who-name">{{ session.user?.name }}</span>
+              <span v-if="roleText" class="who-role">{{ roleText }}</span>
+            </span>
           </button>
           <div v-if="menuOpen" class="who-menu" role="menu">
             <div class="who-id">
               <strong>{{ session.user?.name }}</strong>
+              <span v-if="roleText" class="who-role">{{ roleText }}</span>
               <span class="muted tiny">{{ session.user?.phone || session.user?.email || '未填写联系方式' }}</span>
             </div>
             <router-link v-if="hasCap('recharge.read')" to="/recharges" role="menuitem" @click="menuOpen = false">余额充值</router-link>
             <router-link v-if="hasCap('order.read')" to="/billing-details?section=orders" role="menuitem" @click="menuOpen = false">订单</router-link>
             <router-link v-if="hasCap('token.read')" to="/tokens" role="menuitem" @click="menuOpen = false">API Key</router-link>
+            <router-link to="/account/email" role="menuitem" @click="menuOpen = false">绑定企业邮箱</router-link>
             <router-link v-if="hasCap('notify.read')" to="/inbox" role="menuitem" @click="menuOpen = false">通知<span v-if="unread > 0" class="nav-count">{{ unreadLabel }}</span></router-link>
             <button type="button" role="menuitem" @click="onLogout">退出</button>
           </div>
@@ -137,6 +142,7 @@ import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api } from './api'
 import { session, hasAny, hasCap, clearSession, scopeLabel, loginPath } from './auth'
+import { sessionRoleLabel } from './role-hints'
 import { registry, pageByPath, menuVisible } from './ui-registry'
 
 const NAV_OPEN_KEY = 'nav-open-groups'
@@ -257,6 +263,7 @@ onUnmounted(() => {
 })
 
 const isPublic = computed(() => !!route.meta.public)
+const mustChangePassword = computed(() => session.mustChangePassword)
 const portal = computed(() => session.data_scope?.type === 'tenant')
 const menuItems = computed(() => registry.filter((p) => p.menu && hasAny(p.caps) && menuVisible(p, session.data_scope?.type)))
 const portalGroups = computed(() => {
@@ -286,6 +293,7 @@ const menuGroups = computed(() => {
 const currentPage = computed(() => pageByPath(route.path))
 const initial = computed(() => (session.user?.name || '?').slice(0, 1).toUpperCase())
 const scopeText = computed(() => scopeLabel())
+const roleText = computed(() => sessionRoleLabel(session.roles))
 
 function resetOpenGroups() {
   for (const name of Object.keys(openGroups)) {

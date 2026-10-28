@@ -31,6 +31,8 @@ type UsageRow struct {
 	SKUCode          string
 	ResourceID       string
 	CreatedAt        time.Time
+	OwnerUserID      int64
+	OwnerName        string
 }
 
 type UsageQuery struct {
@@ -46,6 +48,16 @@ type UsageQuery struct {
 	OwnerUserID int64
 	// SuccessOnly keeps 2xx/3xx rows with complete usage (same gate as billing settle).
 	SuccessOnly bool
+}
+
+type MemberMonthUsage struct {
+	UserID    int64
+	Name      string
+	Email     string
+	Requests  int64
+	Tokens    int64
+	BudgetSet bool
+	Spent     string
 }
 
 func (s *Store) InsertUsageEvent(ev usage.Event) error {
@@ -98,11 +110,13 @@ const usageSelect = `
 	       e.model, IFNULL(e.channel_id, 0), IFNULL(c.name, ''),
 	       e.prompt_tokens, e.completion_tokens, e.total_tokens, e.extra_usage,
 	       e.status_code, e.latency_ms, e.is_retry, IFNULL(e.source_ip, ''), e.usage_incomplete,
-	       IFNULL(e.status, 'collected'), IFNULL(e.sku_code, ''), IFNULL(e.resource_id, ''), e.created_at
+	       IFNULL(e.status, 'collected'), IFNULL(e.sku_code, ''), IFNULL(e.resource_id, ''), e.created_at,
+	       IFNULL(tk.user_id, 0), IFNULL(NULLIF(ou.display_name, ''), IFNULL(ou.email, ''))
 	FROM usage_event e
 	LEFT JOIN tenant t ON t.id = e.tenant_id
 	LEFT JOIN token tk ON tk.id = e.token_id
-	LEFT JOIN channel c ON c.id = e.channel_id`
+	LEFT JOIN channel c ON c.id = e.channel_id
+	LEFT JOIN admin_user ou ON ou.id = tk.user_id`
 
 func usageWhere(q UsageQuery) (string, []any) {
 	parts := make([]string, 0, 8)
@@ -159,6 +173,7 @@ func scanUsage(sc scanner) (UsageRow, error) {
 		&row.PromptTokens, &row.CompletionTokens, &row.TotalTokens, &extra,
 		&row.StatusCode, &row.LatencyMs, &retry, &row.SourceIP, &incomplete,
 		&row.Status, &row.SKUCode, &row.ResourceID, &row.CreatedAt,
+		&row.OwnerUserID, &row.OwnerName,
 	)
 	if err != nil {
 		return UsageRow{}, err
@@ -169,4 +184,48 @@ func scanUsage(sc scanner) (UsageRow, error) {
 		row.ExtraUsage = json.RawMessage(extra.String)
 	}
 	return row, nil
+}
+
+func (s *Store) ListMemberMonthUsage(tenantID, ownerUserID int64, month string) ([]MemberMonthUsage, error) {
+	start, err := time.Parse("2006-01", month)
+	if err != nil {
+		return nil, err
+	}
+	from := time.Date(start.Year(), start.Month(), 1, 0, 0, 0, 0, time.UTC)
+	to := from.AddDate(0, 1, 0)
+	rows, err := s.DB.Query(`
+		SELECT u.id,
+		       IFNULL(NULLIF(u.display_name, ''), IFNULL(u.email, '')),
+		       IFNULL(u.email, ''),
+		       COUNT(e.request_id),
+		       IFNULL(SUM(e.total_tokens), 0),
+		       IFNULL(sb.id, 0),
+		       IFNULL(CAST(su.spent AS CHAR), '0')
+		FROM user_tenant_binding b
+		JOIN admin_user u ON u.id = b.user_id
+		LEFT JOIN token tk ON tk.tenant_id = b.tenant_id AND tk.user_id = u.id
+		LEFT JOIN usage_event e ON e.token_id = tk.id AND e.tenant_id = b.tenant_id
+		  AND e.created_at >= ? AND e.created_at < ?
+		  AND e.status_code >= 200 AND e.status_code < 400 AND e.usage_incomplete = 0
+		LEFT JOIN spend_budget sb ON sb.tenant_id = b.tenant_id AND sb.scope = 'member' AND sb.scope_id = u.id AND sb.period = 'monthly'
+		LEFT JOIN spend_budget_usage su ON su.budget_id = sb.id AND su.period_key = ?
+		WHERE b.tenant_id = ? AND (? = 0 OR u.id = ?)
+		GROUP BY u.id, u.display_name, u.email, sb.id, su.spent
+		ORDER BY u.id ASC`, from, to, month, tenantID, ownerUserID, ownerUserID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]MemberMonthUsage, 0)
+	for rows.Next() {
+		var row MemberMonthUsage
+		var budgetID int64
+		if err := rows.Scan(&row.UserID, &row.Name, &row.Email, &row.Requests, &row.Tokens, &budgetID, &row.Spent); err != nil {
+			return nil, err
+		}
+		row.BudgetSet = budgetID > 0
+		row.Spent = strings.TrimSpace(row.Spent)
+		out = append(out, row)
+	}
+	return out, rows.Err()
 }

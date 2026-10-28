@@ -1,6 +1,6 @@
 <template>
   <section class="card">
-    <p class="lead tight">每一次成功请求留下一条用量事实。明细由计量服务写入，这里只有 tokens 与耗时，没有费用。</p>
+    <p class="lead tight">每一次成功请求留下一条用量事实。上面是本月按成员的汇总；下面是请求明细，只有 tokens 与耗时。</p>
     <div v-if="error" class="alert err">{{ error }}</div>
 
     <form class="filter-board" @submit.prevent="applyFilters">
@@ -11,6 +11,13 @@
       <label v-else-if="scopedTenantName">
         租户
         <input :value="scopedTenantName" disabled />
+      </label>
+      <label v-if="canFilterMember">
+        成员
+        <select v-model="filters.member">
+          <option value="">全部成员</option>
+          <option v-for="m in memberOptions" :key="m.user_id" :value="String(m.user_id)">{{ m.display_name || m.email || m.user_id }}</option>
+        </select>
       </label>
       <label>
         模型
@@ -55,6 +62,31 @@
       </div>
     </form>
 
+    <div class="table-wrap" v-if="summary.length">
+      <table class="data">
+        <thead>
+          <tr>
+            <th>成员</th>
+            <th class="num">本月请求</th>
+            <th class="num">本月 tokens</th>
+            <th class="num">已计入预算</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="row in shownSummary" :key="row.user_id">
+            <td>
+              <div>{{ row.name || row.email || ('用户 #' + row.user_id) }}</div>
+              <div v-if="row.email && row.name !== row.email" class="muted tiny">{{ row.email }}</div>
+            </td>
+            <td class="num mono">{{ row.requests }}</td>
+            <td class="num mono">{{ row.tokens }}</td>
+            <td class="num">{{ row.budget_set ? money(row.spent) : '未设上限' }}</td>
+          </tr>
+        </tbody>
+      </table>
+      <p class="muted tiny">{{ summaryMonth }} 自然月。金额只统计已经计入该成员预算的花费，未绑定持有人的调用不摊进成员。</p>
+    </div>
+
     <div class="stat-grid usage-stats" v-if="items.length">
       <article class="stat-card">
         <div class="stat-kicker">本页请求</div>
@@ -79,6 +111,7 @@
           <tr>
             <th>时间</th>
             <th>租户</th>
+            <th>持有人</th>
             <th>模型</th>
             <th>渠道</th>
             <th class="num">tokens</th>
@@ -88,7 +121,7 @@
         </thead>
         <tbody>
           <tr v-if="!loading && items.length === 0">
-            <td colspan="7" class="muted">这段时间没有用量。成功的试调用会出现在这里。</td>
+            <td colspan="8" class="muted">这段时间没有用量。成功的试调用会出现在这里。</td>
           </tr>
           <tr
             v-for="item in items"
@@ -104,6 +137,7 @@
               <div>{{ item.tenant_name || (item.tenant_id ? ('#' + item.tenant_id) : '平台资源') }}</div>
               <div class="muted tiny mono" v-if="item.token_prefix">sk-{{ item.token_prefix }}…</div>
             </td>
+            <td>{{ holderText(item) }}</td>
             <td class="mono">{{ item.model }}</td>
             <td>{{ item.channel_name || (item.channel_id ? '#' + item.channel_id : '—') }}</td>
             <td class="num">
@@ -127,7 +161,7 @@
             </td>
           </tr>
           <tr v-if="openId && openItem" class="detail-row">
-            <td colspan="7">
+            <td colspan="8">
               <div class="usage-detail">
                 <div><span class="muted">prompt</span> <span class="mono">{{ openItem.prompt_tokens }}</span></div>
                 <div><span class="muted">completion</span> <span class="mono">{{ openItem.completion_tokens }}</span></div>
@@ -179,8 +213,12 @@ const channels = ref([])
 const openId = ref('')
 const copied = ref('')
 const highlightId = ref('')
+const memberOptions = ref([])
+const summary = ref([])
+const summaryMonth = ref('')
 
 const canPickTenant = computed(() => hasCap('tenant.read') && session.data_scope?.type !== 'tenant')
+const canFilterMember = computed(() => hasCap('member.read'))
 const canTrace = computed(() => hasCap('trace.read'))
 const scopedTenantName = computed(() => {
   if (session.data_scope?.type !== 'tenant') return ''
@@ -214,6 +252,7 @@ function emptyFilters() {
     from: toLocalInput(from),
     to: toLocalInput(to),
     request_id: '',
+    member: '',
   }
 }
 
@@ -237,6 +276,7 @@ function buildQuery(nextPage) {
   if (filters.model.trim()) q.set('model', filters.model.trim())
   if (filters.channel_id) q.set('channel_id', String(filters.channel_id))
   if (filters.request_id.trim()) q.set('request_id', filters.request_id.trim())
+  if (filters.member) q.set('owner_user_id', String(filters.member))
   const from = toRFC3339(filters.from)
   const to = toRFC3339(filters.to)
   if (from) q.set('from', from)
@@ -250,6 +290,30 @@ async function loadLookups() {
   }
   if (hasCap('channel.read')) {
     try { channels.value = (await api.listChannels()).items || [] } catch { channels.value = [] }
+  }
+  if (canFilterMember.value) {
+    try { memberOptions.value = (await api.listMembers()).items || [] } catch { memberOptions.value = [] }
+  }
+}
+
+const shownSummary = computed(() => {
+  if (!filters.member) return summary.value
+  return summary.value.filter((row) => String(row.user_id) === String(filters.member))
+})
+
+function money(v) {
+  const n = Number(v)
+  if (!Number.isFinite(n)) return v || '—'
+  return n.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+}
+
+async function loadSummary() {
+  try {
+    const data = await api.listMemberUsage()
+    summary.value = data.items || []
+    summaryMonth.value = data.month || ''
+  } catch {
+    summary.value = []
   }
 }
 
@@ -279,6 +343,8 @@ function applyFromRoute() {
     filters.from = ''
     filters.to = ''
   }
+  const member = String(route.query.member || '').trim()
+  if (member) filters.member = member
 }
 
 function applyFilters() {
@@ -286,6 +352,7 @@ function applyFilters() {
   highlightId.value = filters.request_id.trim()
   const q = {}
   if (filters.request_id.trim()) q.request_id = filters.request_id.trim()
+  if (filters.member) q.member = String(filters.member)
   router.replace({ path: '/usage', query: q })
   refresh()
 }
@@ -320,6 +387,11 @@ async function copyId(id) {
   } catch {
     copied.value = ''
   }
+}
+
+function holderText(item) {
+  if (!item.owner_user_id) return '未分配'
+  return item.owner_name || `用户 #${item.owner_user_id}`
 }
 
 function formatTime(iso) {
@@ -389,7 +461,7 @@ onMounted(async () => {
   applyFromRoute()
   try {
     await loadLookups()
-    await refresh()
+    await Promise.all([refresh(), loadSummary()])
   } catch (e) {
     error.value = e.message
   }

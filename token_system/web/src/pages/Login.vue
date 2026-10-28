@@ -25,7 +25,7 @@
       <p v-if="view === 'employee'" class="auth-note">企业邮箱加入后，需管理员启用才能登录。待启用时停留在此页，不会进入控制台。</p>
       <p v-if="notice" class="auth-note">{{ notice }}</p>
       <p v-if="view === 'register'" class="auth-lead">用手机号和验证码创建普通账号。企业管理员要在登录后提交资料，审核通过才会授予。</p>
-      <p v-if="view === 'join'" class="auth-lead">用企业邮箱或邀请码加入；邮箱域注册后需管理员启用才能登录。</p>
+      <p v-if="view === 'join'" class="auth-lead">已有门户账号请登录后接受邀请。还没有账号时，用邀请链接设置密码加入；邮箱域注册后需管理员启用。</p>
       <p v-if="devCode && (view === 'sms' || view === 'register')" class="auth-note">开发环境验证码 {{ devCode }}</p>
       <div v-if="error" class="alert err">
         <span>{{ error }}</span>
@@ -341,7 +341,8 @@ const errorHint = computed(() => {
   if (errorCode.value === 'credentials') return 'help'
   if (errorCode.value === 'EMAIL_TAKEN' || errorCode.value === 'PHONE_TAKEN') return 'login'
   if (errorCode.value === 'ENTERPRISE_EMAIL') return 'join'
-  if (errorCode.value === 'INVITE_EXPIRED' || errorCode.value === 'INVITE_USED') return 'invite'
+  if (errorCode.value === 'INVITE_EXPIRED' || errorCode.value === 'INVITE_USED' || errorCode.value === 'INVITE_REVOKED') return 'invite'
+  if (errorCode.value === 'INVITE_NEEDS_LOGIN') return 'login'
   return ''
 })
 
@@ -376,6 +377,7 @@ function loginError(e) {
   if (e.code === 'DOMAIN_UNVERIFIED') return '这个邮箱域尚未验证，不能注册'
   if (e.code === 'DOMAIN_CONFLICT') return '企业邮箱域冲突'
   if (e.code === 'WRONG_ENTRY') return wrongEntryText()
+  if (e.status === 429 || e.code === 'LOGIN_LOCKED') return '密码错误次数过多，请 15 分钟后再试'
   if (e.message === 'invalid credentials') {
     return !portalEntry.value || view.value === 'employee' ? '账号或密码不正确' : '手机号或密码不正确'
   }
@@ -391,6 +393,14 @@ function wrongEntryText() {
 
 async function enterPortal(data, fresh) {
   applyIdentity(data)
+  if (data?.must_change_password) {
+    router.replace('/account/password')
+    return
+  }
+  if (typeof route.query.invite === 'string' && route.query.invite) {
+    router.replace({ path: '/account/invites', query: { code: route.query.invite } })
+    return
+  }
   if (fresh) {
     router.replace('/kyc')
     return
@@ -605,6 +615,9 @@ function applyQuery() {
   } else if (code === 'account_disabled') {
     error.value = '账号已停用，请联系主账号启用'
     errorCode.value = 'ACCOUNT_DISABLED'
+  }
+  if (route.query.notice === 'updated') {
+    notice.value = '密码已更新，请用新密码登录'
   }
   if (typeof route.query.invite === 'string') invite.value = route.query.invite
   if (typeof route.query.phone === 'string' && route.query.phone) phone.value = route.query.phone

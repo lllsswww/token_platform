@@ -17,6 +17,7 @@ import (
 type tokenWrite struct {
 	TenantID      int64    `json:"tenant_id"`
 	UserID        int64    `json:"user_id"`
+	Shared        bool     `json:"shared"`
 	Name          string   `json:"name"`
 	ExpireAt      string   `json:"expire_at"`
 	AllowedModels []string `json:"allowed_models"`
@@ -29,6 +30,7 @@ type tokenDTO struct {
 	TenantID       int64      `json:"tenant_id"`
 	TenantName     string     `json:"tenant_name"`
 	UserID         *int64     `json:"user_id,omitempty"`
+	OwnerName      string     `json:"owner_name,omitempty"`
 	Name           string     `json:"name"`
 	TokenPrefix    string     `json:"token_prefix"`
 	Status         string     `json:"status"`
@@ -57,6 +59,7 @@ func toTokenDTO(tok store.Token, plaintext string) tokenDTO {
 		TenantID:       tok.TenantID,
 		TenantName:     tok.TenantName,
 		UserID:         tok.UserID,
+		OwnerName:      tok.OwnerName,
 		Name:           tok.Name,
 		TokenPrefix:    tok.TokenPrefix,
 		Status:         tok.Status,
@@ -140,28 +143,31 @@ func (s *Server) createToken(c *gin.Context) {
 		return
 	}
 	ident, _ := identityFrom(c)
-	assignee := in.UserID
-	if assignee <= 0 {
-		assignee = ident.User.ID
-	}
-	if hasRole(ident, "individual") && assignee != ident.User.ID {
-		fail(c, http.StatusForbidden, "individual keys belong to the account owner")
-		return
-	}
-	if owner, restricted := employeeOwner(c); restricted && assignee != owner {
+	_, employee := employeeOwner(c)
+	_, scoped := s.scopeTenantID(c)
+	holder, err := chooseTokenHolder(holderChoice{
+		Requested:   in.UserID,
+		Shared:      in.Shared,
+		Self:        ident.User.ID,
+		Employee:    employee,
+		Individual:  hasRole(ident, "individual"),
+		PortalAdmin: scoped && hasRole(ident, "tenant_admin"),
+	})
+	if err != nil {
 		fail(c, http.StatusForbidden, "employees can only hold their own keys")
 		return
 	}
-	okMember, err := s.Store.ActiveMember(in.TenantID, assignee)
-	if err != nil {
-		fail(c, http.StatusInternalServerError, err.Error())
-		return
+	if holder != nil {
+		okMember, err := s.Store.ActiveMember(in.TenantID, *holder)
+		if err != nil {
+			fail(c, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if !okMember {
+			fail(c, http.StatusBadRequest, "assignee is not an active member")
+			return
+		}
 	}
-	if !okMember {
-		fail(c, http.StatusBadRequest, "assignee is not an active member")
-		return
-	}
-	userID := assignee
 	expireAt, err := parseExpireAt(in.ExpireAt)
 	if err != nil {
 		fail(c, http.StatusBadRequest, err.Error())
@@ -187,7 +193,7 @@ func (s *Server) createToken(c *gin.Context) {
 	}
 	id, err := s.Store.CreateToken(store.Token{
 		TenantID:      in.TenantID,
-		UserID:        &userID,
+		UserID:        holder,
 		Name:          name,
 		TokenHash:     hash,
 		TokenPrefix:   prefix,
@@ -393,6 +399,36 @@ func (s *Server) activatePending(c *gin.Context) {
 	}
 	s.dropTokenCache(tok)
 	c.JSON(http.StatusOK, gin.H{"ok": true, "status": "active"})
+}
+
+var errForeignHolder = errors.New("foreign holder")
+
+type holderChoice struct {
+	Requested   int64
+	Shared      bool
+	Self        int64
+	Employee    bool
+	Individual  bool
+	PortalAdmin bool
+}
+
+func chooseTokenHolder(c holderChoice) (*int64, error) {
+	if c.Employee || c.Individual {
+		if c.Shared || (c.Requested > 0 && c.Requested != c.Self) {
+			return nil, errForeignHolder
+		}
+		id := c.Self
+		return &id, nil
+	}
+	if c.Shared {
+		return nil, nil
+	}
+	if c.Requested > 0 {
+		id := c.Requested
+		return &id, nil
+	}
+	id := c.Self
+	return &id, nil
 }
 
 func denyEmployeeForeignToken(c *gin.Context, tok store.Token) bool {

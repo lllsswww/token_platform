@@ -154,9 +154,10 @@ func (p *Local) CurrentUser(ctx context.Context, userID int64) (Identity, error)
 	}
 
 	return Identity{
-		User:         UserInfo{ID: u.ID, Name: u.Name, Email: u.Email, EmailStatus: u.EmailStatus, Phone: u.Phone},
-		Roles:        roleCodes,
-		Capabilities: caps,
-		DataScope:    scope,
+		User:               UserInfo{ID: u.ID, Name: u.Name, Email: u.Email, EmailStatus: u.EmailStatus, Phone: u.Phone},
+		Roles:              roleCodes,
+		Capabilities:       caps,
+		DataScope:          scope,
+		MustChangePassword: u.MustChangePassword,
 	}, nil
 }

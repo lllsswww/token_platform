@@ -14,20 +14,21 @@ var ErrDuplicate = errors.New("duplicate")
 var ErrMixedIdentity = errors.New("mixed identity")
 
 type AdminUser struct {
-	ID            int64     `json:"id"`
-	Name          string    `json:"name"`
-	PasswordHash  string    `json:"-"`
-	Status        string    `json:"status"`
-	IdPID         *int64    `json:"idp_id,omitempty"`
-	IdPSub        string    `json:"idp_sub,omitempty"`
-	Email         string    `json:"email,omitempty"`
-	EmailStatus   string    `json:"email_status,omitempty"`
-	Phone         string    `json:"phone,omitempty"`
-	SigningEntity string    `json:"-"`
-	CreatedAt     time.Time `json:"created_at"`
+	ID                 int64     `json:"id"`
+	Name               string    `json:"name"`
+	PasswordHash       string    `json:"-"`
+	Status             string    `json:"status"`
+	IdPID              *int64    `json:"idp_id,omitempty"`
+	IdPSub             string    `json:"idp_sub,omitempty"`
+	Email              string    `json:"email,omitempty"`
+	EmailStatus        string    `json:"email_status,omitempty"`
+	Phone              string    `json:"phone,omitempty"`
+	SigningEntity      string    `json:"-"`
+	MustChangePassword bool      `json:"-"`
+	CreatedAt          time.Time `json:"created_at"`
 }
 
-const adminUserCols = `id, name, password_hash, status, idp_id, idp_sub, email, IFNULL(email_status, 'verified'), IFNULL(signing_entity, ''), IFNULL(phone, '')`
+const adminUserCols = `id, name, password_hash, status, idp_id, idp_sub, email, IFNULL(email_status, 'verified'), IFNULL(signing_entity, ''), IFNULL(phone, ''), IFNULL(must_change_password, 0)`
 
 type AdminRole struct {
 	ID        int64  `json:"id"`
@@ -60,7 +61,8 @@ func scanAdminUserRow(scanner interface {
 	var u auth.UserRow
 	var hash, email, sub, phone sql.NullString
 	var idpID sql.NullInt64
-	err := scanner.Scan(&u.ID, &u.Name, &hash, &u.Status, &idpID, &sub, &email, &u.EmailStatus, &u.SigningEntity, &phone)
+	var must int
+	err := scanner.Scan(&u.ID, &u.Name, &hash, &u.Status, &idpID, &sub, &email, &u.EmailStatus, &u.SigningEntity, &phone, &must)
 	if err != nil {
 		return auth.UserRow{}, err
 	}
@@ -72,6 +74,7 @@ func scanAdminUserRow(scanner interface {
 		v := idpID.Int64
 		u.IdPID = &v
 	}
+	u.MustChangePassword = must == 1
 	return u, nil
 }
 
@@ -81,7 +84,8 @@ func scanAdminUserRecord(scanner interface {
 	var u AdminUser
 	var hash, email, sub, phone sql.NullString
 	var idpID sql.NullInt64
-	err := scanner.Scan(&u.ID, &u.Name, &hash, &u.Status, &idpID, &sub, &email, &u.EmailStatus, &u.SigningEntity, &phone, &u.CreatedAt)
+	var must int
+	err := scanner.Scan(&u.ID, &u.Name, &hash, &u.Status, &idpID, &sub, &email, &u.EmailStatus, &u.SigningEntity, &phone, &must, &u.CreatedAt)
 	if err != nil {
 		return AdminUser{}, err
 	}
@@ -93,6 +97,7 @@ func scanAdminUserRecord(scanner interface {
 		v := idpID.Int64
 		u.IdPID = &v
 	}
+	u.MustChangePassword = must == 1
 	return u, nil
 }
 
@@ -131,6 +136,25 @@ func (s *Store) GetAdminUserRecord(id int64) (AdminUser, error) {
 	row := s.DB.QueryRow(`
 		SELECT `+adminUserCols+`, created_at FROM admin_user WHERE id = ?`, id)
 	return scanAdminUserRecord(row)
+}
+
+// SetPassword replaces the local password and clears or keeps the first-login flag.
+func (s *Store) SetPassword(userID int64, passwordHash string, mustChange bool) error {
+	flag := 0
+	if mustChange {
+		flag = 1
+	}
+	res, err := s.DB.Exec(`
+		UPDATE admin_user SET password_hash = ?, must_change_password = ? WHERE id = ? AND status = 'active'`,
+		passwordHash, flag, userID)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
 }
 
 func (s *Store) ListUserRoles(userID int64) ([]auth.RoleRow, error) {

@@ -263,6 +263,7 @@ func (s *Server) lookupTokenByHash(c *gin.Context) {
 		"rotate_expire_at": rec.RotateExpireAt,
 		"token_prefix":     rec.TokenPrefix,
 		"blacklisted":      blocked,
+		"password_pending": rec.PasswordPending,
 	})
 }
 

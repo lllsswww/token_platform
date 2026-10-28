@@ -58,6 +58,12 @@ func (s *Store) migrateColumns() error {
 		{"admin_user", "signing_entity", "ALTER TABLE admin_user ADD COLUMN signing_entity VARCHAR(255) NULL"},
 		{"admin_user", "display_name", "ALTER TABLE admin_user ADD COLUMN display_name VARCHAR(128) NULL"},
 		{"admin_user", "phone", "ALTER TABLE admin_user ADD COLUMN phone VARCHAR(20) NULL"},
+		{"admin_user", "must_change_password", "ALTER TABLE admin_user ADD COLUMN must_change_password TINYINT(1) NOT NULL DEFAULT 0"},
+		{"member_invite", "phone", "ALTER TABLE member_invite ADD COLUMN phone VARCHAR(32) NULL"},
+		{"member_invite", "user_id", "ALTER TABLE member_invite ADD COLUMN user_id BIGINT NULL"},
+		{"member_invite", "revoked_at", "ALTER TABLE member_invite ADD COLUMN revoked_at DATETIME(3) NULL"},
+		{"member_invite", "declined_at", "ALTER TABLE member_invite ADD COLUMN declined_at DATETIME(3) NULL"},
+		{"admin_user", "pending_email", "ALTER TABLE admin_user ADD COLUMN pending_email VARCHAR(255) NULL"},
 		{"tenant", "kind", "ALTER TABLE tenant ADD COLUMN kind VARCHAR(16) NOT NULL DEFAULT 'enterprise'"},
 		{"tenant", "kyc_status", "ALTER TABLE tenant ADD COLUMN kyc_status VARCHAR(16) NOT NULL DEFAULT 'none'"},
 		{"tenant", "fail_charge_policy", "ALTER TABLE tenant ADD COLUMN fail_charge_policy VARCHAR(16) NOT NULL DEFAULT 'waive'"},
@@ -162,7 +168,27 @@ func (s *Store) migrateColumns() error {
 	if err := s.ensureSpendBudgetTables(); err != nil {
 		return err
 	}
+	if err := s.relaxInviteEmail(); err != nil {
+		return err
+	}
 	return s.relaxKBPublicModel()
+}
+
+func (s *Store) relaxInviteEmail() error {
+	var nullable string
+	err := s.DB.QueryRow(`
+		SELECT IS_NULLABLE FROM information_schema.COLUMNS
+		WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'member_invite' AND COLUMN_NAME = 'email'`).Scan(&nullable)
+	if err != nil {
+		return fmt.Errorf("migrate member_invite.email: %w", err)
+	}
+	if nullable == "YES" {
+		return nil
+	}
+	if _, err := s.DB.Exec(`ALTER TABLE member_invite MODIFY email VARCHAR(255) NULL`); err != nil {
+		return fmt.Errorf("migrate member_invite.email: %w", err)
+	}
+	return nil
 }
 
 func (s *Store) ensureSpendBudgetTables() error {
@@ -439,13 +465,18 @@ func (s *Store) ensureIdentityTables() error {
 		`CREATE TABLE IF NOT EXISTS member_invite (
 		  id BIGINT PRIMARY KEY AUTO_INCREMENT,
 		  tenant_id BIGINT NOT NULL,
-		  email VARCHAR(255) NOT NULL,
+		  email VARCHAR(255) NULL,
+		  phone VARCHAR(32) NULL,
+		  user_id BIGINT NULL,
 		  code_hash CHAR(64) NOT NULL,
 		  expire_at DATETIME(3) NOT NULL,
 		  consumed_at DATETIME(3) NULL,
+		  declined_at DATETIME(3) NULL,
+		  revoked_at DATETIME(3) NULL,
 		  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
 		  UNIQUE KEY uk_member_invite_hash (code_hash),
 		  INDEX idx_member_invite_email (email),
+		  INDEX idx_member_invite_user (user_id),
 		  CONSTRAINT fk_member_invite_tenant FOREIGN KEY (tenant_id) REFERENCES tenant (id)
 		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
 		`CREATE TABLE IF NOT EXISTS corporate_transfer (

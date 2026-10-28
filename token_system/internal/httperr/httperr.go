@@ -17,6 +17,7 @@ const (
 	CodeTokenExpired             = "TOKEN_EXPIRED"
 	CodeTokenRevoked             = "TOKEN_REVOKED"
 	CodeTokenFrozen              = "TOKEN_FROZEN"
+	CodePasswordChangeRequired   = "PASSWORD_CHANGE_REQUIRED"
 	CodeTokenPendingLimit        = "TOKEN_PENDING_LIMIT"
 	CodeTenantInactive           = "TENANT_INACTIVE"
 	CodeIPNotAllowed             = "IP_NOT_ALLOWED"
@@ -100,6 +101,10 @@ func TokenRevoked(c *gin.Context, requestID string) {
 
 func TokenFrozen(c *gin.Context, requestID string) {
 	Abort(c, http.StatusUnauthorized, CodeTokenFrozen, "api key is frozen", requestID)
+}
+
+func PasswordChangeRequired(c *gin.Context, requestID string) {
+	Abort(c, http.StatusUnauthorized, CodePasswordChangeRequired, "password change required", requestID)
 }
 
 func TokenPendingLimit(c *gin.Context, requestID string) {

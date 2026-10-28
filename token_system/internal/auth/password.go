@@ -6,6 +6,9 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
+// InitialPassword is the only initial password for an admin-created sub account.
+const InitialPassword = "123456"
+
 // CheckPassword accepts the same bounds bcrypt can store: at least 6 characters, at most 72 bytes.
 func CheckPassword(plain string) error {
 	if len(plain) < 6 {

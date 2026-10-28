@@ -126,6 +126,10 @@ func MiddlewareOpts(tokens tokenstore.Store, touch tokenstore.Toucher, opts Opti
 			httperr.TokenInvalid(c, rid)
 			return
 		}
+		if rec.PasswordPending {
+			httperr.PasswordChangeRequired(c, rid)
+			return
+		}
 
 		ip := clientIP(c, ipSource)
 		if opts.IPBlacklist != nil && opts.IPBlacklist.Blocked(c.Request.Context(), ip) {

@@ -12,6 +12,16 @@
       </div>
     </header>
 
+    <div v-if="pendingInvites" class="alert ok">
+      有 {{ pendingInvites }} 条企业邀请待处理。
+      <router-link class="usage-link" to="/account/invites">去处理</router-link>
+    </div>
+
+    <div v-if="emailMissing" class="alert ok">
+      企业邮箱还未绑定，不影响进入门户。
+      <router-link class="usage-link" to="/account/email">去绑定</router-link>
+    </div>
+
     <div v-if="emailUnverified" class="alert err">
       邮箱尚未验证。验证前不能充值。
       <form class="field-stack" @submit.prevent="verify">
@@ -160,6 +170,7 @@ let alive = true
 const verifyToken = ref('')
 const verifyMsg = ref('')
 const verifying = ref(false)
+const pendingInvites = ref(0)
 
 const canUsage = computed(() => hasCap('usage.read'))
 const canAccount = computed(() => hasCap('account.read'))
@@ -167,6 +178,7 @@ const canCredit = computed(() => hasCap('credit.read'))
 const showWallet = computed(() => canAccount.value || canCredit.value)
 const scope = computed(() => scopeLabel())
 const emailUnverified = computed(() => session.requireVerifiedEmail && session.user?.email_status === 'unverified')
+const emailMissing = computed(() => !emailUnverified.value && !session.user?.email)
 
 const quick = computed(() => [
   { path: '/recharges', name: '充值', caps: ['recharge.read'] },
@@ -291,7 +303,7 @@ const kpis = computed(() => {
 const todos = computed(() => {
   const out = []
   if (seen.kyc && kycHint.value) out.push({ text: kycHint.value, to: '/kyc', tone: 'tone-warn' })
-  if (seen.members && pendingMembers.value) out.push({ text: `${pendingMembers.value} 名子账号待启用`, to: '/members', tone: '' })
+  if (seen.members && pendingMembers.value) out.push({ text: `${pendingMembers.value} 名子账号待启用`, to: '/account-center?section=accounts', tone: '' })
   if (seen.bills && payableTotal.value > 0) {
     const amount = payableComplete.value ? `，合计 ${payableSum.value.toFixed(4)}` : ''
     out.push({ text: `${payableTotal.value} 张账单待支付${amount}`, to: '/billing-details?section=bills', tone: 'tone-warn' })
@@ -447,6 +459,9 @@ onMounted(() => {
   const saved = sessionStorage.getItem(VERIFY_KEY)
   if (saved) verifyToken.value = saved
   load()
+  api.listMyInvites().then((data) => {
+    pendingInvites.value = (data?.items || []).length
+  }).catch(() => {})
 })
 onUnmounted(() => {
   alive = false

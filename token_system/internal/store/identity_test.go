@@ -121,7 +121,7 @@ func TestSurfaceRevokePairs(t *testing.T) {
 	if user["order.write"] || user["recharge.write"] || user["provisioning.read"] || user["tool.read"] || user["account.read"] {
 		t.Fatal("tenant user seed still has a removed code")
 	}
-	if !user["token.read"] || !user["sku.read"] || !user["kb.read"] {
+	if !user["token.read"] || !user["token.issue"] || !user["token.revoke"] || !user["token.write"] || !user["sku.read"] || !user["kb.read"] {
 		t.Fatal("tenant user seed dropped a kept code")
 	}
 	opsSet := map[string]bool{}

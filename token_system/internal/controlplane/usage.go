@@ -34,6 +34,8 @@ type usageDTO struct {
 	SKUCode          string          `json:"sku_code,omitempty"`
 	ResourceID       string          `json:"resource_id,omitempty"`
 	CreatedAt        string          `json:"created_at"`
+	OwnerUserID      int64           `json:"owner_user_id,omitempty"`
+	OwnerName        string          `json:"owner_name,omitempty"`
 }
 
 func toUsageDTO(row store.UsageRow) usageDTO {
@@ -59,6 +61,8 @@ func toUsageDTO(row store.UsageRow) usageDTO {
 		SKUCode:          row.SKUCode,
 		ResourceID:       row.ResourceID,
 		CreatedAt:        row.CreatedAt.UTC().Format(time.RFC3339Nano),
+		OwnerUserID:      row.OwnerUserID,
+		OwnerName:        row.OwnerName,
 	}
 }
 
@@ -108,6 +112,61 @@ func (s *Server) getUsage(c *gin.Context) {
 	c.JSON(http.StatusOK, toUsageDTO(row))
 }
 
+func (s *Server) listMemberUsage(c *gin.Context) {
+	tenantID, scoped := s.scopeTenantID(c)
+	if !scoped {
+		var ok bool
+		if tenantID, ok = optionalInt64Query(c, "tenant_id"); !ok {
+			return
+		}
+	}
+	if tenantID <= 0 {
+		fail(c, http.StatusBadRequest, "tenant_id is required")
+		return
+	}
+	if s.denyIfOutsideScope(c, tenantID) {
+		return
+	}
+	month := strings.TrimSpace(c.Query("month"))
+	if month == "" {
+		month = time.Now().UTC().Format("2006-01")
+	}
+	if _, err := time.Parse("2006-01", month); err != nil {
+		fail(c, http.StatusBadRequest, "month must be YYYY-MM")
+		return
+	}
+	owner := int64(0)
+	if id, restricted := employeeOwner(c); restricted {
+		owner = id
+	} else if raw := strings.TrimSpace(c.Query("owner_user_id")); raw != "" {
+		n, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || n < 0 {
+			fail(c, http.StatusBadRequest, "invalid owner_user_id")
+			return
+		}
+		owner = n
+	}
+	rows, err := s.Store.ListMemberMonthUsage(tenantID, owner, month)
+	if err != nil {
+		fail(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	items := make([]gin.H, 0, len(rows))
+	for _, row := range rows {
+		items = append(items, gin.H{
+			"user_id":    row.UserID,
+			"name":       row.Name,
+			"email":      row.Email,
+			"requests":   row.Requests,
+			"tokens":     row.Tokens,
+			"spent":      row.Spent,
+			"budget_set": row.BudgetSet,
+			"month":      month,
+		})
+	}
+	c.JSON(http.StatusOK, gin.H{"month": month, "items": items})
+}
+
 func (s *Server) parseUsageQuery(c *gin.Context) (store.UsageQuery, bool) {
 	q := store.UsageQuery{
 		Model:     strings.TrimSpace(c.Query("model")),
@@ -149,6 +208,8 @@ func (s *Server) parseUsageQuery(c *gin.Context) (store.UsageQuery, bool) {
 	}
 	if owner, restricted := employeeOwner(c); restricted {
 		q.OwnerUserID = owner
+	} else if q.OwnerUserID, ok = optionalInt64Query(c, "owner_user_id"); !ok {
+		return q, false
 	}
 	switch strings.ToLower(strings.TrimSpace(c.Query("success_only"))) {
 	case "1", "true", "yes":

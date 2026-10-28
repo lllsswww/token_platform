@@ -205,6 +205,12 @@ func (s *Server) failRegister(c *gin.Context, err error) {
 		failCode(c, http.StatusConflict, "invite expired", "INVITE_EXPIRED")
 	case errors.Is(err, store.ErrInviteUsed):
 		failCode(c, http.StatusConflict, "invite used", "INVITE_USED")
+	case errors.Is(err, store.ErrInviteDeclined):
+		failCode(c, http.StatusConflict, "invite declined", "INVITE_DECLINED")
+	case errors.Is(err, store.ErrInviteRevoked):
+		failCode(c, http.StatusConflict, "invite revoked", "INVITE_REVOKED")
+	case errors.Is(err, store.ErrInviteNeedsLogin):
+		failCode(c, http.StatusConflict, "sign in to accept this invite", "INVITE_NEEDS_LOGIN")
 	case errors.Is(err, store.ErrDomainUnverified):
 		failCode(c, http.StatusConflict, "email domain is not verified", "DOMAIN_UNVERIFIED")
 	case errors.Is(err, store.ErrDomainConflict):
@@ -278,6 +284,10 @@ func (s *Server) verifyEmail(c *gin.Context) {
 	if err := s.Store.ConsumeEmailVerify(hashVerifyToken(plain)); err != nil {
 		if errors.Is(err, store.ErrVerifyToken) {
 			fail(c, http.StatusBadRequest, "invalid token")
+			return
+		}
+		if errors.Is(err, store.ErrEmailTaken) {
+			failCode(c, http.StatusConflict, "email already registered", "EMAIL_TAKEN")
 			return
 		}
 		fail(c, http.StatusInternalServerError, "verify failed")

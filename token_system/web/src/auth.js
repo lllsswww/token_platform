@@ -7,6 +7,7 @@ export const session = reactive({
   capabilities: [],
   data_scope: null,
   requireVerifiedEmail: false,
+  mustChangePassword: false,
 })
 
 export function hasCap(code) {
@@ -24,6 +25,7 @@ export function applyIdentity(data) {
   session.capabilities = data?.capabilities || []
   session.data_scope = data?.data_scope || null
   session.requireVerifiedEmail = data?.require_verified_email === true
+  session.mustChangePassword = data?.must_change_password === true
 }
 
 export function clearSession() {
@@ -32,6 +34,7 @@ export function clearSession() {
   session.capabilities = []
   session.data_scope = null
   session.requireVerifiedEmail = false
+  session.mustChangePassword = false
 }
 
 export function scopeLabel() {

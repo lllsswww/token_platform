@@ -94,6 +94,7 @@ func TestAuthStatuses(t *testing.T) {
 		{"rotating", tokenstore.Record{TokenID: 1, TenantID: 1, Status: tokenstore.StatusRotating, RotateExpireAt: &future, TenantStatus: tokenstore.TenantActive}, "", http.StatusOK},
 		{"rotating-ended", tokenstore.Record{TokenID: 1, TenantID: 1, Status: tokenstore.StatusRotating, RotateExpireAt: &pastGrace, TenantStatus: tokenstore.TenantActive}, httperr.CodeTokenRevoked, http.StatusUnauthorized},
 		{"ok", tokenstore.Record{TokenID: 9, TenantID: 8, Status: tokenstore.StatusActive, TenantStatus: tokenstore.TenantActive}, "", http.StatusOK},
+		{"password-pending", tokenstore.Record{TokenID: 9, TenantID: 8, Status: tokenstore.StatusActive, TenantStatus: tokenstore.TenantActive, PasswordPending: true}, httperr.CodePasswordChangeRequired, http.StatusUnauthorized},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

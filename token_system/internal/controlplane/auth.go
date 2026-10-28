@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"token_system/internal/auth"
+	"token_system/internal/store"
 
 	"github.com/gin-gonic/gin"
 )
@@ -174,6 +175,7 @@ func (s *Server) login(c *gin.Context) {
 	}
 	method := strings.ToLower(strings.TrimSpace(in.Method))
 	var userID int64
+	var loginKey string
 	if method == "sms" {
 		id, ok := s.loginBySMS(c, in)
 		if !ok {
@@ -190,8 +192,17 @@ func (s *Server) login(c *gin.Context) {
 			}
 			name = phone
 		}
+		loginKey = passwordLoginKey(name)
+		if loginKey != "" && s.loginAttempts().blocked(c.Request.Context(), loginKey) {
+			failCode(c, http.StatusTooManyRequests, "too many login attempts", "LOGIN_LOCKED")
+			return
+		}
 		p, err := s.Auth.Authenticate(c.Request.Context(), name, in.Password)
 		if err != nil {
+			if loginKey != "" && s.loginAttempts().fail(c.Request.Context(), loginKey) {
+				failCode(c, http.StatusTooManyRequests, "too many login attempts", "LOGIN_LOCKED")
+				return
+			}
 			fail(c, http.StatusUnauthorized, "invalid credentials")
 			return
 		}
@@ -225,6 +236,9 @@ func (s *Server) login(c *gin.Context) {
 		return
 	}
 	setSessionCookie(c, sid, int(s.Sessions.TTL().Seconds()))
+	if loginKey != "" {
+		s.loginAttempts().reset(c.Request.Context(), loginKey)
+	}
 	ident.RequireVerifiedEmail = s.RequireVerifiedEmail
 	c.JSON(http.StatusOK, ident)
 }
@@ -256,6 +270,83 @@ func (s *Server) me(c *gin.Context) {
 	}
 	ident.RequireVerifiedEmail = s.RequireVerifiedEmail
 	c.JSON(http.StatusOK, ident)
+}
+
+type passwordChangeBody struct {
+	Current string `json:"current_password"`
+	Next    string `json:"new_password"`
+}
+
+func (s *Server) changePassword(c *gin.Context) {
+	ident, ok := identityFrom(c)
+	if !ok {
+		fail(c, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	if s.Store == nil {
+		fail(c, http.StatusServiceUnavailable, "password change unavailable")
+		return
+	}
+	var in passwordChangeBody
+	if err := c.ShouldBindJSON(&in); err != nil {
+		fail(c, http.StatusBadRequest, "invalid json")
+		return
+	}
+	if err := auth.CheckPassword(in.Next); err != nil {
+		fail(c, http.StatusBadRequest, err.Error())
+		return
+	}
+	if in.Next == in.Current {
+		fail(c, http.StatusBadRequest, "new password must differ")
+		return
+	}
+	user, err := s.Store.GetAdminUser(ident.User.ID)
+	if err != nil {
+		fail(c, http.StatusUnauthorized, "invalid credentials")
+		return
+	}
+	if !auth.VerifyPassword(user.PasswordHash, in.Current) {
+		fail(c, http.StatusUnauthorized, "invalid credentials")
+		return
+	}
+	hash, err := auth.HashPassword(in.Next)
+	if err != nil {
+		fail(c, http.StatusInternalServerError, "password change failed")
+		return
+	}
+	must := user.MustChangePassword
+	if must && s.Sessions != nil {
+		if err := s.Sessions.DeleteByUser(c.Request.Context(), ident.User.ID); err != nil {
+			fail(c, http.StatusInternalServerError, "password change failed")
+			return
+		}
+	}
+	if err := s.Store.SetPassword(ident.User.ID, hash, false); err != nil {
+		fail(c, http.StatusInternalServerError, "password change failed")
+		return
+	}
+	if hashes, err := s.Store.ListTokenHashesByUser(ident.User.ID); err == nil && s.Tokens != nil {
+		s.Tokens.DropMany(c.Request.Context(), hashes)
+	}
+	_ = s.Store.AppendAudit(store.AuditRow{
+		ActorUserID: ident.User.ID,
+		Action:      "auth.password",
+		TargetType:  "user",
+		TargetID:    strconv.FormatInt(ident.User.ID, 10),
+		Result:      "ok",
+	})
+	if must {
+		clearSessionCookie(c)
+		c.JSON(http.StatusOK, gin.H{"logged_out": true})
+		return
+	}
+	next, err := s.Auth.CurrentUser(c.Request.Context(), ident.User.ID)
+	if err != nil {
+		fail(c, http.StatusInternalServerError, "password change failed")
+		return
+	}
+	next.RequireVerifiedEmail = s.RequireVerifiedEmail
+	c.JSON(http.StatusOK, next)
 }
 
 func entryFromLoginFail(failTo string) string {
@@ -341,6 +432,32 @@ func (s *Server) requireLogin() gin.HandlerFunc {
 		}
 		c.Set(ctxIdentity, ident)
 		c.Next()
+	}
+}
+
+func (s *Server) blockUntilPasswordChanged() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		ident, ok := identityFrom(c)
+		if !ok || !ident.MustChangePassword || passwordChangeAllowed(c) {
+			c.Next()
+			return
+		}
+		c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
+			"error": "password change required",
+			"code":  "PASSWORD_CHANGE_REQUIRED",
+		})
+	}
+}
+
+func passwordChangeAllowed(c *gin.Context) bool {
+	path := c.Request.URL.Path
+	switch {
+	case c.Request.Method == http.MethodGet && path == "/api/v1/auth/me":
+		return true
+	case c.Request.Method == http.MethodPost && path == "/api/v1/auth/password":
+		return true
+	default:
+		return false
 	}
 }
 

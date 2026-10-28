@@ -242,3 +242,92 @@ func TestLoginRejectsCrossEntry(t *testing.T) {
 		t.Fatalf("missing entry status=%d body=%s", missing.Code, missing.Body.String())
 	}
 }
+
+func TestPasswordLoginLocksAfterFiveFailures(t *testing.T) {
+	ident := auth.Identity{
+		User:      auth.UserInfo{ID: 1, Name: "admin"},
+		Roles:     []string{"platform_admin"},
+		DataScope: auth.DataScope{Type: "platform"},
+	}
+	r := testCP(ident, "secret1")
+	for i := 0; i < 4; i++ {
+		w := doJSON(r, http.MethodPost, "/api/v1/auth/login", `{"name":"admin","password":"wrong","entry":"console"}`, nil)
+		if w.Code != http.StatusUnauthorized {
+			t.Fatalf("attempt %d status=%d body=%s", i+1, w.Code, w.Body.String())
+		}
+	}
+	locked := doJSON(r, http.MethodPost, "/api/v1/auth/login", `{"name":"admin","password":"wrong","entry":"console"}`, nil)
+	if locked.Code != http.StatusTooManyRequests || !strings.Contains(locked.Body.String(), "LOGIN_LOCKED") {
+		t.Fatalf("fifth status=%d body=%s", locked.Code, locked.Body.String())
+	}
+	still := doJSON(r, http.MethodPost, "/api/v1/auth/login", `{"name":"admin","password":"secret1","entry":"console"}`, nil)
+	if still.Code != http.StatusTooManyRequests {
+		t.Fatalf("locked success status=%d body=%s", still.Code, still.Body.String())
+	}
+
+	fresh := testCP(ident, "secret1")
+	for i := 0; i < 4; i++ {
+		w := doJSON(fresh, http.MethodPost, "/api/v1/auth/login", `{"name":"admin","password":"wrong","entry":"console"}`, nil)
+		if w.Code != http.StatusUnauthorized {
+			t.Fatalf("pre-success %d status=%d", i+1, w.Code)
+		}
+	}
+	ok := doJSON(fresh, http.MethodPost, "/api/v1/auth/login", `{"name":"admin","password":"secret1","entry":"console"}`, nil)
+	if ok.Code != http.StatusOK {
+		t.Fatalf("reset login status=%d body=%s", ok.Code, ok.Body.String())
+	}
+	again := doJSON(fresh, http.MethodPost, "/api/v1/auth/login", `{"name":"admin","password":"wrong","entry":"console"}`, nil)
+	if again.Code != http.StatusUnauthorized {
+		t.Fatalf("after reset status=%d body=%s", again.Code, again.Body.String())
+	}
+}
+
+func TestLoginAttemptWindowExpires(t *testing.T) {
+	g := newLoginAttemptGate(nil)
+	g.window = time.Millisecond
+	start := time.Unix(1_700_000_000, 0)
+	g.now = func() time.Time { return start }
+	ctx := context.Background()
+	for i := 0; i < loginFailLimit; i++ {
+		if !g.fail(ctx, "13800138000") && i == loginFailLimit-1 {
+			t.Fatal("fifth failure should lock")
+		}
+	}
+	if !g.blocked(ctx, "13800138000") {
+		t.Fatal("expected lock inside the window")
+	}
+	g.now = func() time.Time { return start.Add(2 * time.Millisecond) }
+	if g.blocked(ctx, "13800138000") {
+		t.Fatal("lock should end with the window")
+	}
+}
+
+func TestPasswordLoginKeyNormalizesPhone(t *testing.T) {
+	if passwordLoginKey("+86 138-0013-8000") != passwordLoginKey("13800138000") {
+		t.Fatal("phone login names must share one counter")
+	}
+	if passwordLoginKey("User@Example.com") != "user@example.com" {
+		t.Fatal("email login name is lowercased")
+	}
+}
+
+func TestPasswordChangeBlocksBusinessAPI(t *testing.T) {
+	tid := int64(9)
+	ident := auth.Identity{
+		User:               auth.UserInfo{ID: 4, Name: "staff@example.com"},
+		Roles:              []string{"tenant_user"},
+		Capabilities:       []string{"usage.read"},
+		DataScope:          auth.DataScope{Type: "tenant", TenantID: &tid, TenantKind: "enterprise"},
+		MustChangePassword: true,
+	}
+	r := testCP(ident, "secret1")
+	cks := loginEntry(t, r, ident.User.Name, "secret1", "portal")
+	me := doJSON(r, http.MethodGet, "/api/v1/auth/me", "", cks)
+	if me.Code != http.StatusOK || !strings.Contains(me.Body.String(), `"must_change_password":true`) {
+		t.Fatalf("me status=%d body=%s", me.Code, me.Body.String())
+	}
+	blocked := doJSON(r, http.MethodGet, "/api/v1/usage", "", cks)
+	if blocked.Code != http.StatusForbidden || !strings.Contains(blocked.Body.String(), "PASSWORD_CHANGE_REQUIRED") {
+		t.Fatalf("usage status=%d body=%s", blocked.Code, blocked.Body.String())
+	}
+}

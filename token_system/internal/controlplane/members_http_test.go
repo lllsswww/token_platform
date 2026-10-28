@@ -37,7 +37,7 @@ func TestCreateSubAccountRequiresMainAccount(t *testing.T) {
 	}
 }
 
-func TestCreateSubAccountValidatesPasswordBeforeStore(t *testing.T) {
+func TestCreateSubAccountValidatesPhoneAndName(t *testing.T) {
 	tid := int64(9)
 	main := auth.Identity{
 		User:         auth.UserInfo{ID: 4, Name: "root@example.com"},
@@ -47,21 +47,16 @@ func TestCreateSubAccountValidatesPasswordBeforeStore(t *testing.T) {
 	}
 	r := testCP(main, "secret1")
 	cks := loginEntry(t, r, "root@example.com", "secret1", "portal")
-	w := doJSON(r, http.MethodPost, "/api/v1/members/sub-accounts", `{"email":"new@example.com","password":"12345"}`, cks)
-	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "at least 6") {
-		t.Fatalf("short password status=%d body=%s", w.Code, w.Body.String())
+	ignored := doJSON(r, http.MethodPost, "/api/v1/members/sub-accounts", `{"display_name":"林夏","phone":"12345","password":"12345","email":"not-an-email"}`, cks)
+	if ignored.Code != http.StatusBadRequest || !strings.Contains(ignored.Body.String(), "invalid phone") {
+		t.Fatalf("phone status=%d body=%s", ignored.Code, ignored.Body.String())
 	}
-	bad := doJSON(r, http.MethodPost, "/api/v1/members/sub-accounts", `{"email":"not-an-email","password":"secret1"}`, cks)
-	if bad.Code != http.StatusBadRequest || !strings.Contains(bad.Body.String(), "invalid email") {
-		t.Fatalf("email status=%d body=%s", bad.Code, bad.Body.String())
-	}
-	longPass := strings.Repeat("密", 30)
-	long := doJSON(r, http.MethodPost, "/api/v1/members/sub-accounts", `{"email":"new@example.com","password":"`+longPass+`"}`, cks)
-	if long.Code != http.StatusBadRequest || !strings.Contains(long.Body.String(), "72 bytes") {
-		t.Fatalf("long password status=%d body=%s", long.Code, long.Body.String())
+	empty := doJSON(r, http.MethodPost, "/api/v1/members/sub-accounts", `{"display_name":"  ","phone":"13800138000"}`, cks)
+	if empty.Code != http.StatusBadRequest || !strings.Contains(empty.Body.String(), "display_name") {
+		t.Fatalf("empty name status=%d body=%s", empty.Code, empty.Body.String())
 	}
 	han := strings.Repeat("测", 129)
-	name := doJSON(r, http.MethodPost, "/api/v1/members/sub-accounts", `{"email":"new@example.com","password":"secret1","display_name":"`+han+`"}`, cks)
+	name := doJSON(r, http.MethodPost, "/api/v1/members/sub-accounts", `{"display_name":"`+han+`","phone":"13800138000"}`, cks)
 	if name.Code != http.StatusBadRequest || !strings.Contains(name.Body.String(), "display_name") {
 		t.Fatalf("display name status=%d body=%s", name.Code, name.Body.String())
 	}

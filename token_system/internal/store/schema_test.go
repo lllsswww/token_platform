@@ -434,7 +434,7 @@ func TestPhase19SSOTables(t *testing.T) {
 
 func TestPhase20PortalSchema(t *testing.T) {
 	user := tableDDL(schemaSQL, "admin_user")
-	for _, col := range []string{"email", "email_status", "signing_entity"} {
+	for _, col := range []string{"email", "email_status", "signing_entity", "must_change_password"} {
 		if !strings.Contains(user, col) {
 			t.Fatalf("admin_user missing %s", col)
 		}
@@ -454,6 +454,18 @@ func TestPhase20PortalSchema(t *testing.T) {
 	idem := tableDDL(schemaSQL, "idempotency_record")
 	if !strings.Contains(idem, "idem_type") {
 		t.Fatal("register idempotency needs idem_type")
+	}
+	invite := tableDDL(schemaSQL, "member_invite")
+	for _, col := range []string{"phone", "user_id", "revoked_at", "declined_at"} {
+		if !strings.Contains(invite, col) {
+			t.Fatalf("member_invite missing %s", col)
+		}
+	}
+	if !strings.Contains(invite, "email VARCHAR(255) NULL") {
+		t.Fatal("member_invite.email must be nullable")
+	}
+	if !strings.Contains(user, "pending_email") {
+		t.Fatal("admin_user.pending_email missing")
 	}
 }
 

@@ -13,6 +13,7 @@ const tokenSelectCols = `
 		t.id, t.tenant_id, n.name, n.status, t.user_id, t.name, t.token_hash, t.token_prefix,
 		t.status, t.expire_at, t.last_used_at, t.allowed_models, t.ip_allowlist, t.rotated_from_id,
 		t.rotate_expire_at, t.created_at, t.updated_at, t.revoked_at,
+		(SELECT IFNULL(NULLIF(ou.display_name, ''), IFNULL(ou.email, '')) FROM admin_user ou WHERE ou.id = t.user_id),
 		(SELECT p.token_hash FROM token p WHERE p.rotated_from_id = t.id OR t.rotated_from_id = p.id ORDER BY p.id DESC LIMIT 1)`
 
 type Token struct {
@@ -35,20 +36,22 @@ type Token struct {
 	CreatedAt      time.Time  `json:"created_at"`
 	UpdatedAt      time.Time  `json:"updated_at"`
 	RevokedAt      *time.Time `json:"revoked_at,omitempty"`
+	OwnerName      string     `json:"owner_name,omitempty"`
 }
 
 type TokenLookup struct {
-	TokenID        int64
-	TenantID       int64
-	UserID         int64
-	Status         string
-	ExpireAt       *time.Time
-	TenantStatus   string
-	TenantReason   string
-	CIDRs          []string
-	RotatePeerHash string
-	RotateExpireAt *time.Time
-	TokenPrefix    string
+	TokenID         int64
+	TenantID        int64
+	UserID          int64
+	Status          string
+	ExpireAt        *time.Time
+	TenantStatus    string
+	TenantReason    string
+	CIDRs           []string
+	RotatePeerHash  string
+	RotateExpireAt  *time.Time
+	TokenPrefix     string
+	PasswordPending bool
 }
 
 var tokenStatusFilter = map[string]struct{}{
@@ -301,13 +304,16 @@ func (s *Store) LookupByHash(hash string) (TokenLookup, error) {
 	var expire, rotateExp sql.NullTime
 	var cidrs sql.NullString
 	var peer sql.NullString
+	var pending int
 	err := s.DB.QueryRow(`
 		SELECT t.id, t.tenant_id, IFNULL(t.user_id, 0), t.status, t.expire_at, n.status, IFNULL(n.status_reason, ''), t.ip_allowlist, t.rotate_expire_at, t.token_prefix,
-		       (SELECT p.token_hash FROM token p WHERE p.rotated_from_id = t.id OR t.rotated_from_id = p.id ORDER BY p.id DESC LIMIT 1)
+		       (SELECT p.token_hash FROM token p WHERE p.rotated_from_id = t.id OR t.rotated_from_id = p.id ORDER BY p.id DESC LIMIT 1),
+		       IFNULL(au.must_change_password, 0)
 		FROM token t
 		JOIN tenant n ON n.id = t.tenant_id
+		LEFT JOIN admin_user au ON au.id = t.user_id
 		WHERE t.token_hash = ?`, hash).Scan(
-		&rec.TokenID, &rec.TenantID, &rec.UserID, &rec.Status, &expire, &rec.TenantStatus, &rec.TenantReason, &cidrs, &rotateExp, &rec.TokenPrefix, &peer)
+		&rec.TokenID, &rec.TenantID, &rec.UserID, &rec.Status, &expire, &rec.TenantStatus, &rec.TenantReason, &cidrs, &rotateExp, &rec.TokenPrefix, &peer, &pending)
 	if err != nil {
 		return TokenLookup{}, err
 	}
@@ -324,7 +330,25 @@ func (s *Store) LookupByHash(hash string) (TokenLookup, error) {
 	if peer.Valid {
 		rec.RotatePeerHash = peer.String
 	}
+	rec.PasswordPending = pending == 1
 	return rec, nil
+}
+
+func (s *Store) ListTokenHashesByUser(userID int64) ([]string, error) {
+	rows, err := s.DB.Query(`SELECT token_hash FROM token WHERE user_id = ?`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]string, 0)
+	for rows.Next() {
+		var h string
+		if err := rows.Scan(&h); err != nil {
+			return nil, err
+		}
+		out = append(out, h)
+	}
+	return out, rows.Err()
 }
 
 func (s *Store) ListTokenHashesByTenant(tenantID int64) ([]string, error) {
@@ -417,10 +441,10 @@ func scanToken(sc scanner) (Token, error) {
 	var tok Token
 	var userID, rotatedFrom sql.NullInt64
 	var expire, lastUsed, revoked, rotateExp sql.NullTime
-	var models, cidrs, peer sql.NullString
+	var models, cidrs, peer, owner sql.NullString
 	err := sc.Scan(
 		&tok.ID, &tok.TenantID, &tok.TenantName, &tok.TenantStatus, &userID, &tok.Name, &tok.TokenHash, &tok.TokenPrefix,
-		&tok.Status, &expire, &lastUsed, &models, &cidrs, &rotatedFrom, &rotateExp, &tok.CreatedAt, &tok.UpdatedAt, &revoked, &peer,
+		&tok.Status, &expire, &lastUsed, &models, &cidrs, &rotatedFrom, &rotateExp, &tok.CreatedAt, &tok.UpdatedAt, &revoked, &owner, &peer,
 	)
 	if err != nil {
 		return Token{}, err
@@ -441,6 +465,9 @@ func scanToken(sc scanner) (Token, error) {
 	tok.IPAllowlist = unmarshalModels(cidrs)
 	if peer.Valid {
 		tok.RotatePeerHash = peer.String
+	}
+	if owner.Valid {
+		tok.OwnerName = owner.String
 	}
 	return tok, nil
 }

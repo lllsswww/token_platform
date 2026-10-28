@@ -150,20 +150,22 @@ func (s *Store) joinByInvite(in MemberJoin) (MemberJoined, error) {
 	var email string
 	var expire time.Time
 	var consumed sql.NullTime
+	var targetUser int64
+	var revoked, declined sql.NullTime
 	err = tx.QueryRow(`
-		SELECT id, tenant_id, email, expire_at, consumed_at
-		FROM member_invite WHERE code_hash = ? FOR UPDATE`, in.InviteHash).Scan(&id, &tenantID, &email, &expire, &consumed)
+		SELECT id, tenant_id, IFNULL(email, ''), IFNULL(user_id, 0), expire_at, consumed_at, declined_at, revoked_at
+		FROM member_invite WHERE code_hash = ? FOR UPDATE`, in.InviteHash).Scan(&id, &tenantID, &email, &targetUser, &expire, &consumed, &declined, &revoked)
 	if errors.Is(err, sql.ErrNoRows) {
 		return MemberJoined{}, ErrInviteExpired
 	}
 	if err != nil {
 		return MemberJoined{}, err
 	}
-	if consumed.Valid {
-		return MemberJoined{}, ErrInviteUsed
+	if err := inviteClosedError(consumed, declined, revoked, expire); err != nil {
+		return MemberJoined{}, err
 	}
-	if !expire.After(time.Now()) {
-		return MemberJoined{}, ErrInviteExpired
+	if targetUser > 0 {
+		return MemberJoined{}, ErrInviteNeedsLogin
 	}
 	email = strings.ToLower(strings.TrimSpace(email))
 	if in.Email != "" && in.Email != email {
@@ -173,8 +175,14 @@ func (s *Store) joinByInvite(in MemberJoin) (MemberJoined, error) {
 	if err != nil {
 		return MemberJoined{}, err
 	}
-	if _, err := tx.Exec(`UPDATE member_invite SET consumed_at = CURRENT_TIMESTAMP(3) WHERE id = ?`, id); err != nil {
+	res, err := tx.Exec(`
+		UPDATE member_invite SET consumed_at = CURRENT_TIMESTAMP(3)
+		WHERE id = ? AND `+inviteStillOpen, id)
+	if err != nil {
 		return MemberJoined{}, err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return MemberJoined{}, inviteClosed(tx, id)
 	}
 	if err := tx.Commit(); err != nil {
 		return MemberJoined{}, err

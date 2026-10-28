@@ -60,6 +60,31 @@ export function isPlatformPreset(code) {
   return code === 'platform_admin' || code === 'operator' || code === 'ops' || code === 'ops_readonly'
 }
 
+const portalRoleNames = {
+  tenant_admin: '企业管理员',
+  tenant_user: '成员',
+  individual: '个人账号',
+  platform_admin: '平台管理员',
+  operator: '运营',
+  ops: '运维',
+  ops_readonly: '值班巡检',
+}
+
+export function portalRoleLabel(code) {
+  if (!code) return ''
+  return portalRoleNames[code] || hintFor(code).audience || code
+}
+
+const portalRoleOrder = ['tenant_admin', 'individual', 'tenant_user', 'platform_admin', 'operator', 'ops', 'ops_readonly']
+
+export function sessionRoleLabel(roles) {
+  const list = roles || []
+  for (const code of portalRoleOrder) {
+    if (list.includes(code)) return portalRoleLabel(code)
+  }
+  return list.length ? portalRoleLabel(list[0]) : ''
+}
+
 export function roleLabel(role) {
   if (!role) return ''
   return role.name || role.code || ''

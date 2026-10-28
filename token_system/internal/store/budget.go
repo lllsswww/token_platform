@@ -23,6 +23,7 @@ type SpendBudget struct {
 	Scope       string          `json:"scope"`
 	ScopeID     int64           `json:"scope_id"`
 	ScopeName   string          `json:"scope_name,omitempty"`
+	RoleCode    string          `json:"role_code,omitempty"`
 	Period      string          `json:"period"`
 	LimitAmount decimal.Decimal `json:"-"`
 	LimitStr    string          `json:"limit_amount"`
@@ -43,11 +44,13 @@ func (s *Store) ListSpendBudgets() ([]SpendBudget, error) {
 		         WHEN p.scope = 'member' THEN IFNULL(NULLIF(u.display_name, ''), IFNULL(u.name, ''))
 		         ELSE ''
 		       END AS scope_name,
+		       IFNULL(b.role_code, ''),
 		       IFNULL(uage.spent, 0)
 		FROM spend_budget p
 		LEFT JOIN tenant t ON p.scope = 'tenant' AND t.id = p.scope_id
 		LEFT JOIN token k ON p.scope = 'token' AND k.id = p.scope_id
 		LEFT JOIN admin_user u ON p.scope = 'member' AND u.id = p.scope_id
+		LEFT JOIN user_tenant_binding b ON p.scope = 'member' AND b.tenant_id = p.tenant_id AND b.user_id = p.scope_id
 		LEFT JOIN spend_budget_usage uage ON uage.budget_id = p.id AND uage.period_key = DATE_FORMAT(UTC_TIMESTAMP(), '%Y-%m')
 		ORDER BY FIELD(p.scope, 'tenant', 'token', 'member'), p.tenant_id, p.scope_id`)
 	if err != nil {
@@ -75,11 +78,13 @@ func (s *Store) GetSpendBudget(id int64) (SpendBudget, error) {
 		         WHEN p.scope = 'member' THEN IFNULL(NULLIF(u.display_name, ''), IFNULL(u.name, ''))
 		         ELSE ''
 		       END AS scope_name,
+		       IFNULL(b.role_code, ''),
 		       IFNULL(uage.spent, 0)
 		FROM spend_budget p
 		LEFT JOIN tenant t ON p.scope = 'tenant' AND t.id = p.scope_id
 		LEFT JOIN token k ON p.scope = 'token' AND k.id = p.scope_id
 		LEFT JOIN admin_user u ON p.scope = 'member' AND u.id = p.scope_id
+		LEFT JOIN user_tenant_binding b ON p.scope = 'member' AND b.tenant_id = p.tenant_id AND b.user_id = p.scope_id
 		LEFT JOIN spend_budget_usage uage ON uage.budget_id = p.id AND uage.period_key = DATE_FORMAT(UTC_TIMESTAMP(), '%Y-%m')
 		WHERE p.id = ?`, id), true)
 }
@@ -131,9 +136,9 @@ func (s *Store) DeleteSpendBudget(id int64) error {
 
 func scanSpendBudget(sc scanner, withSpent bool) (SpendBudget, error) {
 	var p SpendBudget
-	var limit, spent string
+	var limit, spent, roleCode string
 	var scopeName sql.NullString
-	dest := []any{&p.ID, &p.TenantID, &p.Scope, &p.ScopeID, &p.Period, &limit, &p.Action, &p.Status, &p.CreatedAt, &p.UpdatedAt, &scopeName}
+	dest := []any{&p.ID, &p.TenantID, &p.Scope, &p.ScopeID, &p.Period, &limit, &p.Action, &p.Status, &p.CreatedAt, &p.UpdatedAt, &scopeName, &roleCode}
 	if withSpent {
 		dest = append(dest, &spent)
 	}
@@ -145,6 +150,7 @@ func scanSpendBudget(sc scanner, withSpent bool) (SpendBudget, error) {
 	if scopeName.Valid {
 		p.ScopeName = scopeName.String
 	}
+	p.RoleCode = roleCode
 	if withSpent {
 		if strings.TrimSpace(spent) == "" {
 			spent = "0"

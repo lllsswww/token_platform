@@ -10,18 +10,19 @@ var ErrNotFound = errors.New("token not found")
 
 // Record is the cached / looked-up identity. Never includes plaintext.
 type Record struct {
-	TokenID        int64      `json:"token_id"`
-	TenantID       int64      `json:"tenant_id"`
-	UserID         int64      `json:"user_id,omitempty"`
-	Status         string     `json:"status"`
-	ExpireAt       *time.Time `json:"expire_at,omitempty"`
-	TenantStatus   string     `json:"tenant_status"`
-	TenantReason   string     `json:"tenant_reason,omitempty"`
-	CIDRs          []string   `json:"cidrs,omitempty"`
-	RotatePeerHash string     `json:"rotate_peer_hash,omitempty"`
-	RotateExpireAt *time.Time `json:"rotate_expire_at,omitempty"`
-	Blacklisted    bool       `json:"blacklisted,omitempty"`
-	TokenPrefix    string     `json:"token_prefix,omitempty"`
+	TokenID         int64      `json:"token_id"`
+	TenantID        int64      `json:"tenant_id"`
+	UserID          int64      `json:"user_id,omitempty"`
+	Status          string     `json:"status"`
+	ExpireAt        *time.Time `json:"expire_at,omitempty"`
+	TenantStatus    string     `json:"tenant_status"`
+	TenantReason    string     `json:"tenant_reason,omitempty"`
+	CIDRs           []string   `json:"cidrs,omitempty"`
+	RotatePeerHash  string     `json:"rotate_peer_hash,omitempty"`
+	RotateExpireAt  *time.Time `json:"rotate_expire_at,omitempty"`
+	Blacklisted     bool       `json:"blacklisted,omitempty"`
+	TokenPrefix     string     `json:"token_prefix,omitempty"`
+	PasswordPending bool       `json:"password_pending,omitempty"`
 }
 
 // Store is the gateway Auth dependency.

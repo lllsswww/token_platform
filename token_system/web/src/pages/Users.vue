@@ -99,7 +99,7 @@
         </tr>
         <tr v-for="item in items" :key="item.id">
           <td>{{ item.name }}</td>
-          <td class="muted">{{ item.email || '—' }} <span v-if="item.email_status" class="tiny">{{ item.email_status === 'verified' ? '已验证' : '未验证' }}</span></td>
+          <td class="muted">{{ item.email || '—' }} <span v-if="item.email_status" class="tiny">{{ emailStatusLabel(item.email_status) }}</span></td>
           <td class="muted">{{ sourceLabel(item.source) }}</td>
           <td><span class="badge" :class="item.status === 'active' ? 'on' : 'off'">{{ item.status === 'active' ? '启用' : '停用' }}</span></td>
           <td class="muted">{{ (item.roles || []).map((r) => r.name || r.code).join('、') || '—' }}</td>
@@ -119,7 +119,7 @@
         <thead><tr><th>邮箱</th><th>账号</th><th>绑定</th></tr></thead>
         <tbody>
           <tr v-for="m in members" :key="m.user_id">
-            <td>{{ m.email }}</td>
+            <td>{{ m.email || '未绑定' }}</td>
             <td>{{ accountKindLabel(m.account_kind, m.role_code) }}</td>
             <td>{{ m.status }}</td>
           </tr>
@@ -152,6 +152,13 @@ const form = reactive(emptyForm())
 
 function emptyForm() {
   return { id: null, name: '', password: '', status: 'active', source: 'local', role_ids: [], bindings: [] }
+}
+
+function emailStatusLabel(status) {
+  if (status === 'verified') return '已验证'
+  if (status === 'unverified') return '未验证'
+  if (status === 'unbound') return '未绑定'
+  return status
 }
 
 function sourceLabel(src) {

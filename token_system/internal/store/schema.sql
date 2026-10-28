@@ -109,6 +109,8 @@ CREATE TABLE IF NOT EXISTS admin_user (
   signing_entity VARCHAR(255) NULL,
   display_name VARCHAR(128) NULL,
   phone VARCHAR(20) NULL,
+  pending_email VARCHAR(255) NULL,
+  must_change_password TINYINT(1) NOT NULL DEFAULT 0,
   created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   UNIQUE KEY uk_admin_user_name (name),
   UNIQUE KEY uk_admin_user_idp (idp_id, idp_sub),
@@ -1036,13 +1038,18 @@ CREATE TABLE IF NOT EXISTS tenant_email_domain (
 CREATE TABLE IF NOT EXISTS member_invite (
   id BIGINT PRIMARY KEY AUTO_INCREMENT,
   tenant_id BIGINT NOT NULL,
-  email VARCHAR(255) NOT NULL,
+  email VARCHAR(255) NULL,
+  phone VARCHAR(32) NULL,
+  user_id BIGINT NULL,
   code_hash CHAR(64) NOT NULL,
   expire_at DATETIME(3) NOT NULL,
   consumed_at DATETIME(3) NULL,
+  declined_at DATETIME(3) NULL,
+  revoked_at DATETIME(3) NULL,
   created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   UNIQUE KEY uk_member_invite_hash (code_hash),
   INDEX idx_member_invite_email (email),
+  INDEX idx_member_invite_user (user_id),
   CONSTRAINT fk_member_invite_tenant FOREIGN KEY (tenant_id) REFERENCES tenant (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 

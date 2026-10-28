@@ -120,7 +120,8 @@ func readOnlyCodes() []string {
 
 func tenantUserCodes() []string {
 	return []string{
-		"token.read", "playground.execute", "usage.read", "quota.read", "budget.read",
+		"token.read", "token.issue", "token.revoke", "token.write",
+		"playground.execute", "usage.read", "quota.read", "budget.read",
 		"kb.read", "agent.read", "sku.read", "notify.read",
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -18,6 +19,14 @@ var ErrVerifyToken = errors.New("verify token invalid")
 var ErrEnterpriseEmail = errors.New("enterprise email")
 var ErrInviteExpired = errors.New("invite expired")
 var ErrInviteUsed = errors.New("invite used")
+var ErrInviteRevoked = errors.New("invite revoked")
+var ErrInviteNeedsLogin = errors.New("invite needs login")
+var ErrInviteNotYours = errors.New("invite not yours")
+var ErrInviteDeclined = errors.New("invite declined")
+var ErrSubAccountDeleteDenied = errors.New("sub account delete denied")
+var ErrBindingHeld = errors.New("binding held")
+var ErrAlreadyMember = errors.New("already member")
+var ErrInviteTargetMissing = errors.New("invite target missing")
 var ErrDomainUnverified = errors.New("domain unverified")
 var ErrDomainConflict = errors.New("domain conflict")
 var ErrDisplayName = errors.New("display name required")
@@ -231,7 +240,26 @@ func (s *Store) ConsumeEmailVerify(tokenHash string) error {
 	if consumed.Valid || !expire.After(time.Now()) {
 		return ErrVerifyToken
 	}
-	if _, err := tx.Exec(`UPDATE admin_user SET email_status = 'verified' WHERE id = ?`, userID); err != nil {
+	var pending sql.NullString
+	if err := tx.QueryRow(`SELECT pending_email FROM admin_user WHERE id = ? FOR UPDATE`, userID).Scan(&pending); err != nil {
+		return err
+	}
+	if pending.Valid && strings.TrimSpace(pending.String) != "" {
+		next := strings.TrimSpace(pending.String)
+		var other int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM admin_user WHERE id <> ? AND email = ?`, userID, next).Scan(&other); err != nil {
+			return err
+		}
+		if other > 0 {
+			return ErrEmailTaken
+		}
+		if _, err := tx.Exec(`UPDATE admin_user SET email = ?, email_status = 'verified', pending_email = NULL WHERE id = ?`, next, userID); err != nil {
+			if isDupErr(err) {
+				return ErrEmailTaken
+			}
+			return err
+		}
+	} else if _, err := tx.Exec(`UPDATE admin_user SET email_status = 'verified', pending_email = NULL WHERE id = ?`, userID); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`
@@ -239,4 +267,61 @@ func (s *Store) ConsumeEmailVerify(tokenHash string) error {
 		return err
 	}
 	return tx.Commit()
+}
+
+// StageEnterpriseEmail keeps a verified address until the new code is consumed.
+// A first bind, or a bind that is still unverified, writes the address immediately.
+func (s *Store) StageEnterpriseEmail(userID int64, email string) (pending bool, err error) {
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var current, status string
+	if err := tx.QueryRow(`
+		SELECT IFNULL(email, ''), IFNULL(email_status, '') FROM admin_user WHERE id = ? FOR UPDATE`, userID).
+		Scan(&current, &status); err != nil {
+		return false, err
+	}
+	var other int
+	if err := tx.QueryRow(`
+		SELECT COUNT(*) FROM admin_user WHERE id <> ? AND (email = ? OR pending_email = ?)`, userID, email, email).Scan(&other); err != nil {
+		return false, err
+	}
+	if other > 0 {
+		return false, ErrEmailTaken
+	}
+	if status == "verified" && strings.TrimSpace(current) != "" {
+		if _, err := tx.Exec(`UPDATE admin_user SET pending_email = ? WHERE id = ?`, email, userID); err != nil {
+			return false, err
+		}
+		if err := tx.Commit(); err != nil {
+			return false, err
+		}
+		return true, nil
+	}
+	if _, err := tx.Exec(`
+		UPDATE admin_user SET email = ?, email_status = 'unverified', pending_email = NULL WHERE id = ?`, email, userID); err != nil {
+		if isDupErr(err) {
+			return false, ErrEmailTaken
+		}
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return false, nil
+}
+
+func (s *Store) TenantOwnsVerifiedDomain(tenantID int64, email string) (bool, error) {
+	at := strings.LastIndex(email, "@")
+	if at < 0 || at == len(email)-1 {
+		return false, nil
+	}
+	domain := email[at+1:]
+	var n int
+	err := s.DB.QueryRow(`
+		SELECT COUNT(*) FROM tenant_email_domain
+		WHERE tenant_id = ? AND domain = ? AND status = 'verified'`, tenantID, domain).Scan(&n)
+	return n > 0, err
 }

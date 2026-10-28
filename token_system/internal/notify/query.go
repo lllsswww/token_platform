@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -20,6 +21,7 @@ type InboxItem struct {
 	Summary   string          `json:"summary"`
 	Detail    []string        `json:"detail,omitempty"`
 	Action    *Action         `json:"action,omitempty"`
+	InviteID  int64           `json:"invite_id,omitempty"`
 	Payload   json.RawMessage `json:"payload,omitempty"`
 	ReadAt    string          `json:"read_at,omitempty"`
 	CreatedAt string          `json:"created_at"`
@@ -91,6 +93,7 @@ func (s *Service) ListInbox(ctx context.Context, userID, tenantID int64, f ListF
 		}
 		s.backfillTitle(ctx, &item, payload)
 		item.Detail = DetailLines(item.Type, payload)
+		item.InviteID = InviteID(payload)
 		page.Items = append(page.Items, item)
 	}
 	if err := rows.Err(); err != nil {
@@ -126,6 +129,7 @@ func (s *Service) ListAdmin(ctx context.Context, tenantID int64, f ListFilter) (
 			return page, err
 		}
 		s.backfillTitle(ctx, &item, payload)
+		item.InviteID = InviteID(payload)
 		if len(payload) > 0 {
 			item.Payload = json.RawMessage(payload)
 		}
@@ -211,6 +215,19 @@ func (s *Service) backfillTitle(ctx context.Context, item *InboxItem, payload []
 	_, _ = s.DB.ExecContext(ctx, `
 		UPDATE notify_event SET title = ?, summary = ?
 		WHERE id = ? AND (title IS NULL OR title = '')`, item.Title, item.Summary, item.EventID)
+}
+
+func (s *Service) MarkInviteRead(ctx context.Context, userID, inviteID int64) error {
+	if s == nil || s.DB == nil || userID <= 0 || inviteID <= 0 {
+		return nil
+	}
+	_, err := s.DB.ExecContext(ctx, `
+		UPDATE notify_inbox i
+		JOIN notify_event e ON e.id = i.event_id
+		SET i.read_at = ?
+		WHERE i.user_id = ? AND e.dedup_key = ? AND e.type = ? AND i.read_at IS NULL`,
+		s.now(), userID, "invite:"+strconv.FormatInt(inviteID, 10), TypeInvite)
+	return err
 }
 
 func (s *Service) MarkRead(ctx context.Context, userID, tenantID, inboxID int64) error {

@@ -15,6 +15,9 @@ async function request(path, opts = {}) {
     err.status = res.status
     err.code = typeof data.code === 'string' ? data.code : ''
     const publicAuth = ['/api/v1/auth/login', '/api/v1/auth/register', '/api/v1/auth/phone/status', '/api/v1/auth/sms/send', '/api/v1/auth/verify-email', '/api/v1/auth/me', '/api/v1/auth/methods']
+    if (data.code === 'PASSWORD_CHANGE_REQUIRED') {
+      window.dispatchEvent(new CustomEvent('cp:password-required'))
+    }
     const sessionEnded = res.status === 401 || data.code === 'ACCOUNT_DISABLED' || data.code === 'MEMBER_PENDING'
     if (sessionEnded && !publicAuth.includes(path)) {
       window.dispatchEvent(new CustomEvent('cp:unauthorized', { detail: data.code || '' }))
@@ -33,10 +36,18 @@ export const api = {
   resendVerify: () => request('/api/v1/auth/verify-email/resend', { method: 'POST', body: '{}' }),
   logout: () => request('/api/v1/auth/logout', { method: 'POST' }),
   me: () => request('/api/v1/auth/me'),
+  changePassword: (body) => request('/api/v1/auth/password', { method: 'POST', body: JSON.stringify(body) }),
   authMethods: (entry) => request('/api/v1/auth/methods' + (entry ? `?entry=${encodeURIComponent(entry)}` : '')),
   listMembers: (tenantId) => request('/api/v1/members' + (tenantId ? `?tenant_id=${encodeURIComponent(tenantId)}` : '')),
   createSubAccount: (body) => request('/api/v1/members/sub-accounts', { method: 'POST', body: JSON.stringify(body) }),
+  deleteSubAccount: (id) => request(`/api/v1/members/sub-accounts/${id}`, { method: 'DELETE' }),
   inviteMember: (body) => request('/api/v1/members/invites', { method: 'POST', body: JSON.stringify(body) }),
+  listInvites: () => request('/api/v1/members/invites'),
+  revokeInvite: (id) => request(`/api/v1/members/invites/${id}/revoke`, { method: 'POST', body: '{}' }),
+  listMyInvites: () => request('/api/v1/me/invites'),
+  acceptInvite: (body) => request('/api/v1/me/invites/accept', { method: 'POST', body: JSON.stringify(body) }),
+  declineInvite: (body) => request('/api/v1/me/invites/decline', { method: 'POST', body: JSON.stringify(body) }),
+  bindEnterpriseEmail: (email) => request('/api/v1/me/enterprise-email', { method: 'POST', body: JSON.stringify({ email }) }),
   setMemberStatus: (id, body) => request(`/api/v1/members/${id}/status`, { method: 'POST', body: JSON.stringify(body) }),
   listEmailDomains: () => request('/api/v1/email-domains'),
   createEmailDomain: (body) => request('/api/v1/email-domains', { method: 'POST', body: JSON.stringify(body) }),
@@ -141,6 +152,7 @@ export const api = {
   admissionMeta: () => request('/api/v1/admission/meta'),
   getCounters: (qs) => request(`/api/v1/counters${qs ? '?' + qs : ''}`),
   listUsage: (qs) => request(`/api/v1/usage${qs ? '?' + qs : ''}`),
+  listMemberUsage: (qs) => request(`/api/v1/usage/members${qs ? '?' + qs : ''}`),
   getUsage: (id) => request(`/api/v1/usage/${encodeURIComponent(id)}`),
   meteringPipeline: () => request('/api/v1/metering/pipeline'),
   listMeteringRecords: (qs) => request(`/api/v1/metering/records${qs ? '?' + qs : ''}`),

@@ -17,6 +17,7 @@ const (
 	TypeRestored        = "billing.restored"
 	TypeRecharge        = "recharge.confirmed"
 	TypeKYC             = "kyc.decided"
+	TypeInvite          = "member.invite"
 	ChannelInbox        = "inbox"
 	ChannelEmail        = "email"
 	ChannelFeishu       = "feishu"
@@ -74,7 +75,7 @@ type fanout struct {
 func KnownTypes() []string {
 	return []string{
 		TypeQuota, TypeGrace, TypeSuspended, TypeBillIssued, TypeRestored, TypeRecharge,
-		TypeProvisionFailed, TypeKYC,
+		TypeProvisionFailed, TypeKYC, TypeInvite,
 	}
 }
 
@@ -84,7 +85,7 @@ func ToggleChannels() []string {
 
 func knownType(typ string) bool {
 	switch typ {
-	case TypeQuota, TypeGrace, TypeSuspended, TypeProvisionFailed, TypeBillIssued, TypeRestored, TypeRecharge, TypeKYC:
+	case TypeQuota, TypeGrace, TypeSuspended, TypeProvisionFailed, TypeBillIssued, TypeRestored, TypeRecharge, TypeKYC, TypeInvite:
 		return true
 	default:
 		return false
@@ -250,6 +251,22 @@ func ProvisionEvent(tenantID int64, provisioningID, orderNo, reason string) (Eve
 	}, true
 }
 
+func InviteEvent(inboxTenantID, inviteID int64, tenantName string) (Event, bool) {
+	if inboxTenantID <= 0 || inviteID <= 0 {
+		return Event{}, false
+	}
+	raw, _ := json.Marshal(map[string]any{
+		"tenant_name": strings.TrimSpace(tenantName),
+		"invite_id":   inviteID,
+	})
+	return Event{
+		Type:     TypeInvite,
+		TenantID: inboxTenantID,
+		DedupKey: fmt.Sprintf("invite:%d", inviteID),
+		Payload:  raw,
+	}, true
+}
+
 func validEvent(ev Event) bool {
 	if !knownType(ev.Type) || ev.TenantID <= 0 {
 		return false
@@ -310,6 +327,8 @@ func TypeLabel(typ string) string {
 		return "充值已到账"
 	case TypeKYC:
 		return "认证审核结果"
+	case TypeInvite:
+		return "成员邀请"
 	default:
 		return typ
 	}
@@ -323,7 +342,7 @@ func CategoryOf(typ string) string {
 		return CategoryBilling
 	case TypeProvisionFailed:
 		return CategoryProvision
-	case TypeKYC:
+	case TypeKYC, TypeInvite:
 		return CategoryAccount
 	default:
 		return ""
@@ -394,6 +413,8 @@ func actionFor(typ string) (Action, bool) {
 		return Action{Label: "查看开通", Path: "/provisioning", Cap: "provisioning.read"}, true
 	case TypeKYC:
 		return Action{Label: "查看认证", Path: "/kyc", Cap: "kyc.read"}, true
+	case TypeInvite:
+		return Action{Label: "查看邀请", Path: "/account/invites", Cap: "notify.read"}, true
 	default:
 		return Action{}, false
 	}
@@ -502,6 +523,13 @@ func Present(typ string, payload []byte) (title, summary string) {
 			title = "认证已通过"
 			summary = "认证申请已通过。"
 		}
+	case TypeInvite:
+		title = "是否加入团队？"
+		name := str(m["tenant_name"])
+		if name == "" {
+			name = "企业"
+		}
+		summary = fmt.Sprintf("「%s」邀请你加入。选「是」会成为该企业子账号，费用记在企业主账号；选「否」留在当前账号。", name)
 	default:
 		title = typ
 		summary = strings.TrimSpace(string(payload))
@@ -546,13 +574,33 @@ func DetailLines(typ string, payload []byte) []string {
 		} else {
 			add("结果", "通过")
 		}
+	case TypeInvite:
+		add("企业", str(m["tenant_name"]))
 	}
 	return lines
 }
 
 func NoticeText(typ string, payload []byte) (subject, body string) {
 	title, summary := Present(typ, payload)
-	return title, summary + "\n\n此邮件只通知账户事件。"
+	body = summary + "\n\n此邮件只通知账户事件。"
+	if typ == TypeInvite {
+		body = summary + "\n\n请登录后在通知里选择是否加入。\n\n此邮件只通知账户事件。"
+	}
+	return title, body
+}
+
+func InviteID(payload []byte) int64 {
+	var m map[string]any
+	if err := json.Unmarshal(payload, &m); err != nil {
+		return 0
+	}
+	switch n := m["invite_id"].(type) {
+	case float64:
+		if n > 0 {
+			return int64(n)
+		}
+	}
+	return 0
 }
 
 func num(v any) int64 {

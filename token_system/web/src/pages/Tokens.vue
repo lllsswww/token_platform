@@ -34,9 +34,12 @@
         </div>
         <div v-if="canAssign">
           <label>分配给</label>
-          <select v-model="form.user_id" :disabled="!!form.id">
-            <option v-for="m in members" :key="m.user_id" :value="m.user_id">{{ m.email || m.display_name || m.user_id }}</option>
+          <select v-model="form.user_id" :disabled="!!form.id" required>
+            <option value="" disabled>请选择</option>
+            <option value="shared">共享 Key（不计入任何成员上限）</option>
+            <option v-for="m in members" :key="m.user_id" :value="String(m.user_id)">{{ m.email || m.display_name || m.user_id }}</option>
           </select>
+          <p class="muted tiny">指定持有人后，调用计入该成员的月上限。共享 Key 不计入任何成员上限。</p>
         </div>
         <div v-if="canPickTenant">
           <label>归属租户</label>
@@ -63,6 +66,7 @@
           <input v-model="form.ip_allowlist_text" placeholder="10.0.0.0/8, 192.168.1.1" />
           <p class="muted tiny">逗号分隔。未命中返回 403 IP_NOT_ALLOWED。不要按租户写免检。</p>
         </div>
+        <p v-if="portal && canIssue && !canAssign" class="muted tiny" style="grid-column: 1 / -1;">这把 Key 只属于当前账号，费用记在企业账单上。</p>
       </div>
       <div class="actions" style="margin-top: 14px;">
         <button class="btn secondary" type="button" @click="editing = false">取消</button>
@@ -96,7 +100,7 @@
           </td>
           <td><span class="badge" :class="statusClass(item.status)">{{ statusLabel(item.status) }}</span></td>
           <td>{{ item.tenant_name }}</td>
-          <td class="mono muted">{{ item.user_id || '—' }}</td>
+          <td>{{ holderLabel(item) }}</td>
           <td class="muted">{{ cidrText(item) }}</td>
           <td class="muted">{{ modelText(item) }}</td>
           <td class="muted">{{ formatTime(item.expire_at) }}</td>
@@ -105,7 +109,7 @@
             <button v-if="canWrite && canFreeze(item)" class="btn link" type="button" @click="freeze(item)">冻结</button>
             <button v-if="canWrite && item.status === 'frozen'" class="btn link" type="button" @click="unfreeze(item)">解冻</button>
             <button v-if="canWrite && canRotate(item)" class="btn link" type="button" @click="rotate(item)">轮换</button>
-            <button v-if="canWrite && canBlacklist(item)" class="btn link" type="button" @click="blacklist(item)">拉黑</button>
+            <button v-if="canWrite && canBlacklist(item) && !ownKeysOnly" class="btn link" type="button" @click="blacklist(item)">拉黑</button>
             <button v-if="canRevoke && item.status !== 'revoked'" class="btn link" type="button" @click="revoke(item)">吊销</button>
             <span v-if="item.status === 'revoked'" class="muted">—</span>
           </td>
@@ -135,6 +139,7 @@ const canIssue = computed(() => hasCap('token.issue'))
 const canWrite = computed(() => hasCap('token.write'))
 const canPickTenant = computed(() => hasCap('tenant.read') && session.data_scope?.type !== 'tenant')
 const canAssign = computed(() => hasCap('member.read') && hasCap('token.issue'))
+const ownKeysOnly = computed(() => portal.value && !canAssign.value)
 const members = ref([])
 const canOperate = computed(() => canRevoke.value || canIssue.value || canWrite.value)
 const portal = computed(() => session.data_scope?.type === 'tenant')
@@ -142,7 +147,7 @@ const form = reactive({
   id: null,
   name: '',
   tenant_id: 0,
-  user_id: 0,
+  user_id: '',
   expire_at: '',
   status: 'active',
   allowed_models_text: '',
@@ -169,6 +174,11 @@ function cidrText(item) {
   const list = item.ip_allowlist || []
   if (!list.length) return '不限制'
   return list.join(', ')
+}
+
+function holderLabel(item) {
+  if (!item.user_id) return '未分配 · 不计入成员上限'
+  return item.owner_name || `用户 #${item.user_id}`
 }
 
 function statusLabel(status) {
@@ -258,6 +268,7 @@ function startCreate() {
     id: null,
     name: '',
     tenant_id: canPickTenant.value ? (tenants.value[0]?.id || 0) : Number(session.data_scope?.tenant_id || 0),
+    user_id: '',
     expire_at: '',
     status: 'active',
     allowed_models_text: '',
@@ -300,13 +311,20 @@ async function save() {
     const body = {
       name: form.name,
       tenant_id: form.tenant_id,
-      user_id: form.user_id || undefined,
       status: form.status,
       expire_at: form.expire_at
         ? (form.expire_at.length === 16 ? form.expire_at + ':00' : form.expire_at)
         : '',
       allowed_models: parseList(form.allowed_models_text),
       ip_allowlist: parseList(form.ip_allowlist_text),
+    }
+    if (canAssign.value) {
+      if (!form.user_id) {
+        error.value = '请选择持有人，或选择共享 Key'
+        return
+      }
+      if (form.user_id === 'shared') body.shared = true
+      else body.user_id = Number(form.user_id)
     }
     const data = await api.createToken(body)
     editing.value = false

@@ -31,9 +31,18 @@ func TestMemorySession(t *testing.T) {
 	if err != nil || id != 7 {
 		t.Fatalf("got id=%d err=%v", id, err)
 	}
-	_ = s.Delete(context.Background(), sid)
+	other, err := s.Create(context.Background(), 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteByUser(context.Background(), 7); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := s.Get(context.Background(), sid); err != ErrNoSession {
-		t.Fatalf("expected ErrNoSession, got %v", err)
+		t.Fatalf("expected user sessions revoked, got %v", err)
+	}
+	if _, err := s.Get(context.Background(), other); err != ErrNoSession {
+		t.Fatalf("expected every session revoked, got %v", err)
 	}
 }
 

@@ -69,7 +69,8 @@ func (s *Server) setMemberStatus(c *gin.Context) {
 		fail(c, http.StatusBadRequest, "invalid json")
 		return
 	}
-	if err := s.Store.SetMemberStatus(tenantID, userID, strings.TrimSpace(in.Status)); err != nil {
+	out, err := s.Store.SetMemberStatus(tenantID, userID, strings.TrimSpace(in.Status))
+	if err != nil {
 		if errors.Is(err, store.ErrMixedIdentity) {
 			fail(c, http.StatusConflict, "mixed identity")
 			return
@@ -81,17 +82,29 @@ func (s *Server) setMemberStatus(c *gin.Context) {
 		fail(c, http.StatusBadRequest, err.Error())
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"status": in.Status})
+	if s.Tokens != nil {
+		s.Tokens.DropMany(c.Request.Context(), out.TokenHashes)
+	}
+	if ident, ok := identityFrom(c); ok {
+		_ = s.Store.AppendAudit(store.AuditRow{
+			ActorUserID: ident.User.ID,
+			Action:      "member.status",
+			TargetType:  "user",
+			TargetID:    strconv.FormatInt(userID, 10),
+			Result:      "ok",
+		})
+	}
+	c.JSON(http.StatusOK, out)
 }
 
 type inviteBody struct {
-	Email string `json:"email"`
+	Phone  string `json:"phone"`
+	Target string `json:"target"`
 }
 
 type subAccountBody struct {
-	Email       string `json:"email"`
 	DisplayName string `json:"display_name"`
-	Password    string `json:"password"`
+	Phone       string `json:"phone"`
 }
 
 func (s *Server) createSubAccount(c *gin.Context) {
@@ -114,18 +127,18 @@ func (s *Server) createSubAccount(c *gin.Context) {
 		fail(c, http.StatusBadRequest, "invalid json")
 		return
 	}
-	email, err := normalizeEmail(in.Email)
+	phone, err := auth.NormalizePhone(in.Phone)
 	if err != nil {
-		fail(c, http.StatusBadRequest, "invalid email")
-		return
-	}
-	if err := auth.CheckPassword(in.Password); err != nil {
-		fail(c, http.StatusBadRequest, err.Error())
+		fail(c, http.StatusBadRequest, "invalid phone")
 		return
 	}
 	displayName, err := store.NormalizeDisplayName(in.DisplayName)
 	if err != nil {
 		fail(c, http.StatusBadRequest, "display_name is too long")
+		return
+	}
+	if displayName == "" {
+		fail(c, http.StatusBadRequest, "display_name is required")
 		return
 	}
 	ten, err := s.Store.GetTenant(tenantID)
@@ -137,16 +150,18 @@ func (s *Server) createSubAccount(c *gin.Context) {
 		failCode(c, http.StatusForbidden, "personal tenant cannot create sub accounts", "SUB_ACCOUNT_DENIED")
 		return
 	}
-	hash, err := auth.HashPassword(in.Password)
+	hash, err := auth.HashPassword(auth.InitialPassword)
 	if err != nil {
 		fail(c, http.StatusInternalServerError, "create failed")
 		return
 	}
-	row, err := s.Store.CreateSubAccount(tenantID, email, displayName, hash)
+	row, err := s.Store.CreateSubAccount(tenantID, phone, displayName, hash)
 	if err != nil {
 		switch {
-		case errors.Is(err, store.ErrEmailTaken):
-			failCode(c, http.StatusConflict, "email already registered", "EMAIL_TAKEN")
+		case errors.Is(err, store.ErrPhoneTaken):
+			failCode(c, http.StatusConflict, "phone already registered", "PHONE_TAKEN")
+		case errors.Is(err, store.ErrDisplayName):
+			fail(c, http.StatusBadRequest, "display_name is required")
 		case errors.Is(err, store.ErrSubAccountDenied):
 			failCode(c, http.StatusForbidden, "personal tenant cannot create sub accounts", "SUB_ACCOUNT_DENIED")
 		case errors.Is(err, store.ErrMainAccountRequired):
@@ -168,7 +183,53 @@ func (s *Server) createSubAccount(c *gin.Context) {
 	c.JSON(http.StatusCreated, row)
 }
 
+func (s *Server) deleteSubAccount(c *gin.Context) {
+	ident, ok := identityFrom(c)
+	if !ok {
+		fail(c, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	if !hasRole(ident, "tenant_admin") {
+		failCode(c, http.StatusForbidden, "main account required", "MAIN_ACCOUNT_REQUIRED")
+		return
+	}
+	tenantID, scoped := ident.TenantScoped()
+	if !scoped {
+		fail(c, http.StatusForbidden, "tenant session required")
+		return
+	}
+	userID, ok := pathID(c)
+	if !ok {
+		return
+	}
+	if s.Store == nil {
+		fail(c, http.StatusServiceUnavailable, "delete failed")
+		return
+	}
+	hashes, err := s.Store.DeleteUnreadySubAccount(tenantID, userID)
+	if err != nil {
+		switch {
+		case errors.Is(err, store.ErrSubAccountDeleteDenied):
+			failCode(c, http.StatusConflict, "sub account cannot be deleted", "SUB_ACCOUNT_DELETE_DENIED")
+		case errors.Is(err, sql.ErrNoRows):
+			fail(c, http.StatusNotFound, "not found")
+		default:
+			fail(c, http.StatusInternalServerError, err.Error())
+		}
+		return
+	}
+	if s.Tokens != nil {
+		s.Tokens.DropMany(c.Request.Context(), hashes)
+	}
+	c.JSON(http.StatusOK, gin.H{"status": "deleted"})
+}
+
 func (s *Server) inviteMember(c *gin.Context) {
+	_, ok := identityFrom(c)
+	if !ok {
+		fail(c, http.StatusUnauthorized, "unauthorized")
+		return
+	}
 	tenantID, scoped := s.scopeTenantID(c)
 	if !scoped {
 		fail(c, http.StatusForbidden, "tenant session required")
@@ -188,9 +249,35 @@ func (s *Server) inviteMember(c *gin.Context) {
 		fail(c, http.StatusBadRequest, "invalid json")
 		return
 	}
-	email, err := normalizeEmail(in.Email)
+	rawPhone := strings.TrimSpace(in.Phone)
+	if rawPhone == "" {
+		rawPhone = strings.TrimSpace(in.Target)
+	}
+	phone, err := auth.NormalizePhone(rawPhone)
 	if err != nil {
-		fail(c, http.StatusBadRequest, "invalid email")
+		fail(c, http.StatusBadRequest, "invalid phone")
+		return
+	}
+	user, err := s.Store.GetAdminUserByPhone(phone)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			failCode(c, http.StatusNotFound, "phone is not a portal account", "INVITE_TARGET_MISSING")
+			return
+		}
+		fail(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if err := s.gateInviteUser(user.ID, tenantID); err != nil {
+		s.failInvite(c, err)
+		return
+	}
+	open, err := s.Store.OpenInviteExists(tenantID, user.ID, "", phone)
+	if err != nil {
+		fail(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if open {
+		failCode(c, http.StatusConflict, "invite already open", "INVITE_OPEN")
 		return
 	}
 	plain, err := newVerifyToken()
@@ -198,11 +285,24 @@ func (s *Server) inviteMember(c *gin.Context) {
 		fail(c, http.StatusInternalServerError, "invite failed")
 		return
 	}
-	if err := s.Store.CreateInvite(tenantID, email, store.HashSecret(plain), time.Now().Add(7*24*time.Hour)); err != nil {
+	id, err := s.Store.InsertInvite(store.InviteDraft{
+		TenantID: tenantID,
+		Phone:    phone,
+		UserID:   user.ID,
+		CodeHash: store.HashSecret(plain),
+		Expire:   time.Now().Add(7 * 24 * time.Hour),
+	})
+	if err != nil {
 		fail(c, http.StatusInternalServerError, err.Error())
 		return
 	}
-	body := gin.H{"email": email, "expire_in": "168h"}
+	s.deliverInvite(c, ten, id, user)
+	body := gin.H{
+		"id":        id,
+		"phone":     phone,
+		"existing":  true,
+		"expire_in": "168h",
+	}
 	if s.ExposeVerifyToken {
 		body["invite"] = plain
 	}

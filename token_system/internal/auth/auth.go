@@ -34,6 +34,7 @@ type Identity struct {
 	DataScope            DataScope `json:"data_scope"`
 	IdP                  string    `json:"idp,omitempty"`
 	RequireVerifiedEmail bool      `json:"require_verified_email,omitempty"`
+	MustChangePassword   bool      `json:"must_change_password,omitempty"`
 }
 
 func (id Identity) Has(code string) bool {
@@ -105,16 +106,17 @@ type SSO interface {
 }
 
 type UserRow struct {
-	ID            int64
-	Name          string
-	PasswordHash  string
-	Status        string
-	Email         string
-	EmailStatus   string
-	Phone         string
-	SigningEntity string
-	IdPID         *int64
-	IdPSub        string
+	ID                 int64
+	Name               string
+	PasswordHash       string
+	Status             string
+	Email              string
+	EmailStatus        string
+	Phone              string
+	SigningEntity      string
+	IdPID              *int64
+	IdPSub             string
+	MustChangePassword bool
 }
 
 type RoleRow struct {

@@ -149,6 +149,70 @@ func (s *Service) Emit(ctx context.Context, ev Event) (err error) {
 	return tx.Commit()
 }
 
+// EmitTo writes the event for the given people. emailOn is the inviting tenant's mail switch.
+// A recipient with no user id still gets an email delivery when an address is present.
+func (s *Service) EmitTo(ctx context.Context, ev Event, people []Recipient, emailOn bool) (err error) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			err = errors.New("notify emit failed")
+			log.Printf("notify emit panic: %v", rec)
+		}
+	}()
+	if s == nil || s.DB == nil || !validEvent(ev) {
+		return nil
+	}
+	if len(ev.Payload) == 0 {
+		ev.Payload = []byte("{}")
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	title, summary := Present(ev.Type, ev.Payload)
+	res, err := tx.ExecContext(ctx, `
+		INSERT IGNORE INTO notify_event (tenant_id, type, dedup_key, payload, title, summary)
+		VALUES (?, ?, ?, ?, ?, ?)`, ev.TenantID, ev.Type, ev.DedupKey, []byte(ev.Payload), title, summary)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return tx.Commit()
+	}
+	eventID, err := res.LastInsertId()
+	if err != nil || eventID <= 0 {
+		return errors.New("notify event id missing")
+	}
+	for _, p := range people {
+		if p.UserID > 0 {
+			if _, err := tx.ExecContext(ctx, `
+				INSERT IGNORE INTO notify_inbox (user_id, event_id) VALUES (?, ?)`, p.UserID, eventID); err != nil {
+				return err
+			}
+		}
+		if emailOn && strings.TrimSpace(p.Email) != "" {
+			var user any
+			if p.UserID > 0 {
+				user = p.UserID
+			}
+			if _, err := tx.ExecContext(ctx, `
+				INSERT INTO notify_delivery (event_id, tenant_id, user_id, channel, status, attempt, last_error)
+				VALUES (?, ?, ?, ?, 'pending', 0, '')`, eventID, ev.TenantID, user, ChannelEmail); err != nil {
+				return err
+			}
+		}
+	}
+	return tx.Commit()
+}
+
+func (s *Service) EmailEnabled(ctx context.Context, tenantID int64, typ string) (bool, error) {
+	if s == nil || s.DB == nil || tenantID <= 0 {
+		return false, nil
+	}
+	return channelOn(ctx, s.DB, tenantID, typ, ChannelEmail)
+}
+
 func loadRecipients(ctx context.Context, q querier, tenantID int64) ([]Recipient, error) {
 	rows, err := q.QueryContext(ctx, `
 		SELECT DISTINCT u.id, IFNULL(u.email, '')

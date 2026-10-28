@@ -17,6 +17,9 @@ import Usage from './pages/Usage.vue'
 import Metering from './pages/Metering.vue'
 import Pipeline from './pages/Pipeline.vue'
 import Login from './pages/Login.vue'
+import PasswordChange from './pages/PasswordChange.vue'
+import Invites from './pages/Invites.vue'
+import EnterpriseEmail from './pages/EnterpriseEmail.vue'
 import Home from './pages/Home.vue'
 import Forbidden from './pages/Forbidden.vue'
 import Users from './pages/Users.vue'
@@ -24,8 +27,7 @@ import IdPs from './pages/IdPs.vue'
 import Roles from './pages/Roles.vue'
 import CapabilityMap from './pages/CapabilityMap.vue'
 import RateLimits from './pages/RateLimits.vue'
-import Quotas from './pages/Quotas.vue'
-import Budgets from './pages/Budgets.vue'
+import AccountCenter from './pages/AccountCenter.vue'
 import Validate from './pages/Validate.vue'
 import Safety from './pages/Safety.vue'
 import Counters from './pages/Counters.vue'
@@ -41,7 +43,6 @@ import Agents from './pages/Agents.vue'
 import Catalog from './pages/Catalog.vue'
 import Provisioning from './pages/Provisioning.vue'
 import Resources from './pages/Resources.vue'
-import Members from './pages/Members.vue'
 import Kyc from './pages/Kyc.vue'
 import KycReview from './pages/KycReview.vue'
 import Health from './pages/Health.vue'
@@ -87,8 +88,9 @@ const router = createRouter({
     { path: '/roles', component: Roles, meta: { caps: ['iam.read'] } },
     { path: '/capabilities', component: CapabilityMap, meta: { caps: ['iam.write'] } },
     { path: '/rate-limits', component: RateLimits, meta: { caps: ['ratelimit.read'] } },
-    { path: '/quotas', component: Quotas, meta: { caps: ['quota.read'] } },
-    { path: '/budgets', component: Budgets, meta: { caps: ['budget.read'] } },
+    { path: '/account-center', component: AccountCenter, meta: { caps: ['member.read', 'quota.read', 'budget.read'] } },
+    { path: '/quotas', redirect: (to) => ({ path: '/account-center', query: { ...to.query, section: 'quotas' } }) },
+    { path: '/budgets', redirect: (to) => ({ path: '/account-center', query: { ...to.query, section: 'budgets' } }) },
     { path: '/validate', component: Validate, meta: { caps: ['validate.read'] } },
     { path: '/safety', component: Safety, meta: { caps: ['safety.read'] } },
     { path: '/counters', component: Counters, meta: { caps: ['ratelimit.read', 'quota.read'] } },
@@ -115,7 +117,10 @@ const router = createRouter({
     { path: '/bundles', redirect: (to) => ({ path: '/catalog', query: { ...to.query, view: to.query.view || 'bundle' } }) },
     { path: '/provisioning', component: Provisioning, meta: { caps: ['provisioning.read'] } },
     { path: '/resources', component: Resources, meta: { caps: ['provisioning.read'] } },
-    { path: '/members', component: Members, meta: { caps: ['member.read'] } },
+    { path: '/members', redirect: (to) => ({ path: '/account-center', query: { ...to.query, section: 'accounts' } }) },
+    { path: '/account/password', component: PasswordChange },
+    { path: '/account/invites', component: Invites, meta: { caps: [] } },
+    { path: '/account/email', component: EnterpriseEmail, meta: { caps: [] } },
     { path: '/kyc', component: Kyc, meta: { caps: ['kyc.read'] } },
     { path: '/kyc-review', component: KycReview, meta: { caps: ['kyc.read'] } },
     { path: '/health', component: Health, meta: { caps: ['health.read'] } },
@@ -170,12 +175,22 @@ router.beforeEach(async (to) => {
         session.loaded = true
         return true
       }
+      if (session.mustChangePassword) return { path: '/account/password' }
+      if (typeof to.query.invite === 'string' && to.query.invite) {
+        return { path: '/account/invites', query: { code: to.query.invite } }
+      }
       return { path: firstAllowedPath() }
     }
     return true
   }
   if (!session.user) {
     return { path: loginPath(), query: { redirect: to.fullPath } }
+  }
+  if (session.mustChangePassword && to.path !== '/account/password') {
+    return { path: '/account/password' }
+  }
+  if (!session.mustChangePassword && to.path === '/account/password') {
+    return { path: '/home' }
   }
   const page = pageByPath(to.path)
   if (page && !menuVisible(page, session.data_scope?.type)) {
@@ -186,6 +201,12 @@ router.beforeEach(async (to) => {
     return { path: '/forbidden', query: { from: to.path } }
   }
   return true
+})
+
+window.addEventListener('cp:password-required', () => {
+  if (router.currentRoute.value.path !== '/account/password') {
+    router.replace('/account/password')
+  }
 })
 
 window.addEventListener('cp:unauthorized', (ev) => {
