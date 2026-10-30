@@ -67,6 +67,29 @@ func ProbeURL(baseURL, healthPath string) string {
 	return u.Scheme + "://" + u.Host + path
 }
 
+// ProviderProbeURL keeps the base path and requests GET {base}/models.
+// An absolute healthPath is used as-is. A trailing slash on base does not produce //models.
+func ProviderProbeURL(baseURL, healthPath string) string {
+	healthPath = strings.TrimSpace(healthPath)
+	if strings.HasPrefix(healthPath, "http://") || strings.HasPrefix(healthPath, "https://") {
+		return healthPath
+	}
+	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	path := strings.Trim(healthPath, "/")
+	if path == "" {
+		path = "models"
+	}
+	return base + "/" + path
+}
+
+// ProbeStatusError is the provider-probe message. 401 and 403 mean the key was rejected.
+func ProbeStatusError(code int) string {
+	if code == http.StatusUnauthorized || code == http.StatusForbidden {
+		return "密钥被拒绝"
+	}
+	return fmt.Sprintf("http %d", code)
+}
+
 func RunProber(ctx context.Context, src SnapshotSource, book Book, cfg ProbeConfig) {
 	cfg = NormalizeProbe(cfg)
 	client := &http.Client{
@@ -95,7 +118,7 @@ func RunProber(ctx context.Context, src SnapshotSource, book Book, cfg ProbeConf
 				continue
 			}
 			seen[ch.ID] = struct{}{}
-			probeOne(ctx, client, book, ch.ID, ch.BaseURL, ch.HealthPath, cfg)
+			probeOne(ctx, client, book, ch, cfg)
 		}
 		for _, routes := range snap.Routes {
 			for _, t := range routes {
@@ -106,7 +129,7 @@ func RunProber(ctx context.Context, src SnapshotSource, book Book, cfg ProbeConf
 					continue
 				}
 				seen[t.ChannelID] = struct{}{}
-				probeOne(ctx, client, book, t.ChannelID, t.BaseURL, "", cfg)
+				probeOne(ctx, client, book, snapshot.ChannelMeta{ID: t.ChannelID, BaseURL: t.BaseURL}, cfg)
 			}
 		}
 		for model, routes := range snap.Routes {
@@ -134,24 +157,43 @@ func RunProber(ctx context.Context, src SnapshotSource, book Book, cfg ProbeConf
 	}
 }
 
-func probeOne(ctx context.Context, client *http.Client, book Book, id int64, baseURL, healthPath string, cfg ProbeConfig) {
-	target := ProbeURL(baseURL, healthPath)
+func probeOne(ctx context.Context, client *http.Client, book Book, ch snapshot.ChannelMeta, cfg ProbeConfig) {
+	id := ch.ID
+	target := ProbeURL(ch.BaseURL, ch.HealthPath)
+	provider := strings.TrimSpace(ch.ProviderCode) != ""
+	if provider {
+		target = ProviderProbeURL(ch.BaseURL, ch.HealthPath)
+	}
 	prev, _ := book.ProbeOf(ctx, id)
-	reqCtx, cancel := context.WithTimeout(ctx, cfg.Timeout)
-	defer cancel()
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, target, nil)
 	p := Probe{
 		ChannelID:        id,
 		At:               time.Now(),
 		URL:              target,
 		ConsecutiveFails: prev.ConsecutiveFails,
 	}
+	if ch.CredentialError != "" {
+		p.Error = ch.CredentialError
+		p.OK = false
+		p.ConsecutiveFails = cfg.FailThreshold
+		if prev.ConsecutiveFails+1 > p.ConsecutiveFails {
+			p.ConsecutiveFails = prev.ConsecutiveFails + 1
+		}
+		_ = book.SetProbe(ctx, p)
+		log.Printf("health probe down channel=%d url=%s err=%s", id, target, p.Error)
+		return
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, cfg.Timeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, target, nil)
 	if err != nil {
 		p.Error = err.Error()
 		p.ConsecutiveFails = prev.ConsecutiveFails + 1
 		p.OK = p.ConsecutiveFails < cfg.FailThreshold
 		_ = book.SetProbe(ctx, p)
 		return
+	}
+	if provider && ch.Credential != "" {
+		req.Header.Set("Authorization", "Bearer "+ch.Credential)
 	}
 	t0 := time.Now()
 	resp, err := client.Do(req)
@@ -174,7 +216,11 @@ func probeOne(ctx context.Context, client *http.Client, book Book, id int64, bas
 		}
 		return
 	}
-	p.Error = fmt.Sprintf("http %d", resp.StatusCode)
+	if provider {
+		p.Error = ProbeStatusError(resp.StatusCode)
+	} else {
+		p.Error = fmt.Sprintf("http %d", resp.StatusCode)
+	}
 	p.ConsecutiveFails = prev.ConsecutiveFails + 1
 	p.OK = p.ConsecutiveFails < cfg.FailThreshold
 	_ = book.SetProbe(ctx, p)

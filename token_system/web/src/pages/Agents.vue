@@ -2,10 +2,10 @@
   <section class="card">
     <p class="lead tight">
       每一步一次模型调用。步数上限写在定义里，默认 20。对外模型名就是映射页的
-      <span class="mono">public_model</span>，把它指到 AI 渠道后，试调用会走 Agent 而不是直连推理。
+      <span class="mono">public_model</span>，把它指到 AI 渠道后，<router-link to="/playground">试调用</router-link>会走 Agent 而不是直连推理。
     </p>
     <div v-if="error" class="alert err">{{ error }}</div>
-    <div v-if="notice" class="alert ok">{{ notice }}</div>
+    <div v-if="notice" class="alert ok">Agent 已保存。<router-link to="/playground">试调用</router-link>选这个模型名即可看到步数与 request_id。</div>
 
     <div class="toolbar">
       <Can cap="agent.write">
@@ -174,7 +174,7 @@ async function save() {
     }
     if (form.id) await api.updateAgent(form.id, body)
     else await api.createAgent(body)
-    notice.value = 'Agent 已保存。试调用选这个模型名即可看到步数与 request_id。'
+    notice.value = 'saved'
     editing.value = false
     await load()
   } catch (e) {

@@ -2,6 +2,13 @@ package store
 
 import "fmt"
 
+// Adding a nullable column leaves existing channel rows untouched.
+// MySQL unique indexes allow many NULLs, so custom channels stay unconstrained.
+const (
+	channelProviderColumnDDL = "ALTER TABLE channel ADD COLUMN provider_code VARCHAR(32) NULL"
+	channelProviderIndexDDL  = "ALTER TABLE channel ADD UNIQUE KEY uk_channel_provider (provider_code)"
+)
+
 func (s *Store) migrateColumns() error {
 	adds := []struct {
 		table  string
@@ -74,6 +81,8 @@ func (s *Store) migrateColumns() error {
 		{"notify_event", "summary", "ALTER TABLE notify_event ADD COLUMN summary VARCHAR(240) NULL"},
 		{"credit_wallet", "order_no", "ALTER TABLE credit_wallet ADD COLUMN order_no VARCHAR(64) NULL"},
 		{"order", "bundle_id", "ALTER TABLE `order` ADD COLUMN bundle_id BIGINT NULL"},
+		{"order", "compose", "ALTER TABLE `order` ADD COLUMN compose TINYINT(1) NOT NULL DEFAULT 0"},
+		{"bundle", "scenario_code", "ALTER TABLE bundle ADD COLUMN scenario_code VARCHAR(32) NOT NULL DEFAULT 'general'"},
 		{"rate_limit_policy", "public_model", "ALTER TABLE rate_limit_policy ADD COLUMN public_model VARCHAR(128) NOT NULL DEFAULT ''"},
 		{"rate_limit_policy", "algo", "ALTER TABLE rate_limit_policy ADD COLUMN algo VARCHAR(16) NOT NULL DEFAULT 'fixed'"},
 		{"rate_limit_policy", "action", "ALTER TABLE rate_limit_policy ADD COLUMN action VARCHAR(16) NOT NULL DEFAULT 'deny'"},
@@ -87,6 +96,7 @@ func (s *Store) migrateColumns() error {
 		{"credit_wallet", "reserved", "ALTER TABLE credit_wallet ADD COLUMN reserved DECIMAL(20,8) NOT NULL DEFAULT 0"},
 		{"compute_pool", "idle_ttl_sec", "ALTER TABLE compute_pool ADD COLUMN idle_ttl_sec INT NOT NULL DEFAULT 0"},
 		{"compute_instance", "last_active_at", "ALTER TABLE compute_instance ADD COLUMN last_active_at DATETIME(3) NULL"},
+		{"channel", "provider_code", channelProviderColumnDDL},
 	}
 	for _, a := range adds {
 		ok, err := s.hasColumn(a.table, a.column)
@@ -104,6 +114,9 @@ func (s *Store) migrateColumns() error {
 				return fmt.Errorf("backfill resource_sku.delivery_ready: %w", err)
 			}
 		}
+	}
+	if err := s.ensureChannelProviderKey(); err != nil {
+		return err
 	}
 	if err := s.ensureTokenBlacklistTable(); err != nil {
 		return err
@@ -169,6 +182,9 @@ func (s *Store) migrateColumns() error {
 		return err
 	}
 	if err := s.relaxInviteEmail(); err != nil {
+		return err
+	}
+	if err := s.ensureBundleScenarios(); err != nil {
 		return err
 	}
 	return s.relaxKBPublicModel()
@@ -900,12 +916,81 @@ func (s *Store) relaxKBPublicModel() error {
 	return nil
 }
 
+func (s *Store) ensureBundleScenarios() error {
+	if _, err := s.DB.Exec(`
+		CREATE TABLE IF NOT EXISTS bundle_scenario (
+		  code VARCHAR(32) NOT NULL,
+		  name VARCHAR(64) NOT NULL,
+		  summary VARCHAR(240) NOT NULL DEFAULT '',
+		  required_types JSON NOT NULL,
+		  sort INT NOT NULL DEFAULT 0,
+		  status VARCHAR(16) NOT NULL DEFAULT 'active',
+		  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+		  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+		  PRIMARY KEY (code)
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`); err != nil {
+		return fmt.Errorf("migrate bundle_scenario: %w", err)
+	}
+	if _, err := s.DB.Exec(`
+		INSERT IGNORE INTO bundle_scenario (code, name, summary, required_types, sort, status) VALUES
+		  ('inference', '模型推理', '一套可开通的推理资源。GPU 上的模型就是开通实例时用的模型。', '["compute","storage","network"]', 1, 'active'),
+		  ('training', '模型训练', '仍是 GPU、存储和网络。区别只在套餐里的卡数和容量。', '["compute","storage","network"]', 2, 'active'),
+		  ('hpc', '高性能计算', '仍是 GPU、存储和网络。套餐里的 GPU 仍带一个已启用模型。', '["compute","storage","network"]', 3, 'active'),
+		  ('general', '通用', '未分类的套餐，至少一件商品。', '[]', 4, 'active')`); err != nil {
+		return fmt.Errorf("migrate bundle_scenario seed: %w", err)
+	}
+	hasIdx, err := s.hasIndex("bundle", "idx_bundle_scenario")
+	if err != nil {
+		return err
+	}
+	if !hasIdx {
+		if _, err := s.DB.Exec(`ALTER TABLE bundle ADD INDEX idx_bundle_scenario (scenario_code)`); err != nil {
+			return fmt.Errorf("migrate bundle.scenario_code index: %w", err)
+		}
+	}
+	hasFK, err := s.hasConstraint("bundle", "fk_bundle_scenario")
+	if err != nil {
+		return err
+	}
+	if !hasFK {
+		if _, err := s.DB.Exec(`ALTER TABLE bundle ADD CONSTRAINT fk_bundle_scenario FOREIGN KEY (scenario_code) REFERENCES bundle_scenario (code)`); err != nil {
+			return fmt.Errorf("migrate bundle.scenario_code fk: %w", err)
+		}
+	}
+	if _, err := s.DB.Exec(`
+		UPDATE bundle SET scenario_code = 'inference'
+		WHERE name = 'GPU 工作站' AND scenario_code = 'general'`); err != nil {
+		return fmt.Errorf("migrate bundle gpu workstation scenario: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) hasConstraint(table, name string) (bool, error) {
+	var n int
+	err := s.DB.QueryRow(`
+		SELECT COUNT(*) FROM information_schema.TABLE_CONSTRAINTS
+		WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND CONSTRAINT_NAME = ?`,
+		table, name).Scan(&n)
+	return n > 0, err
+}
+
 func (s *Store) hasTable(table string) (bool, error) {
 	var n int
 	err := s.DB.QueryRow(`
 		SELECT COUNT(*) FROM information_schema.TABLES
 		WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?`, table).Scan(&n)
 	return n > 0, err
+}
+
+func (s *Store) ensureChannelProviderKey() error {
+	has, err := s.hasIndex("channel", "uk_channel_provider")
+	if err != nil || has {
+		return err
+	}
+	if _, err := s.DB.Exec(channelProviderIndexDDL); err != nil {
+		return fmt.Errorf("migrate channel.uk_channel_provider: %w", err)
+	}
+	return nil
 }
 
 func (s *Store) hasIndex(table, index string) (bool, error) {

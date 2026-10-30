@@ -20,7 +20,25 @@ func (s *Store) SeedCatalog() error {
 	if err := s.seedPrices(); err != nil {
 		return err
 	}
+	if err := s.seedBundleScenarios(); err != nil {
+		return err
+	}
 	return s.alignSeedGPUPool()
+}
+
+func (s *Store) seedBundleScenarios() error {
+	if _, err := s.DB.Exec(`
+		INSERT IGNORE INTO bundle_scenario (code, name, summary, required_types, sort, status) VALUES
+		  ('inference', '模型推理', '一套可开通的推理资源。GPU 上的模型就是开通实例时用的模型。', '["compute","storage","network"]', 1, 'active'),
+		  ('training', '模型训练', '仍是 GPU、存储和网络。区别只在套餐里的卡数和容量。', '["compute","storage","network"]', 2, 'active'),
+		  ('hpc', '高性能计算', '仍是 GPU、存储和网络。套餐里的 GPU 仍带一个已启用模型。', '["compute","storage","network"]', 3, 'active'),
+		  ('general', '通用', '未分类的套餐，至少一件商品。', '[]', 4, 'active')`); err != nil {
+		return err
+	}
+	_, err := s.DB.Exec(`
+		UPDATE bundle SET scenario_code = 'inference'
+		WHERE name = 'GPU 工作站' AND scenario_code = 'general'`)
+	return err
 }
 
 func (s *Store) seedSKUs() error {
@@ -64,8 +82,8 @@ func (s *Store) seedSKUs() error {
 	}
 
 	res, err := s.DB.Exec(`
-		INSERT INTO bundle (name, bundle_type, duration_months, price_mode, status)
-		VALUES ('GPU 工作站', 'standard', 1, 'sum', 'on_sale')`)
+		INSERT INTO bundle (name, bundle_type, duration_months, price_mode, status, scenario_code)
+		VALUES ('GPU 工作站', 'standard', 1, 'sum', 'on_sale', 'inference')`)
 	if err != nil {
 		return err
 	}

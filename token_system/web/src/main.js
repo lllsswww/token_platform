@@ -13,7 +13,6 @@ import StudioBench from './pages/StudioBench.vue'
 import BatchJobs from './pages/BatchJobs.vue'
 import BillingDetails from './pages/BillingDetails.vue'
 import CallGuide from './pages/CallGuide.vue'
-import Usage from './pages/Usage.vue'
 import Metering from './pages/Metering.vue'
 import Pipeline from './pages/Pipeline.vue'
 import Login from './pages/Login.vue'
@@ -77,10 +76,10 @@ const router = createRouter({
     { path: '/studio/image', component: StudioBench, meta: { caps: ['playground.execute'], studio: 'image' } },
     { path: '/studio/video', component: StudioBench, meta: { caps: ['playground.execute'], studio: 'video' } },
     { path: '/studio/speech', component: StudioBench, meta: { caps: ['playground.execute'], studio: 'speech' } },
-    { path: '/billing-details', component: BillingDetails, meta: { caps: ['usage.read', 'invoice.read'] } },
+    { path: '/billing-details', component: BillingDetails, meta: { caps: ['usage.read', 'invoice.read', 'order.read'] } },
     { path: '/playground', component: Playground, meta: { caps: ['playground.execute'] } },
     { path: '/api-guide', component: CallGuide, meta: { caps: ['token.read', 'playground.execute'] } },
-    { path: '/usage', component: Usage, meta: { caps: ['usage.read'] } },
+    { path: '/usage', redirect: (to) => ({ path: '/account-center', query: { ...to.query, section: 'usage' } }) },
     { path: '/metering', component: Metering, meta: { caps: ['metering.read'] } },
     { path: '/pipeline', component: Pipeline, meta: { caps: ['metering.read'] } },
     { path: '/users', component: Users, meta: { caps: ['iam.read'] } },

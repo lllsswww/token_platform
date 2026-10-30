@@ -16,7 +16,7 @@
     <div v-if="data">
       <div class="meta" style="margin-bottom:16px;">
         <span>request_id <span class="mono">{{ data.request_id }}</span></span>
-        <router-link v-if="canUsage" class="usage-link" :to="{ path: '/usage', query: { request_id: data.request_id } }">用量</router-link>
+        <router-link v-if="canUsage" class="usage-link" :to="{ path: '/account-center', query: { section: 'usage', request_id: data.request_id } }">用量</router-link>
         <router-link v-if="canLedger" class="usage-link" :to="{ path: '/ledger', query: { request_id: data.request_id } }">流水</router-link>
       </div>
 

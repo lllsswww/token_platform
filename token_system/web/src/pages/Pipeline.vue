@@ -57,7 +57,7 @@
           <tr v-for="(item, idx) in recent" :key="item.request_id + idx">
             <td>{{ formatRelative(item.consumed_at) }}</td>
             <td>
-              <router-link class="usage-link" :to="{ path: '/usage', query: { request_id: item.request_id } }">
+              <router-link class="usage-link" :to="{ path: '/account-center', query: { section: 'usage', request_id: item.request_id } }">
                 <span class="mono">{{ item.request_id }}</span>
               </router-link>
             </td>

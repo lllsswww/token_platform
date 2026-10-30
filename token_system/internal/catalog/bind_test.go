@@ -85,6 +85,85 @@ func TestExpandMustBindAddsMissingTargets(t *testing.T) {
 	}
 }
 
+func TestComposeReplacesMustBindTarget(t *testing.T) {
+	skus := []SKU{
+		{ID: 1, SKUCode: "sku-gpu-a100", Name: "GPU", ResourceType: TypeCompute},
+		{ID: 2, SKUCode: "sku-net-1g", Name: "Net", ResourceType: TypeNetwork},
+		{ID: 3, SKUCode: "sku-storage-100g", Name: "Disk", ResourceType: TypeStorage},
+		{ID: 4, SKUCode: "sku-storage-500g", Name: "Disk 500", ResourceType: TypeStorage},
+		{ID: 5, SKUCode: "sku-token-chat", Name: "Token", ResourceType: TypeToken},
+	}
+	maps := []Mapping{
+		{SourceCode: "sku-gpu-a100", TargetCode: "sku-net-1g", TargetSKUID: 2, RelationType: RelMustBind, Enabled: true},
+		{SourceCode: "sku-gpu-a100", TargetCode: "sku-storage-100g", TargetSKUID: 3, RelationType: RelMustBind, Enabled: true},
+	}
+	one := decimal.NewFromInt(1)
+	out, err := ShapePlan([]PlanItem{
+		{SKUID: 1, SKUCode: "sku-gpu-a100", ResourceType: TypeCompute, Quantity: one},
+		{SKUID: 4, SKUCode: "sku-storage-500g", ResourceType: TypeStorage, Quantity: one},
+		{SKUID: 2, SKUCode: "sku-net-1g", ResourceType: TypeNetwork, Quantity: one},
+	}, skus, maps, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out) != 3 {
+		t.Fatalf("compose len=%d", len(out))
+	}
+	for _, it := range out {
+		if it.SKUCode == "sku-storage-100g" || it.AutoBound {
+			t.Fatalf("compose appended mapped sku: %+v", it)
+		}
+	}
+	plain, err := ShapePlan([]PlanItem{{SKUID: 1, SKUCode: "sku-gpu-a100", ResourceType: TypeCompute, Quantity: one}}, skus, maps, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, it := range plain {
+		if it.SKUCode == "sku-storage-100g" && it.AutoBound {
+			found = true
+		}
+	}
+	if !found || len(plain) != 3 {
+		t.Fatalf("plain plan=%v", plain)
+	}
+	if _, err := ShapePlan([]PlanItem{
+		{SKUCode: "sku-gpu-a100", ResourceType: TypeCompute, Quantity: one},
+		{SKUCode: "sku-storage-100g", ResourceType: TypeStorage, Quantity: one},
+		{SKUCode: "sku-storage-500g", ResourceType: TypeStorage, Quantity: one},
+	}, skus, maps, true); err == nil {
+		t.Fatal("two storage lines must fail")
+	}
+	if _, err := ShapePlan([]PlanItem{{SKUCode: "sku-gpu-a100", ResourceType: TypeCompute, Quantity: one}}, skus, maps, true); err == nil {
+		t.Fatal("gpu only must fail")
+	}
+	if _, err := ShapePlan([]PlanItem{
+		{SKUCode: "sku-gpu-a100", ResourceType: TypeCompute, Quantity: one},
+		{SKUCode: "sku-storage-100g", ResourceType: TypeStorage, Quantity: one},
+		{SKUCode: "sku-token-chat", ResourceType: TypeToken, Quantity: one},
+	}, skus, maps, true); err == nil {
+		t.Fatal("token must fail")
+	}
+}
+
+func TestScenarioCodeAndRequiredTypes(t *testing.T) {
+	if !ValidScenarioCode("inference") || !ValidScenarioCode("a") || !ValidScenarioCode("train-1") {
+		t.Fatal("expected legal codes")
+	}
+	for _, code := range []string{"", "CODE", "a b", "1gpu", "-hpc", "ABCDEFGHIJKLMNOPQRSTUVWXYZ012345"} {
+		if ValidScenarioCode(code) {
+			t.Fatalf("accepted %q", code)
+		}
+	}
+	missing := missingRequiredTypes([]string{"compute", "storage", "network"}, []BundleItem{{Type: TypeCompute}})
+	if len(missing) != 2 {
+		t.Fatalf("%v", missing)
+	}
+	if missingRequiredTypes(nil, []BundleItem{{Type: TypeStorage}}) != nil {
+		t.Fatal("general has no extra requirements")
+	}
+}
+
 func TestSKUDeleteBlockIgnoresReleasedHistory(t *testing.T) {
 	if skuDeleteBlock(0, 0, 0) != "" {
 		t.Fatal("released instances and past orders must not block catalog delete")

@@ -115,7 +115,7 @@
                   <tr v-for="ev in events" :key="ev.request_id">
                     <td>{{ formatTime(ev.created_at) }}</td>
                     <td>
-                      <router-link class="usage-link" :to="{ path: '/usage', query: { request_id: ev.request_id } }">
+                      <router-link class="usage-link" :to="{ path: '/account-center', query: { section: 'usage', request_id: ev.request_id } }">
                         <span class="mono">{{ ev.request_id }}</span>
                       </router-link>
                     </td>

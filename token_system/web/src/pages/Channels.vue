@@ -1,12 +1,85 @@
 <template>
   <section class="card">
-    <p class="lead tight">上游地址、探活路径与密钥全部来自配置。自建推理入口登记为 <span class="mono">self_hosted</span>（如 <span class="mono">http://127.0.0.1:18090/v1</span>）。AI 平台登记为普通 OpenAI 渠道（<span class="mono">http://127.0.0.1:8085/v1</span>，探活 <span class="mono">/healthz</span>）。网关没有按类型写死的分支。</p>
+    <p class="lead tight">从下拉框选择内置厂商，填写密钥和模型名称，保存后即可通过映射调用。列表中没有的厂商，用「导入渠道」。</p>
     <div v-if="error" class="alert err">{{ error }}</div>
     <div v-if="notice" class="alert ok">{{ notice }}</div>
 
+    <div v-if="providers.length" class="provider-pick">
+      <label for="provider-pick">厂商</label>
+      <SearchSelect
+        id="provider-pick"
+        v-model="selectedCode"
+        :options="providerOptions"
+        placeholder="请选择厂商"
+        search-placeholder="搜索厂商"
+        clearable
+        empty-label="请选择厂商"
+        @change="onPickProvider"
+      />
+    </div>
+
+    <form v-if="provider && canWrite" class="inset-form" @submit.prevent="saveProvider">
+      <p class="psp-inline">
+        <VendorMark :code="provider.code" />
+        <span>{{ provider.name }}</span>
+        <span class="badge" :class="provider.channel ? statusClass(provider.channel.status) : 'off'">{{ provider.channel ? statusLabel(provider.channel.status) : '未接入' }}</span>
+      </p>
+      <p class="muted tiny">{{ provider.site }}。探活和超时由模板带上。{{ providerForm.channelId ? '密钥留空表示不修改。' : '请填写密钥。' }}</p>
+      <p v-if="sameHostText" class="muted">已有指向该厂商的渠道，可停用以免重复分流：{{ sameHostText }}</p>
+      <div class="grid2">
+        <div style="grid-column: 1 / -1;">
+          <label>Base URL</label>
+          <input class="mono" :value="provider.base_url" readonly tabindex="-1" />
+        </div>
+        <div>
+          <label>名称</label>
+          <input v-model="providerForm.name" required />
+        </div>
+        <div v-if="providerForm.channelId">
+          <label>状态</label>
+          <select v-model="providerForm.status">
+            <option value="enabled">启用</option>
+            <option value="disabled">停用</option>
+            <option v-if="providerForm.status === 'offline'" value="offline">下架</option>
+          </select>
+        </div>
+        <div>
+          <label>密钥{{ providerForm.channelId ? '（留空则不修改）' : '' }}</label>
+          <input v-model="providerForm.credential" :required="!providerForm.channelId" type="password" autocomplete="new-password" />
+        </div>
+      </div>
+      <div style="margin-top: 12px;">
+        <label>模型名称</label>
+        <p class="muted tiny">上游模型留空则与模型名称相同。保存后写成公共映射。</p>
+        <div v-for="(row, i) in modelRows" :key="i" class="grid2" style="margin-top: 8px;">
+          <input v-model="row.id" placeholder="模型名称" />
+          <input v-model="row.upstream" placeholder="上游模型，可空" />
+        </div>
+        <button class="btn link" type="button" @click="modelRows.push({ id: '', upstream: '' })">添加一行</button>
+      </div>
+      <div class="actions" style="margin-top: 10px;">
+        <button class="btn secondary" type="button" :disabled="testing" @click="testProvider">测试连接</button>
+        <span v-if="testResult" class="muted tiny">{{ testResult }}</span>
+      </div>
+      <div class="actions" style="margin-top: 14px;">
+        <button class="btn secondary" type="button" @click="clearProvider">取消</button>
+        <button v-if="providerForm.channelId" class="btn secondary" type="button" @click="removeProvider(provider)">移除</button>
+        <button class="btn" type="submit" :disabled="saving">保存</button>
+      </div>
+    </form>
+    <div v-else-if="provider" class="inset-form">
+      <p class="psp-inline">
+        <VendorMark :code="provider.code" />
+        <span>{{ provider.name }}</span>
+        <span class="badge" :class="provider.channel ? statusClass(provider.channel.status) : 'off'">{{ provider.channel ? statusLabel(provider.channel.status) : '未接入' }}</span>
+      </p>
+      <p class="muted tiny">{{ provider.site }}</p>
+      <p class="mono">{{ provider.base_url }}</p>
+    </div>
+
     <div class="toolbar">
       <Can cap="channel.write">
-        <button class="btn" type="button" @click="startCreate">新建渠道</button>
+        <button class="btn" type="button" @click="startCreate">导入渠道</button>
       </Can>
     </div>
 
@@ -56,6 +129,15 @@
           <label>熔断策略 JSON（可选，留空用全局默认）</label>
           <input v-model="form.breaker_text" placeholder='{"fail_rate":0.5,"min_requests":5,"open_seconds":30}' />
         </div>
+        <div v-if="!form.id" style="grid-column: 1 / -1;">
+          <label>模型名称</label>
+          <p class="muted tiny">上游模型留空则与模型名称相同。保存后写成公共映射，即可调用。</p>
+          <div v-for="(row, i) in form.models" :key="i" class="grid2" style="margin-top: 8px;">
+            <input v-model="row.id" placeholder="模型名称" />
+            <input v-model="row.upstream" placeholder="上游模型，可空" />
+          </div>
+          <button class="btn link" type="button" @click="form.models.push({ id: '', upstream: '' })">添加一行</button>
+        </div>
       </div>
       <div class="actions" style="margin-top: 14px;">
         <button class="btn secondary" type="button" @click="editing = false">取消</button>
@@ -81,12 +163,13 @@
         <tr v-for="item in items" :key="item.id">
           <td>
             <span class="name-with-dot">
+              <VendorMark v-if="item.provider_code" :code="item.provider_code" />
               <span class="dot" :class="item.health?.color || 'gray'" :title="healthTitle(item)"></span>
               {{ item.name }}
             </span>
           </td>
           <td class="mono">{{ item.base_url }}</td>
-          <td class="mono muted">{{ item.health_path || '/' }}</td>
+          <td class="mono muted">{{ probeLabel(item) }}</td>
           <td><span class="badge" :class="statusClass(item.status)">{{ statusLabel(item.status) }}</span></td>
           <td>
             <span class="health-label">
@@ -109,14 +192,34 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { api } from '../api'
 import { hasCap } from '../auth'
 import Can from '../components/Can.vue'
+import SearchSelect from '../components/SearchSelect.vue'
+import VendorMark from '../components/VendorMark.vue'
 
 const items = ref([])
+const providers = ref([])
+const routes = ref([])
+const routesReady = ref(false)
 const error = ref('')
 const notice = ref('')
 const editing = ref(false)
 const saving = ref(false)
 const canWrite = computed(() => hasCap('channel.write'))
 const form = reactive(emptyForm())
+const provider = ref(null)
+const selectedCode = ref('')
+const testing = ref(false)
+const testResult = ref('')
+const modelRows = ref([{ id: '', upstream: '' }])
+const providerForm = reactive({ name: '', credential: '', status: 'enabled', channelId: null })
+const providerOptions = computed(() => providers.value.map((p) => ({
+  value: p.code,
+  label: p.name,
+  hint: p.channel ? statusLabel(p.channel.status) : '未接入',
+  vendor: p.code,
+  search: `${p.code} ${p.name} ${p.site || ''}`,
+})))
+
+const sameHostText = computed(() => (provider.value?.same_host_channels || []).map((c) => c.name).join('、'))
 
 function emptyForm() {
   return {
@@ -130,11 +233,17 @@ function emptyForm() {
     health_path: '/healthz',
     timeout_ms: 0,
     breaker_text: '',
+    models: [{ id: '', upstream: '' }],
   }
 }
 
 function resetForm(src) {
   Object.assign(form, emptyForm(), src || {})
+}
+
+function probeLabel(item) {
+  if (item.provider_code) return item.health_path || `${String(item.base_url || '').replace(/\/$/, '')}/models`
+  return item.health_path || '/'
 }
 
 function healthText(item) {
@@ -172,16 +281,51 @@ async function load() {
   error.value = ''
   const data = await api.listChannels()
   items.value = data.items || []
+  try {
+    providers.value = (await api.listChannelProviders()).items || []
+  } catch {
+    providers.value = []
+  }
+  if (!hasCap('route.read')) {
+    routes.value = []
+    routesReady.value = false
+    return
+  }
+  try {
+    routes.value = (await api.listRoutes()).items || []
+    routesReady.value = true
+  } catch {
+    routes.value = []
+    routesReady.value = false
+  }
+}
+
+function clearProvider() {
+  selectedCode.value = ''
+  provider.value = null
+  testResult.value = ''
 }
 
 function startCreate() {
   notice.value = ''
+  clearProvider()
   resetForm()
   editing.value = true
 }
 
 function startEdit(item) {
+  if (item.provider_code) {
+    const p = providers.value.find((row) => row.code === item.provider_code)
+    if (p) {
+      notice.value = ''
+      editing.value = false
+      selectedCode.value = p.code
+      applyProvider(p)
+      return
+    }
+  }
   notice.value = ''
+  clearProvider()
   resetForm({
     id: item.id,
     name: item.name,
@@ -197,6 +341,122 @@ function startEdit(item) {
     breaker_text: item.breaker_policy ? JSON.stringify(item.breaker_policy) : '',
   })
   editing.value = true
+}
+
+function fillModels(p) {
+  const mine = p.channel
+    ? routes.value.filter((r) => Number(r.channel_id) === Number(p.channel.id) && !r.tenant_id && r.status === 'enabled')
+    : []
+  modelRows.value = mine.map((r) => ({
+    id: r.public_model,
+    upstream: r.upstream_model === r.public_model ? '' : r.upstream_model,
+  }))
+  if (!modelRows.value.length) modelRows.value = [{ id: '', upstream: '' }]
+}
+
+function applyProvider(p) {
+  provider.value = p
+  testResult.value = ''
+  if (p.channel) {
+    const ch = items.value.find((item) => item.id === p.channel.id) || p.channel
+    providerForm.name = ch.name
+    providerForm.credential = ''
+    providerForm.status = ch.status || 'enabled'
+    providerForm.channelId = p.channel.id
+  } else {
+    providerForm.name = p.name
+    providerForm.credential = ''
+    providerForm.status = 'enabled'
+    providerForm.channelId = null
+  }
+  fillModels(p)
+}
+
+function onPickProvider() {
+  notice.value = ''
+  error.value = ''
+  editing.value = false
+  const p = providers.value.find((row) => row.code === selectedCode.value)
+  if (!p) {
+    provider.value = null
+    return
+  }
+  applyProvider(p)
+}
+
+async function testProvider() {
+  testResult.value = ''
+  if (!providerForm.credential.trim()) {
+    testResult.value = '请先填写密钥再测试。失败不阻止保存。'
+    return
+  }
+  testing.value = true
+  try {
+    const res = await api.testChannelProvider({
+      provider_code: provider.value.code,
+      credential: providerForm.credential,
+    })
+    testResult.value = res.ok ? '连接成功。' : `连接失败：${res.error || '未知错误'}。仍可保存，探活会继续跑。`
+  } catch (e) {
+    testResult.value = e.message
+  } finally {
+    testing.value = false
+  }
+}
+
+function selectedModels() {
+  return modelRows.value
+    .map((r) => ({ id: String(r.id || '').trim(), upstream: String(r.upstream || '').trim() }))
+    .filter((r) => r.id || r.upstream)
+    .map((r) => ({ id: r.id, upstream: r.upstream || r.id }))
+}
+
+function resultNote(res, created) {
+  const parts = [created ? '已接入，可通过映射调用。' : '已保存']
+  for (const row of res?.shared_models || []) {
+    parts.push(`${row.public_model} 已由 ${row.channels.join('、')} 承载，按权重分流，权重到映射页调整。`)
+  }
+  for (const line of res?.route_notices || []) parts.push(line)
+  return parts.join(' ')
+}
+
+async function saveProvider() {
+  saving.value = true
+  error.value = ''
+  notice.value = ''
+  const created = !providerForm.channelId
+  const code = provider.value.code
+  try {
+    const models = selectedModels()
+    if (models.some((m) => !m.id)) throw new Error('请填写模型名称')
+    if (created && !models.length) throw new Error('请填写模型名称')
+    let res
+    if (providerForm.channelId) {
+      const payload = {
+        name: providerForm.name,
+        credential: providerForm.credential,
+        status: providerForm.status,
+      }
+      if (routesReady.value) payload.models = models
+      res = await api.updateChannel(providerForm.channelId, payload)
+    } else {
+      res = await api.connectChannel({
+        provider_code: code,
+        name: providerForm.name,
+        credential: providerForm.credential,
+        models,
+      })
+    }
+    await load()
+    selectedCode.value = code
+    const p = providers.value.find((row) => row.code === code)
+    if (p) applyProvider(p)
+    notice.value = resultNote(res, created)
+  } catch (e) {
+    error.value = e.message
+  } finally {
+    saving.value = false
+  }
 }
 
 function parseHeaders(text) {
@@ -235,10 +495,39 @@ async function save() {
       timeout_ms: Number(form.timeout_ms) || 0,
       breaker_policy: parseBreaker(form.breaker_text),
     }
-    if (form.id) await api.updateChannel(form.id, body)
-    else await api.createChannel(body)
+    if (form.id) {
+      await api.updateChannel(form.id, body)
+      notice.value = '已保存'
+    } else {
+      const models = (form.models || [])
+        .map((r) => ({ id: String(r.id || '').trim(), upstream: String(r.upstream || '').trim() }))
+        .filter((r) => r.id || r.upstream)
+      if (!models.length || models.some((m) => !m.id)) throw new Error('请填写模型名称')
+      for (const m of models) if (!m.upstream) m.upstream = m.id
+      const created = await api.createChannel(body)
+      const made = []
+      try {
+        for (const m of models) {
+          const route = await api.createRoute({
+            public_model: m.id,
+            upstream_model: m.upstream,
+            channel_id: created.id,
+            status: 'enabled',
+            weight: 1,
+            tenant_id: null,
+          })
+          made.push(route.id)
+        }
+      } catch (err) {
+        for (const id of made) {
+          try { await api.deleteRoute(id) } catch { /* 回滚时忽略单条失败 */ }
+        }
+        try { await api.deleteChannel(created.id) } catch { /* 渠道已无映射时再删 */ }
+        throw err
+      }
+      notice.value = '已导入，可通过映射调用。'
+    }
     editing.value = false
-    notice.value = '已保存'
     await load()
   } catch (e) {
     error.value = e.message
@@ -247,7 +536,46 @@ async function save() {
   }
 }
 
+async function removeProvider(p) {
+  error.value = ''
+  notice.value = ''
+  let mine = []
+  try {
+    const data = await api.listRoutes()
+    const all = data.items || []
+    mine = all.filter((r) => Number(r.channel_id) === Number(p.channel.id))
+    const vanish = []
+    for (const r of mine) {
+      if (r.status !== 'enabled') continue
+      const other = all.some((x) => x.public_model === r.public_model && x.status === 'enabled' && Number(x.channel_id) !== Number(p.channel.id))
+      if (!other && !vanish.includes(r.public_model)) vanish.push(r.public_model)
+    }
+    const lines = [`将删除渠道「${p.channel.name}」及其 ${mine.length} 条映射。`]
+    if (vanish.length) lines.push(`以下对外模型将从模型广场消失：${vanish.join('、')}`)
+    lines.push('确认移除？')
+    if (!confirm(lines.join('\n'))) return
+    for (const r of mine) await api.deleteRoute(r.id)
+    await api.deleteChannel(p.channel.id)
+    notice.value = '已移除'
+    const code = p.code || selectedCode.value
+    await load()
+    selectedCode.value = code
+    const next = providers.value.find((row) => row.code === code)
+    if (next) applyProvider(next)
+    else clearProvider()
+  } catch (e) {
+    error.value = e.message
+  }
+}
+
 async function remove(item) {
+  if (item.provider_code) {
+    const p = providers.value.find((row) => row.code === item.provider_code) || {
+      channel: { id: item.id, name: item.name, status: item.status },
+    }
+    await removeProvider(p)
+    return
+  }
   if (!confirm(`删除渠道「${item.name}」？`)) return
   error.value = ''
   notice.value = ''

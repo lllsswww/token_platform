@@ -1,10 +1,13 @@
 <template>
   <section class="card">
     <p class="lead tight">
-      原文进对象存储，库里只留 <span class="mono">object_key</span>。知识库是资料，不是模型。建好并索引变绿后，到试调用里选任意已有模型再勾选这个库即可问答。
+      原文进对象存储，库里只留 <span class="mono">object_key</span>。知识库是资料，不是模型。建好并索引变绿后，到 <router-link to="/playground">试调用</router-link> 里选任意已有模型再勾选这个库即可问答。
     </p>
     <div v-if="error" class="alert err">{{ error }}</div>
-    <div v-if="notice" class="alert ok">{{ notice }}</div>
+    <div v-if="notice" class="alert ok">
+      <template v-if="noticePlayground">知识库已创建。上传文档后，到 <router-link to="/playground">试调用</router-link> 里选模型并勾选这个库。</template>
+      <template v-else>{{ notice }}</template>
+    </div>
 
     <div class="hero-row" v-if="items.length">
       <article class="hero-card">
@@ -146,6 +149,7 @@ const loading = ref(false)
 const saving = ref(false)
 const error = ref('')
 const notice = ref('')
+const noticePlayground = ref(false)
 const editing = ref(false)
 const selected = ref(0)
 const detail = ref(null)
@@ -207,7 +211,8 @@ async function save() {
     }
     if (form.id) await api.updateKnowledgeBase(form.id, body)
     else await api.createKnowledgeBase(body)
-    notice.value = form.id ? '知识库已更新。' : '知识库已创建。上传文档后，到试调用里选模型并勾选这个库。'
+    noticePlayground.value = !form.id
+    notice.value = form.id ? '知识库已更新。' : 'created'
     editing.value = false
     await load()
   } catch (e) {
@@ -233,6 +238,7 @@ async function onFile(ev) {
   error.value = ''
   try {
     await api.uploadKbDocument(selected.value, file)
+    noticePlayground.value = false
     notice.value = '已上传，正在切片索引…'
     await open(selected.value)
     await load()

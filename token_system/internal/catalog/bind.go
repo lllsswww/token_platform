@@ -113,6 +113,67 @@ func ExpandMustBind(plan []PlanItem, skus []SKU, mappings []Mapping) []PlanItem 
 	return out
 }
 
+// ShapePlan keeps today's must-bind expansion unless the order is a free compose.
+// Compose requires one compute, one storage and one network, and does not append mapped SKUs.
+func ShapePlan(plan []PlanItem, skus []SKU, mappings []Mapping, compose bool) ([]PlanItem, error) {
+	byCode := map[string]SKU{}
+	for _, sku := range skus {
+		byCode[sku.SKUCode] = sku
+	}
+	out := append([]PlanItem{}, plan...)
+	for i := range out {
+		if out[i].ResourceType != "" {
+			continue
+		}
+		if sku, ok := byCode[out[i].SKUCode]; ok {
+			out[i].ResourceType = sku.ResourceType
+		}
+	}
+	if !compose {
+		out = ExpandMustBind(out, skus, mappings)
+		if err := ValidateBinding(out, mappings); err != nil {
+			return nil, err
+		}
+		return out, nil
+	}
+	if err := validateCompose(out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func validateCompose(plan []PlanItem) error {
+	if len(plan) == 0 {
+		return fmt.Errorf("%w: 自由搭配需要 GPU、存储和网络各一件", ErrInvalid)
+	}
+	one := decimal.NewFromInt(1)
+	counts := map[string]int{}
+	for i := range plan {
+		if plan[i].Quantity.IsZero() {
+			plan[i].Quantity = one
+		}
+		if !plan[i].Quantity.Equal(one) {
+			return fmt.Errorf("%w: 自由搭配数量固定为 1", ErrInvalid)
+		}
+		typ := strings.TrimSpace(plan[i].ResourceType)
+		switch typ {
+		case TypeCompute, TypeStorage, TypeNetwork:
+			counts[typ]++
+		default:
+			return fmt.Errorf("%w: 自由搭配只接受 GPU、存储和网络", ErrInvalid)
+		}
+	}
+	if counts[TypeCompute] != 1 || counts[TypeStorage] != 1 || counts[TypeNetwork] != 1 || len(plan) != 3 {
+		for _, n := range counts {
+			if n > 1 {
+				return fmt.Errorf("%w: 自由搭配每一类只能选一件", ErrInvalid)
+			}
+		}
+		return fmt.Errorf("%w: 自由搭配需要 GPU、存储和网络各一件", ErrInvalid)
+	}
+	return nil
+}
+
 func BindHintsFor(code string, mappings []Mapping) []BindHint {
 	out := make([]BindHint, 0)
 	for _, m := range mappings {

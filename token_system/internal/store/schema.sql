@@ -9,8 +9,10 @@ CREATE TABLE IF NOT EXISTS channel (
   health_path VARCHAR(256) NULL,
   timeout_ms INT NULL,
   breaker_policy JSON NULL,
+  provider_code VARCHAR(32) NULL,
   created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
-  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3)
+  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  UNIQUE KEY uk_channel_provider (provider_code)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE IF NOT EXISTS model_route (
@@ -524,6 +526,7 @@ CREATE TABLE IF NOT EXISTS `order` (
   closed_at DATETIME(3) NULL,
   close_reason VARCHAR(128) NULL,
   bundle_id BIGINT NULL,
+  compose TINYINT(1) NOT NULL DEFAULT 0,
   created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
   INDEX idx_order_tenant (tenant_id, created_at),
@@ -889,6 +892,24 @@ CREATE TABLE IF NOT EXISTS resource_binding (
   UNIQUE KEY uk_rb_pair (instance_id, bind_instance_id, bind_type)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
+CREATE TABLE IF NOT EXISTS bundle_scenario (
+  code VARCHAR(32) NOT NULL,
+  name VARCHAR(64) NOT NULL,
+  summary VARCHAR(240) NOT NULL DEFAULT '',
+  required_types JSON NOT NULL,
+  sort INT NOT NULL DEFAULT 0,
+  status VARCHAR(16) NOT NULL DEFAULT 'active',
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (code)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+INSERT IGNORE INTO bundle_scenario (code, name, summary, required_types, sort, status) VALUES
+  ('inference', '模型推理', '一套可开通的推理资源。GPU 上的模型就是开通实例时用的模型。', '["compute","storage","network"]', 1, 'active'),
+  ('training', '模型训练', '仍是 GPU、存储和网络。区别只在套餐里的卡数和容量。', '["compute","storage","network"]', 2, 'active'),
+  ('hpc', '高性能计算', '仍是 GPU、存储和网络。套餐里的 GPU 仍带一个已启用模型。', '["compute","storage","network"]', 3, 'active'),
+  ('general', '通用', '未分类的套餐，至少一件商品。', '[]', 4, 'active');
+
 CREATE TABLE IF NOT EXISTS bundle (
   id BIGINT PRIMARY KEY AUTO_INCREMENT,
   name VARCHAR(128) NOT NULL,
@@ -897,8 +918,11 @@ CREATE TABLE IF NOT EXISTS bundle (
   price_mode VARCHAR(16) NOT NULL DEFAULT 'sum',
   status VARCHAR(16) NOT NULL DEFAULT 'on_sale',
   tenant_tier VARCHAR(32) NULL,
+  scenario_code VARCHAR(32) NOT NULL DEFAULT 'general',
   created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
-  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3)
+  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  INDEX idx_bundle_scenario (scenario_code),
+  CONSTRAINT fk_bundle_scenario FOREIGN KEY (scenario_code) REFERENCES bundle_scenario (code)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE IF NOT EXISTS bundle_item (

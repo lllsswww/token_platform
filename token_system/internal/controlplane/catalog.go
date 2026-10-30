@@ -142,12 +142,73 @@ func (s *Server) previewPlan(c *gin.Context) {
 	}
 	codes := splitCSV(c.Query("sku_code"))
 	bundleID, _ := strconv.ParseInt(c.Query("bundle_id"), 10, 64)
-	plan, err := cat.PreviewPlan(c.Request.Context(), codes, bundleID)
+	compose := c.Query("compose") == "1" || c.Query("compose") == "true"
+	plan, err := cat.PreviewPlan(c.Request.Context(), codes, bundleID, compose)
 	if err != nil {
 		failCatalog(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"items": plan})
+}
+
+func (s *Server) listBundleScenarios(c *gin.Context) {
+	cat := s.requireCatalog(c)
+	if cat == nil {
+		return
+	}
+	all := c.Query("all") == "1"
+	if all {
+		ident, ok := identityFrom(c)
+		if !ok || !ident.Has("bundle.write") {
+			all = false
+		}
+	}
+	items, err := cat.ListScenarios(c.Request.Context(), all)
+	if err != nil {
+		failCatalog(c, err)
+		return
+	}
+	out := make([]catalog.ScenarioDTO, 0, len(items))
+	for _, it := range items {
+		out = append(out, it.ToDTO())
+	}
+	c.JSON(http.StatusOK, gin.H{"items": out})
+}
+
+func (s *Server) createBundleScenario(c *gin.Context) {
+	cat := s.requireCatalog(c)
+	if cat == nil {
+		return
+	}
+	var in catalog.ScenarioWrite
+	if err := c.ShouldBindJSON(&in); err != nil {
+		fail(c, http.StatusBadRequest, "invalid json")
+		return
+	}
+	item, err := cat.CreateScenario(c.Request.Context(), in)
+	if err != nil {
+		failCatalog(c, err)
+		return
+	}
+	c.JSON(http.StatusCreated, item.ToDTO())
+}
+
+func (s *Server) updateBundleScenario(c *gin.Context) {
+	cat := s.requireCatalog(c)
+	if cat == nil {
+		return
+	}
+	var in catalog.ScenarioWrite
+	if err := c.ShouldBindJSON(&in); err != nil {
+		fail(c, http.StatusBadRequest, "invalid json")
+		return
+	}
+	item, err := cat.UpdateScenario(c.Request.Context(), c.Param("code"), in)
+	if err != nil {
+		failCatalog(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, item.ToDTO())
 }
 
 func (s *Server) listBundles(c *gin.Context) {

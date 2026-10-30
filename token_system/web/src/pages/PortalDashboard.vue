@@ -183,9 +183,8 @@ const emailMissing = computed(() => !emailUnverified.value && !session.user?.ema
 const quick = computed(() => [
   { path: '/recharges', name: '充值', caps: ['recharge.read'] },
   { path: '/tokens', name: 'API Key', caps: ['token.read'] },
-  { path: '/playground', name: '试调用', caps: ['playground.execute'] },
   { path: '/catalog', name: '商品广场', caps: ['sku.read'] },
-  { path: '/usage', name: '用量', caps: ['usage.read'] },
+  { path: '/account-center?section=usage', name: '用量', caps: ['usage.read'] },
   { path: '/billing-details?section=bills', name: '账单', caps: ['bill.read'] },
 ].filter((item) => item.caps.some((c) => hasCap(c))))
 
@@ -211,7 +210,7 @@ const promptTokens = computed(() => usage.value.reduce((n, it) => n + (Number(it
 const completionTokens = computed(() => usage.value.reduce((n, it) => n + (Number(it.completion_tokens) || 0), 0))
 const usageCapped = computed(() => usageTotal.value > usage.value.length)
 const usageNote = computed(() => {
-  if (!usageTotal.value) return '这 7 天还没有成功请求。用量页能看到每一次明细。'
+  if (!usageTotal.value) return '这 7 天还没有成功请求。账户中心能看到每一次明细。'
   if (usageCapped.value) return `按最近 ${usage.value.length} 条成功请求画日分布，区间共 ${intFmt(usageTotal.value)} 条。更早的日期会偏低。`
   return `区间 ${intFmt(usageTotal.value)} 条已全部画入。`
 })

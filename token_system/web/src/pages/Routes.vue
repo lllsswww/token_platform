@@ -19,6 +19,10 @@
         <div>
           <label>上游模型名 upstream_model</label>
           <input v-model="form.upstream_model" required placeholder="可与对外名不同" />
+          <p v-if="upstreamHint" class="muted tiny">{{ upstreamHint }}</p>
+          <div v-if="templateIDs.length" class="chip-row">
+            <button v-for="id in templateIDs" :key="id" class="chip" type="button" @click="form.upstream_model = id">{{ id }}</button>
+          </div>
         </div>
         <div>
           <label>渠道</label>
@@ -141,6 +145,7 @@ import { fromMillionPrice, toMillionPrice } from '../token-price'
 
 const items = ref([])
 const channels = ref([])
+const providers = ref([])
 const tenants = ref([])
 const error = ref('')
 const notice = ref('')
@@ -209,6 +214,13 @@ const availableChannels = computed(() => {
   )
   return channels.value.filter((ch) => !taken.has(ch.id) || ch.id === form.channel_id)
 })
+const pickedProvider = computed(() => {
+  const ch = channels.value.find((c) => Number(c.id) === Number(form.channel_id))
+  if (!ch?.provider_code) return null
+  return providers.value.find((p) => p.code === ch.provider_code) || null
+})
+const templateIDs = computed(() => (pickedProvider.value && !pickedProvider.value.manual_upstream ? pickedProvider.value.models || [] : []))
+const upstreamHint = computed(() => (pickedProvider.value?.manual_upstream ? '上游模型填接入点或厂商文档中的模型名。' : ''))
 const channelSelectOptions = computed(() => channelOptions(availableChannels.value).map((o) => {
   const ch = availableChannels.value.find((c) => c.id === o.value)
   return { ...o, label: ch ? `${ch.name} (${ch.status})` : o.label }
@@ -239,7 +251,10 @@ async function load() {
   const routes = await api.listRoutes()
   items.value = routes.items || []
   const extra = []
-  if (hasCap('channel.read')) extra.push(api.listChannels().then((ch) => { channels.value = ch.items || [] }))
+  if (hasCap('channel.read')) {
+    extra.push(api.listChannels().then((ch) => { channels.value = ch.items || [] }))
+    extra.push(api.listChannelProviders().then((data) => { providers.value = data.items || [] }).catch(() => { providers.value = [] }))
+  }
   if (hasCap('tenant.read')) extra.push(api.listTenants().then((ten) => { tenants.value = ten.items || [] }))
   await Promise.all(extra)
 }

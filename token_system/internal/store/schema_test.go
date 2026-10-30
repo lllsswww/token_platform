@@ -5,6 +5,31 @@ import (
 	"testing"
 )
 
+func TestChannelProviderCodeSchema(t *testing.T) {
+	body := tableDDL(schemaSQL, "channel")
+	if !strings.Contains(body, "provider_code VARCHAR(32) NULL") {
+		t.Fatal("channel.provider_code must be nullable")
+	}
+	if !strings.Contains(body, "UNIQUE KEY uk_channel_provider (provider_code)") {
+		t.Fatal("missing uk_channel_provider")
+	}
+	if strings.Contains(strings.ToLower(body), "where provider_code") {
+		t.Fatal("partial index is not valid on this MySQL 8.0 schema")
+	}
+	for _, ddl := range []string{channelProviderColumnDDL, channelProviderIndexDDL} {
+		upper := strings.ToUpper(ddl)
+		if strings.Contains(upper, "UPDATE") || strings.Contains(upper, "DELETE") {
+			t.Fatalf("migration must not rewrite channel rows: %s", ddl)
+		}
+	}
+	if strings.Contains(strings.ToLower(channelProviderIndexDDL), "where") {
+		t.Fatal("unique index must allow multiple NULL provider codes")
+	}
+	if !strings.Contains(channelProviderColumnDDL, "NULL") {
+		t.Fatal("existing rows must keep a NULL provider code")
+	}
+}
+
 func TestUsageRecordSchemaHasNoRequestIDOrCost(t *testing.T) {
 	body := tableDDL(schemaSQL, "usage_record")
 	if body == "" {
@@ -578,6 +603,40 @@ func TestPhoneLoginSchema(t *testing.T) {
 	}
 	if tableDDL(schemaSQL, "phone_login_code") == "" {
 		t.Fatal("phone_login_code missing")
+	}
+}
+
+func TestBundleScenarioAndComposeSchema(t *testing.T) {
+	scenario := tableDDL(schemaSQL, "bundle_scenario")
+	if scenario == "" {
+		t.Fatal("bundle_scenario missing")
+	}
+	for _, col := range []string{"code", "name", "summary", "required_types", "sort", "status"} {
+		if !strings.Contains(scenario, col) {
+			t.Fatalf("bundle_scenario missing %s", col)
+		}
+	}
+	if !strings.Contains(scenario, "PRIMARY KEY (code)") {
+		t.Fatal("bundle_scenario.code must be unique")
+	}
+	bundle := tableDDL(schemaSQL, "bundle")
+	if !strings.Contains(bundle, "scenario_code") || !strings.Contains(bundle, "idx_bundle_scenario") {
+		t.Fatal("bundle.scenario_code missing")
+	}
+	if !strings.Contains(bundle, "bundle_type") {
+		t.Fatal("bundle_type must stay")
+	}
+	order := tableDDL(schemaSQL, "`order`")
+	if !strings.Contains(order, "compose") || !strings.Contains(order, "TINYINT(1) NOT NULL DEFAULT 0") {
+		t.Fatal("order.compose must default to 0")
+	}
+	for _, code := range []string{"inference", "training", "hpc", "general"} {
+		if !strings.Contains(schemaSQL, "'"+code+"'") {
+			t.Fatalf("seed scenario %s missing", code)
+		}
+	}
+	if strings.Contains(schemaSQL, "INSERT OR IGNORE") {
+		t.Fatal("scenario seeds must use INSERT IGNORE")
 	}
 }
 

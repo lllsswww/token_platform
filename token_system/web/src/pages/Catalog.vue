@@ -22,11 +22,15 @@
     <div v-if="notice" class="alert ok">{{ notice }}</div>
 
     <div class="kind-switch wrap" role="tablist" aria-label="商品范围">
-      <button type="button" role="tab" :aria-selected="view === 'all'" :class="{ 'is-on': view === 'all' }" @click="setView('all')">全部</button>
-      <button type="button" role="tab" :aria-selected="view === 'bundle'" :class="{ 'is-on': view === 'bundle' }" @click="setView('bundle')">套餐 {{ shelfBundles.length }}</button>
-      <button type="button" role="tab" :aria-selected="view === 'compute'" :class="{ 'is-on': view === 'compute' }" @click="setView('compute')">GPU {{ skuCount('compute') }}</button>
-      <button type="button" role="tab" :aria-selected="view === 'storage'" :class="{ 'is-on': view === 'storage' }" @click="setView('storage')">存储 {{ skuCount('storage') }}</button>
-      <button type="button" role="tab" :aria-selected="view === 'network'" :class="{ 'is-on': view === 'network' }" @click="setView('network')">网络 {{ skuCount('network') }}</button>
+      <button v-if="!portal" type="button" role="tab" :aria-selected="view === 'all'" :class="{ 'is-on': view === 'all' }" @click="setView('all')">全部</button>
+      <button type="button" role="tab" :aria-selected="bundleTabOn" :class="{ 'is-on': bundleTabOn }" @click="setView('bundle')">套餐 {{ shelfBundles.length }}</button>
+      <button type="button" role="tab" :aria-selected="view === 'compose'" :class="{ 'is-on': view === 'compose' }" @click="openComposeTab">自由搭配</button>
+      <button v-if="portal" type="button" role="tab" :aria-selected="portalShelf === 'single'" :class="{ 'is-on': portalShelf === 'single' }" @click="setView('sku')">单品 {{ shelfSkus.length }}</button>
+      <template v-if="!portal">
+        <button type="button" role="tab" :aria-selected="view === 'compute'" :class="{ 'is-on': view === 'compute' }" @click="setView('compute')">GPU {{ skuCount('compute') }}</button>
+        <button type="button" role="tab" :aria-selected="view === 'storage'" :class="{ 'is-on': view === 'storage' }" @click="setView('storage')">存储 {{ skuCount('storage') }}</button>
+        <button type="button" role="tab" :aria-selected="view === 'network'" :class="{ 'is-on': view === 'network' }" @click="setView('network')">网络 {{ skuCount('network') }}</button>
+      </template>
     </div>
     <p class="plaza-note">{{ viewNote }}</p>
 
@@ -170,6 +174,17 @@
             <input v-model="bundleForm.name" required placeholder="例如 GPU 工作站" />
           </div>
           <div>
+            <label>场景</label>
+            <select v-model="bundleForm.scenario_code">
+              <option v-for="sc in scenarioChoices" :key="sc.code" :value="sc.code">{{ sc.name }}</option>
+            </select>
+            <p v-if="selectedScenario?.summary" class="muted tiny" style="margin-top:6px;">{{ selectedScenario.summary }}</p>
+          </div>
+          <div v-if="bundleForm.id">
+            <label>编排来源</label>
+            <input :value="bundleForm.bundle_type === 'custom' ? '定制套餐' : '平台套餐'" disabled />
+          </div>
+          <div>
             <label>是否在售</label>
             <select v-model="bundleForm.status">
               <option value="on_sale">在售</option>
@@ -182,6 +197,35 @@
           </div>
         </div>
         <p class="muted tiny" style="margin-top:10px;">勾选要放进这套的商品，每件按 1 份。下单时还会按规则补上必须一起开通的网络和存储。结算价以已发布的价格为准。</p>
+        <div v-if="hasCap('bundle.write')" style="margin-top:12px;">
+          <button class="btn link" type="button" @click="scenarioCreating = !scenarioCreating">{{ scenarioCreating ? '收起新增场景' : '新增场景' }}</button>
+          <div v-if="scenarioCreating" class="grid2" style="margin-top:8px;">
+            <div>
+              <label>场景编码</label>
+              <input v-model="scenarioDraft.code" placeholder="例如 finetune" autocomplete="off" />
+            </div>
+            <div>
+              <label>场景名称</label>
+              <input v-model="scenarioDraft.name" placeholder="例如 微调" />
+            </div>
+            <div style="grid-column: 1 / -1;">
+              <label>一行说明</label>
+              <input v-model="scenarioDraft.summary" placeholder="显示在筛选和卡片上" />
+            </div>
+            <div style="grid-column: 1 / -1;">
+              <p class="muted tiny">必须包含</p>
+              <div class="check-grid">
+                <label v-for="opt in scenarioTypeOptions" :key="opt.type" class="check">
+                  <input v-model="scenarioDraft.required_types" type="checkbox" :value="opt.type" />
+                  <span>{{ opt.label }}</span>
+                </label>
+              </div>
+            </div>
+            <div>
+              <button class="btn secondary" type="button" :disabled="scenarioSaving" @click="saveScenario">保存场景</button>
+            </div>
+          </div>
+        </div>
         <p v-if="!skuPickGroups.length" class="muted tiny" style="margin-top:10px;">还没有单品。先上架 GPU、存储或网络，再来编排套餐。</p>
         <div v-for="group in skuPickGroups" :key="group.type" style="margin-top:12px;">
           <p class="muted tiny">{{ group.label }}</p>
@@ -196,7 +240,8 @@
         </div>
         <div class="actions" style="margin-top:14px;">
           <button class="btn secondary" type="button" @click="bundleEditing = false">取消</button>
-          <button class="btn" type="submit" :disabled="saving || !bundleForm.sku_ids.length">保存套餐</button>
+          <button class="btn" type="submit" :disabled="saving || !bundleForm.sku_ids.length || !!bundleGap">保存套餐</button>
+          <span v-if="bundleGap" class="tiny danger-text">{{ bundleGap }}</span>
         </div>
       </form>
     </div>
@@ -204,16 +249,77 @@
     <p v-if="loading" class="muted">正在整理商品…</p>
 
     <template v-else>
+      <template v-if="showCompose">
+        <h2 class="section-label">自由搭配</h2>
+        <div class="kind-switch wrap" role="tablist" aria-label="自由搭配步骤">
+          <button v-for="(label, index) in composeLabels" :key="label" type="button" :class="{ 'is-on': composeStep === index }" :disabled="index > composeStep" @click="composeStep = index">{{ index + 1 }}. {{ label }}</button>
+        </div>
+        <p class="plaza-note">{{ composeStepNote }}</p>
+        <p v-if="composeStep < 3 && composeStepBlocked" class="tiny danger-text">{{ composeStepBlocked }}</p>
+        <div v-if="composeStep < 3 && composeOptions(composeCurrentType).length" class="sku-grid">
+          <button
+            v-for="item in composeOptions(composeCurrentType)"
+            :key="item.sku_code"
+            type="button"
+            class="sku-card is-button"
+            :class="{ 'is-picked': composePick[composeCurrentType] === item.sku_code }"
+            @click="pickCompose(composeCurrentType, item.sku_code)"
+          >
+            <div class="sku-type">{{ typeLabel(item.resource_type) }}</div>
+            <div class="account-name">{{ item.name }}</div>
+            <div class="muted tiny">{{ composeSpecLine(item) }}</div>
+            <div class="sku-price" style="font-size:1.2rem;">
+              <span class="cur">{{ item.price?.currency || 'CNY' }}</span>
+              {{ priceText(item) }}
+              <span class="unit">{{ priceUnit(item) }}</span>
+            </div>
+            <p v-if="item.inventory && !item.inventory.unlimited" class="muted tiny">还可卖 {{ item.inventory.available }} / {{ item.inventory.capacity }}</p>
+          </button>
+        </div>
+        <div v-if="composeStep === 3">
+          <div v-if="canPickTenant" style="margin:12px 0;">
+            <label>开通到哪个租户</label>
+            <TenantSelect v-model="checkoutTenant" :tenants="tenants" required placeholder="选择租户" />
+          </div>
+          <p class="muted tiny">{{ composeSameAsBundle ? '没有改商品，将按原套餐下单。' : '按已选的三件商品下单。' }}</p>
+          <p v-if="previewLoading" class="muted tiny">正在计算应付金额…</p>
+          <div v-else-if="previewError" class="alert err">{{ previewError }}</div>
+          <ul v-else class="step-list" style="margin:12px 0;">
+            <li v-for="row in preview" :key="row.sku_code">
+              <strong>{{ row.name || row.sku_code }}</strong>
+              <span v-if="row.auto_bound" class="badge warn" style="margin-left:8px;">自动带上</span>
+              <p class="muted tiny">
+                {{ typeLabel(row.resource_type) }} · {{ row.billing_mode === 'subscription' ? '包月' : '按量' }}
+                <template v-if="qtySuffix(row.quantity)">{{ qtySuffix(row.quantity) }}</template>
+                · {{ formatMoney(row.amount || 0) }}
+              </p>
+            </li>
+          </ul>
+          <div class="sku-price" style="font-size:22px;">应付 {{ formatMoney(previewTotal) }}</div>
+        </div>
+        <div class="actions" style="margin-top:14px;">
+          <button v-if="composeStep > 0" class="btn secondary" type="button" @click="composeStep -= 1">上一步</button>
+          <button v-if="composeStep < 3" class="btn" type="button" :disabled="!canComposeNext" @click="composeStep += 1">下一步</button>
+          <button v-else class="btn" type="button" :disabled="previewLoading || !!previewError || submitting || !preview.length" @click="placeComposeOrder">创建订单</button>
+        </div>
+      </template>
+
       <template v-if="showBundles">
         <h2 class="section-label">套餐</h2>
+        <div v-if="activeScenarios.length || hasOtherBundles" class="kind-switch wrap" role="tablist" aria-label="套餐场景">
+          <button type="button" :class="{ 'is-on': scenarioFilter === 'all' }" @click="scenarioFilter = 'all'">全部</button>
+          <button v-for="sc in activeScenarios" :key="sc.code" type="button" :class="{ 'is-on': scenarioFilter === sc.code }" @click="scenarioFilter = sc.code">{{ sc.name }}</button>
+          <button v-if="hasOtherBundles" type="button" :class="{ 'is-on': scenarioFilter === 'other' }" @click="scenarioFilter = 'other'">其他</button>
+        </div>
+        <p v-if="activeScenarioSummary" class="plaza-note">{{ activeScenarioSummary }}</p>
         <p v-if="!filteredBundles.length" class="plaza-note">{{ bundleEmpty }}</p>
         <div v-else class="sku-grid">
           <article v-for="item in filteredBundles" :key="'b' + item.id" class="sku-card is-bundle" :class="{ off: item.status !== 'on_sale' }">
             <header class="sku-card-head">
               <div>
-                <div class="sku-type">套餐</div>
+                <div class="sku-type">{{ item.scenario_name || '套餐' }}</div>
                 <div class="account-name">{{ item.name }}</div>
-                <div class="muted tiny">{{ bundleTypeLabel(item.bundle_type) }} · {{ durationText(item) }}</div>
+                <div class="muted tiny">{{ bundleSubtitle(item) }}</div>
               </div>
               <span class="badge" :class="item.status === 'on_sale' ? 'tone-available' : 'off'">
                 {{ item.status === 'on_sale' ? '在售' : '已下架' }}
@@ -246,6 +352,12 @@
                   :disabled="!!bundleBlock(item)"
                   @click="openBundleCheckout(item)"
                 >{{ portal ? '选这套' : '下单这套' }}</button>
+                <button
+                  v-if="canAdjustBundle(item)"
+                  class="btn secondary btn-sm"
+                  type="button"
+                  @click="adjustBundle(item)"
+                >按这套调整</button>
               </Can>
               <Can cap="bundle.write">
                 <button class="btn link" type="button" @click="startEditBundle(item)">编辑</button>
@@ -367,6 +479,7 @@ const route = useRoute()
 const router = useRouter()
 const items = ref([])
 const bundles = ref([])
+const scenarios = ref([])
 const tenants = ref([])
 const error = ref('')
 const notice = ref('')
@@ -393,7 +506,27 @@ const bundleForm = reactive({
   status: 'on_sale',
   duration_months: '',
   sku_ids: [],
+  scenario_code: 'general',
+  bundle_type: 'standard',
 })
+const scenarioFilter = ref('all')
+const scenarioCreating = ref(false)
+const scenarioSaving = ref(false)
+const scenarioDraft = reactive({
+  code: '',
+  name: '',
+  summary: '',
+  required_types: [],
+})
+const scenarioTypeOptions = [
+  { type: 'compute', label: 'GPU' },
+  { type: 'storage', label: '存储' },
+  { type: 'network', label: '网络' },
+]
+const composeLabels = ['GPU', '存储', '网络', '确认']
+const composeStep = ref(0)
+const composePick = reactive({ compute: '', storage: '', network: '' })
+const composeOrigin = ref(null)
 
 const targets = ref({ models: [], pools: [] })
 const targetsLoaded = ref(false)
@@ -424,6 +557,8 @@ const form = ref(emptyForm())
 
 function normalizeView(v) {
   const raw = Array.isArray(v) ? v[0] : v
+  if (raw === 'compose') return 'compose'
+  if (raw === 'sku' || raw === 'single') return 'sku'
   if (raw === 'bundle' || raw === 'bundles' || raw === 'combo') return 'bundle'
   if (raw === 'compute' || raw === 'gpu') return 'compute'
   if (raw === 'storage') return 'storage'
@@ -460,8 +595,23 @@ const unitChoices = computed(() => {
   const preferred = defaultBillUnit(form.value.resource_type, form.value.billing_mode)
   return BILL_UNITS.filter((u) => u.value === preferred)
 })
-const showBundles = computed(() => view.value === 'all' || view.value === 'bundle')
-const showSkus = computed(() => view.value !== 'bundle')
+const portalShelf = computed(() => {
+  if (view.value === 'compose') return 'compose'
+  if (view.value === 'sku' || view.value === 'compute' || view.value === 'storage' || view.value === 'network') return 'single'
+  return 'bundle'
+})
+const bundleTabOn = computed(() => (portal.value ? portalShelf.value === 'bundle' : view.value === 'bundle'))
+const showCompose = computed(() => view.value === 'compose')
+const showBundles = computed(() => {
+  if (showCompose.value) return false
+  if (portal.value) return portalShelf.value === 'bundle'
+  return view.value === 'all' || view.value === 'bundle'
+})
+const showSkus = computed(() => {
+  if (showCompose.value) return false
+  if (portal.value) return portalShelf.value === 'single'
+  return view.value === 'all' || view.value === 'sku' || ['compute', 'storage', 'network'].includes(view.value)
+})
 const skuViewType = computed(() => (['compute', 'storage', 'network'].includes(view.value) ? view.value : ''))
 
 function skuInShelf(item) {
@@ -484,8 +634,38 @@ const filteredSkus = computed(() => shelfSkus.value.filter((item) => {
   if (skuViewType.value && item.resource_type !== skuViewType.value) return false
   return matchesKeyword([item.name, item.sku_code])
 }))
+const activeScenarios = computed(() => scenarios.value.filter((sc) => sc.status !== 'disabled'))
+const activeScenarioCodes = computed(() => new Set(activeScenarios.value.map((sc) => sc.code)))
+const hasOtherBundles = computed(() => shelfBundles.value.some((item) => !activeScenarioCodes.value.has(item.scenario_code || 'general')))
+const activeScenarioSummary = computed(() => {
+  const sc = activeScenarios.value.find((item) => item.code === scenarioFilter.value)
+  return sc?.summary || ''
+})
+const scenarioChoices = computed(() => {
+  const list = activeScenarios.value.slice()
+  const cur = bundleForm.scenario_code
+  if (cur && !list.some((sc) => sc.code === cur)) {
+    const named = bundles.value.find((item) => item.scenario_code === cur)
+    list.push({ code: cur, name: named?.scenario_name || '当前场景', summary: named?.scenario_summary || '', required_types: [], status: 'disabled' })
+  }
+  return list
+})
+const selectedScenario = computed(() => scenarioChoices.value.find((sc) => sc.code === bundleForm.scenario_code) || null)
+const bundleGap = computed(() => {
+  const need = selectedScenario.value?.required_types || []
+  if (!need.length) return ''
+  const have = new Set()
+  for (const id of bundleForm.sku_ids) {
+    const sku = items.value.find((item) => item.id === id)
+    if (sku) have.add(sku.resource_type)
+  }
+  const names = { compute: 'GPU', storage: '存储', network: '网络' }
+  const missing = need.filter((typ) => !have.has(typ)).map((typ) => names[typ] || typ)
+  return missing.length ? `还缺${missing.join('、')}，保存前请勾选。` : ''
+})
 const filteredBundles = computed(() => shelfBundles.value.filter((item) => {
-  const parts = [item.name]
+  if (!bundleMatchesScenario(item)) return false
+  const parts = [item.name, item.scenario_name]
   for (const it of item.items || []) parts.push(it.sku_name, it.sku_code)
   return matchesKeyword(parts)
 }))
@@ -502,8 +682,10 @@ const pairHint = computed(() => (
     : '目前没有必须一起买的搭配。'
 ))
 const viewNote = computed(() => ({
-  all: '套餐一次配齐；单品用来只补 GPU、存储或网络。',
-  bundle: '一套里的商品会一起开通。还缺的网络或存储，确认订单时会自动补上。',
+  all: '套餐一次配齐；自由搭配自己选 GPU、存储和网络；单品用来只补其中一类。',
+  bundle: '按场景挑选。一套里的商品会一起开通。',
+  compose: '依次选择 GPU、存储和网络。确认时按已发布价格加总。',
+  sku: '单品用来在已有资源之外单独扩容。只买存储或网络时，不会自动再带 GPU。',
   compute: '买 GPU 时，必须的网络和存储会自动加进订单，不用再单独找。',
   storage: '存储按容量卖。卖完就不能再下单。',
   network: '网络按带宽卖。卖完就不能再下单。',
@@ -548,13 +730,127 @@ function audienceLabel(a) {
   if (a === 'personal') return '只卖给个人'
   return ''
 }
-function bundleTypeLabel(t) {
-  if (!t || t === 'standard') return '标准套餐'
-  if (t === 'custom') return '定制套餐'
-  return t
-}
 function durationText(item) {
   return item.duration_months ? `可用 ${item.duration_months} 个月` : '不限使用时长'
+}
+function bundleSubtitle(item) {
+  const bits = []
+  if (item.scenario_summary) bits.push(item.scenario_summary)
+  bits.push(durationText(item))
+  return bits.join(' · ')
+}
+function bundleMatchesScenario(item) {
+  const code = item.scenario_code || 'general'
+  if (scenarioFilter.value === 'all') return true
+  if (scenarioFilter.value === 'other') return !activeScenarioCodes.value.has(code)
+  return code === scenarioFilter.value
+}
+function canAdjustBundle(item) {
+  const rows = item?.items || []
+  if (rows.length !== 3) return false
+  const types = new Set(rows.map((it) => it.resource_type))
+  return types.size === 3 && types.has('compute') && types.has('storage') && types.has('network')
+}
+function outsideSaleWindow(item) {
+  const now = Date.now()
+  const from = item.effective_from ? Date.parse(item.effective_from) : NaN
+  const to = item.effective_to ? Date.parse(item.effective_to) : NaN
+  if (Number.isFinite(from) && from > now) return true
+  if (Number.isFinite(to) && to < now) return true
+  return false
+}
+function composeReason(item) {
+  if (!item || item.status !== 'on_sale' || outsideSaleWindow(item)) return '未上架'
+  if (!item.delivery_ready) return '还不能交付'
+  if (item.billing_mode !== 'metered' && !item.price?.has_published) return '未发布价格'
+  if (item.inventory && !item.inventory.unlimited && Number(item.inventory.available) <= 0) return '库存为 0'
+  if (!bindingOk(item)) return '关联的模型或资源没启用'
+  return ''
+}
+function composeOptions(type) {
+  return items.value.filter((item) => item.resource_type === type && !composeReason(item))
+}
+function composeEmptyReason(type) {
+  const all = items.value.filter((item) => item.resource_type === type)
+  if (!all.length) return '这一步没有可选商品。可能是未上架、受众不符、还不能交付、未发布价格，或库存为 0。'
+  const reasons = [...new Set(all.map(composeReason).filter(Boolean))]
+  return reasons.length ? `这一步没有可选商品：${reasons.join('、')}。` : '这一步没有可选商品。'
+}
+const composeCurrentType = computed(() => ['compute', 'storage', 'network'][composeStep.value] || '')
+const composeStepBlocked = computed(() => {
+  if (composeStep.value >= 3) return ''
+  const type = composeCurrentType.value
+  const options = composeOptions(type)
+  if (!options.length) return composeEmptyReason(type)
+  const picked = composePick[type]
+  if (picked && !options.some((item) => item.sku_code === picked)) {
+    const sku = items.value.find((item) => item.sku_code === picked)
+    return `已选的商品现在不能买：${composeReason(sku) || '不可选'}`
+  }
+  return ''
+})
+const canComposeNext = computed(() => {
+  if (composeStep.value >= 3 || composeStepBlocked.value) return false
+  const type = composeCurrentType.value
+  return !!composePick[type] && composeOptions(type).some((item) => item.sku_code === composePick[type])
+})
+const composeSameAsBundle = computed(() => {
+  const origin = composeOrigin.value
+  if (!origin) return false
+  const now = [composePick.compute, composePick.storage, composePick.network].filter(Boolean).slice().sort()
+  const prev = origin.codes.slice().sort()
+  return now.length === prev.length && now.every((code, index) => code === prev[index])
+})
+const composeStepNote = computed(() => {
+  if (composeStep.value === 0) return '选一件 GPU。需要同时选择存储和网络，不会被限定成某一个商品编码。'
+  if (composeStep.value === 1) return '选一件存储。容量是这件商品自己的规格，不能在这里改数字。'
+  if (composeStep.value === 2) return '选一件网络。带宽是这件商品自己的规格，不能在这里改数字。'
+  return '确认三件商品和应付金额。按量的 GPU 这次应付是 0，包月费用已经加总。'
+})
+function composeSpecLine(item) {
+  const spec = specOf(item)
+  if (item.resource_type === 'compute') {
+    const pool = spec.pool_id ? `资源池 #${spec.pool_id}` : '未关联资源池'
+    const model = spec.model || spec.public_model || '未关联模型'
+    return `${spec.gpu_type || '卡型未标'} × ${spec.gpu_count || 1} · ${pool} · 模型 ${model}`
+  }
+  if (item.resource_type === 'storage') return `容量 ${spec.capacity_gb || '—'} GB`
+  return `带宽 ${spec.bandwidth_mbps || '—'} Mbps`
+}
+function resetCompose() {
+  composeOrigin.value = null
+  composePick.compute = ''
+  composePick.storage = ''
+  composePick.network = ''
+  composeStep.value = 0
+  preview.value = []
+  previewError.value = ''
+}
+function openComposeTab() {
+  if (view.value !== 'compose') resetCompose()
+  setView('compose')
+}
+function pickCompose(type, code) {
+  composePick[type] = code
+  const order = ['compute', 'storage', 'network']
+  const start = order.indexOf(type)
+  for (const later of order.slice(start + 1)) {
+    const cur = composePick[later]
+    if (cur && !composeOptions(later).some((item) => item.sku_code === cur)) composePick[later] = ''
+  }
+}
+function adjustBundle(item) {
+  const byType = {}
+  for (const it of item.items || []) byType[it.resource_type] = it.sku_code
+  composeOrigin.value = {
+    bundleId: item.id,
+    codes: (item.items || []).map((it) => it.sku_code).filter(Boolean),
+  }
+  composePick.compute = byType.compute || ''
+  composePick.storage = byType.storage || ''
+  composePick.network = byType.network || ''
+  composeStep.value = 0
+  setView('compose')
 }
 function qtySuffix(q) {
   const n = Number(q)
@@ -653,14 +949,36 @@ function scrollEditor() {
 async function reload() {
   error.value = ''
   try {
-    const [skuData, bundleData] = await Promise.all([api.listSKUs(), api.listBundles()])
+    const [skuData, bundleData, scenarioData] = await Promise.all([
+      api.listSKUs(),
+      api.listBundles(),
+      api.listBundleScenarios(hasCap('bundle.write')),
+    ])
     items.value = (skuData.items || []).filter((x) => x.resource_type !== 'token')
     bundles.value = bundleData.items || []
+    scenarios.value = scenarioData.items || []
+    if (scenarioFilter.value !== 'all' && scenarioFilter.value !== 'other' && !activeScenarioCodes.value.has(scenarioFilter.value)) {
+      scenarioFilter.value = 'all'
+    }
   } catch (e) {
     error.value = e.message
   } finally {
     loading.value = false
   }
+}
+
+async function loadComposePreview() {
+  if (composeSameAsBundle.value && composeOrigin.value) {
+    await openPreview(`bundle_id=${composeOrigin.value.bundleId}`)
+    return
+  }
+  const codes = [composePick.compute, composePick.storage, composePick.network].filter(Boolean)
+  if (codes.length !== 3) {
+    preview.value = []
+    previewError.value = '请先选齐 GPU、存储和网络。'
+    return
+  }
+  await openPreview(`sku_code=${codes.map(encodeURIComponent).join(',')}&compose=1`)
 }
 
 async function openPreview(query) {
@@ -708,6 +1026,7 @@ async function placeOrder() {
     const row = await api.createOrder(body)
     notice.value = `已创建 ${row.order_no}。请到订单里完成支付。`
     checkout.value = null
+    resetCompose()
     router.push('/orders')
   } catch (e) {
     previewError.value = e.message
@@ -744,12 +1063,39 @@ function bundlePayload(item, overrides = {}) {
     name: overrides.name ?? item.name,
     status: overrides.status ?? item.status,
     bundle_type: item.bundle_type || 'standard',
+    scenario_code: overrides.scenario_code ?? (item.scenario_code || 'general'),
     duration_months: Number(overrides.duration_months ?? item.duration_months) || 0,
     price_mode: item.price_mode || 'sum',
     items: (item.items || []).map((it) => ({
       sku_id: it.sku_id,
       quantity: String(it.quantity || '1'),
     })),
+  }
+}
+
+async function placeComposeOrder() {
+  const tenant_id = tenantId()
+  if (!tenant_id) {
+    previewError.value = '请选择要开通的租户。'
+    return
+  }
+  submitting.value = true
+  previewError.value = ''
+  try {
+    const body = { tenant_id }
+    if (composeSameAsBundle.value && composeOrigin.value) body.bundle_id = composeOrigin.value.bundleId
+    else {
+      body.compose = true
+      body.items = [composePick.compute, composePick.storage, composePick.network].map((sku_code) => ({ sku_code, quantity: '1' }))
+    }
+    const row = await api.createOrder(body)
+    notice.value = `已创建 ${row.order_no}。请到订单里完成支付。`
+    resetCompose()
+    router.push('/orders')
+  } catch (e) {
+    previewError.value = e.message
+  } finally {
+    submitting.value = false
   }
 }
 
@@ -904,7 +1250,16 @@ function startCreateBundle() {
   error.value = ''
   notice.value = ''
   skuEditing.value = false
-  Object.assign(bundleForm, { id: 0, name: '', status: 'on_sale', duration_months: '', sku_ids: [] })
+  const preferred = activeScenarios.value.find((sc) => sc.code === 'inference') || activeScenarios.value[0]
+  Object.assign(bundleForm, {
+    id: 0,
+    name: '',
+    status: 'on_sale',
+    duration_months: '',
+    sku_ids: [],
+    scenario_code: preferred?.code || 'general',
+    bundle_type: 'standard',
+  })
   setView('bundle')
   bundleEditing.value = true
   scrollEditor()
@@ -920,6 +1275,8 @@ function startEditBundle(item) {
     status: item.status || 'on_sale',
     duration_months: item.duration_months || '',
     sku_ids: (item.items || []).map((it) => it.sku_id).filter(Boolean),
+    scenario_code: item.scenario_code || 'general',
+    bundle_type: item.bundle_type || 'standard',
   })
   bundleEditing.value = true
   scrollEditor()
@@ -1043,6 +1400,7 @@ async function saveBundle() {
     const body = {
       name: bundleForm.name,
       status: bundleForm.status,
+      scenario_code: bundleForm.scenario_code || 'general',
       duration_months: Number(bundleForm.duration_months) || 0,
       items: bundleForm.sku_ids.map((id) => ({ sku_id: id, quantity: '1' })),
     }
@@ -1062,6 +1420,42 @@ async function saveBundle() {
     error.value = e.message
   } finally {
     saving.value = false
+  }
+}
+
+async function saveScenario() {
+  const code = scenarioDraft.code.trim()
+  if (!/^[a-z][a-z0-9-]{0,31}$/.test(code)) {
+    error.value = '场景编码需以小写字母开头，只能含小写字母、数字或连字符，且不超过 32 位。'
+    return
+  }
+  if (!scenarioDraft.name.trim()) {
+    error.value = '请填写场景名称。'
+    return
+  }
+  scenarioSaving.value = true
+  error.value = ''
+  try {
+    const row = await api.createBundleScenario({
+      code,
+      name: scenarioDraft.name.trim(),
+      summary: scenarioDraft.summary.trim(),
+      required_types: scenarioDraft.required_types.slice(),
+      sort: scenarios.value.length + 1,
+      status: 'active',
+    })
+    scenarioCreating.value = false
+    scenarioDraft.code = ''
+    scenarioDraft.name = ''
+    scenarioDraft.summary = ''
+    scenarioDraft.required_types = []
+    await reload()
+    bundleForm.scenario_code = row.code || code
+    notice.value = '场景已保存，可以选进套餐。'
+  } catch (e) {
+    error.value = e.message
+  } finally {
+    scenarioSaving.value = false
   }
 }
 
@@ -1085,6 +1479,10 @@ function onKey(ev) {
 watch(() => route.query.view, (v) => {
   const next = normalizeView(v)
   if (next !== view.value) view.value = next
+})
+
+watch(composeStep, (step) => {
+  if (view.value === 'compose' && step === 3) loadComposePreview()
 })
 
 onMounted(async () => {

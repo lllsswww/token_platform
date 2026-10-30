@@ -92,14 +92,19 @@ type QuotaRule struct {
 }
 
 // ChannelMeta is an enabled channel used by the health prober.
-// It does not carry credentials.
+// Credential is filled in gateway memory and is not part of the JSON snapshot.
+// CredentialRef is the sealed reference, same as on a route row.
 type ChannelMeta struct {
-	ID            int64           `json:"id"`
-	Name          string          `json:"name"`
-	BaseURL       string          `json:"base_url"`
-	HealthPath    string          `json:"health_path,omitempty"`
-	TimeoutMs     int             `json:"timeout_ms,omitempty"`
-	BreakerPolicy json.RawMessage `json:"breaker_policy,omitempty"`
+	ID              int64           `json:"id"`
+	Name            string          `json:"name"`
+	BaseURL         string          `json:"base_url"`
+	HealthPath      string          `json:"health_path,omitempty"`
+	TimeoutMs       int             `json:"timeout_ms,omitempty"`
+	BreakerPolicy   json.RawMessage `json:"breaker_policy,omitempty"`
+	ProviderCode    string          `json:"provider_code,omitempty"`
+	CredentialRef   string          `json:"credential_ref,omitempty"`
+	Credential      string          `json:"-"`
+	CredentialError string          `json:"-"`
 }
 
 // RouteTarget is one enabled mapping row joined with its channel.

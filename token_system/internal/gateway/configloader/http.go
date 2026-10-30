@@ -3,6 +3,7 @@ package configloader
 import (
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"time"
 
@@ -72,6 +73,20 @@ func (l *HTTPLoader) LoadSnapshot() (snapshot.Snapshot, error) {
 			routes[i].Credential = cred
 		}
 		wire.Routes[model] = routes
+	}
+	for i := range wire.Channels {
+		ref := wire.Channels[i].CredentialRef
+		if ref == "" {
+			continue
+		}
+		cred, err := l.Resolver.Resolve(ref)
+		if err != nil {
+			log.Printf("channel credential decrypt failed id=%d", wire.Channels[i].ID)
+			wire.Channels[i].Credential = ""
+			wire.Channels[i].CredentialError = "解密失败"
+			continue
+		}
+		wire.Channels[i].Credential = cred
 	}
 	return wire, nil
 }

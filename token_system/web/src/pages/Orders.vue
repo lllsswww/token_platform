@@ -48,6 +48,7 @@
           <div>
             <div class="account-name">{{ row.tenant_name || ('租户 #' + row.tenant_id) }}</div>
             <div class="muted tiny mono">{{ row.order_no }} · {{ skuOf(row) }}</div>
+            <div v-if="purchaseLabel(row)" class="muted tiny">{{ purchaseLabel(row) }}</div>
             <div class="muted tiny" v-if="isResource(row)">资源单：支付结清后开通，成功后自动完成。</div>
             <div class="muted tiny" v-else>历史预付订单。新的入账请走充值。</div>
           </div>
@@ -201,6 +202,13 @@ function statusLabel(s) {
 function skuOf(row) {
   const codes = (row.items || []).map((x) => x.sku_code).filter(Boolean)
   return codes.length ? codes.join(' + ') : 'BALANCE'
+}
+
+function purchaseLabel(row) {
+  if (row.compose) return '自由搭配'
+  if (!row.bundle_id) return ''
+  const name = row.bundle_name || '套餐'
+  return row.scenario_name ? `${name} · ${row.scenario_name}` : name
 }
 
 function isResource(row) {

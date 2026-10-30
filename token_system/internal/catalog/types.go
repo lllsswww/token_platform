@@ -42,6 +42,10 @@ const (
 
 	BundleStandard = "standard"
 	BundleCustom   = "custom"
+
+	ScenarioGeneral  = "general"
+	ScenarioActive   = "active"
+	ScenarioDisabled = "disabled"
 )
 
 type SKU struct {
@@ -259,18 +263,21 @@ type Mapping struct {
 }
 
 type Bundle struct {
-	ID             int64
-	Name           string
-	BundleType     string
-	DurationMonths int
-	HasDuration    bool
-	PriceMode      string
-	Status         string
-	TenantTier     string
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
-	Items          []BundleItem
-	BindHints      []BindHint
+	ID              int64
+	Name            string
+	BundleType      string
+	DurationMonths  int
+	HasDuration     bool
+	PriceMode       string
+	Status          string
+	TenantTier      string
+	ScenarioCode    string
+	ScenarioName    string
+	ScenarioSummary string
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
+	Items           []BundleItem
+	BindHints       []BindHint
 }
 
 type BundleItem struct {
@@ -287,18 +294,21 @@ type BundleItem struct {
 }
 
 type BundleDTO struct {
-	ID             int64           `json:"id"`
-	Name           string          `json:"name"`
-	BundleType     string          `json:"bundle_type"`
-	DurationMonths int             `json:"duration_months,omitempty"`
-	PriceMode      string          `json:"price_mode"`
-	Status         string          `json:"status"`
-	TenantTier     string          `json:"tenant_tier,omitempty"`
-	CreatedAt      string          `json:"created_at"`
-	UpdatedAt      string          `json:"updated_at"`
-	Items          []BundleItemDTO `json:"items,omitempty"`
-	BindHints      []BindHint      `json:"bind_hints,omitempty"`
-	DisplayTotal   string          `json:"display_total,omitempty"`
+	ID              int64           `json:"id"`
+	Name            string          `json:"name"`
+	BundleType      string          `json:"bundle_type"`
+	DurationMonths  int             `json:"duration_months,omitempty"`
+	PriceMode       string          `json:"price_mode"`
+	Status          string          `json:"status"`
+	TenantTier      string          `json:"tenant_tier,omitempty"`
+	ScenarioCode    string          `json:"scenario_code"`
+	ScenarioName    string          `json:"scenario_name,omitempty"`
+	ScenarioSummary string          `json:"scenario_summary,omitempty"`
+	CreatedAt       string          `json:"created_at"`
+	UpdatedAt       string          `json:"updated_at"`
+	Items           []BundleItemDTO `json:"items,omitempty"`
+	BindHints       []BindHint      `json:"bind_hints,omitempty"`
+	DisplayTotal    string          `json:"display_total,omitempty"`
 }
 
 type BundleItemDTO struct {
@@ -313,16 +323,19 @@ type BundleItemDTO struct {
 
 func (b Bundle) ToDTO() BundleDTO {
 	dto := BundleDTO{
-		ID:         b.ID,
-		Name:       b.Name,
-		BundleType: b.BundleType,
-		PriceMode:  b.PriceMode,
-		Status:     b.Status,
-		TenantTier: b.TenantTier,
-		CreatedAt:  b.CreatedAt.Format(time.RFC3339Nano),
-		UpdatedAt:  b.UpdatedAt.Format(time.RFC3339Nano),
-		Items:      make([]BundleItemDTO, 0, len(b.Items)),
-		BindHints:  b.BindHints,
+		ID:              b.ID,
+		Name:            b.Name,
+		BundleType:      b.BundleType,
+		PriceMode:       b.PriceMode,
+		Status:          b.Status,
+		TenantTier:      b.TenantTier,
+		ScenarioCode:    b.ScenarioCode,
+		ScenarioName:    b.ScenarioName,
+		ScenarioSummary: b.ScenarioSummary,
+		CreatedAt:       b.CreatedAt.Format(time.RFC3339Nano),
+		UpdatedAt:       b.UpdatedAt.Format(time.RFC3339Nano),
+		Items:           make([]BundleItemDTO, 0, len(b.Items)),
+		BindHints:       b.BindHints,
 	}
 	if b.HasDuration {
 		dto.DurationMonths = b.DurationMonths
@@ -341,7 +354,54 @@ func (b Bundle) ToDTO() BundleDTO {
 		}
 		dto.Items = append(dto.Items, row)
 	}
+	if dto.ScenarioCode == "" {
+		dto.ScenarioCode = ScenarioGeneral
+	}
 	return dto
+}
+
+type Scenario struct {
+	Code          string
+	Name          string
+	Summary       string
+	RequiredTypes []string
+	Sort          int
+	Status        string
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
+}
+
+type ScenarioDTO struct {
+	Code          string   `json:"code"`
+	Name          string   `json:"name"`
+	Summary       string   `json:"summary"`
+	RequiredTypes []string `json:"required_types"`
+	Sort          int      `json:"sort"`
+	Status        string   `json:"status"`
+}
+
+type ScenarioWrite struct {
+	Code          string   `json:"code"`
+	Name          string   `json:"name"`
+	Summary       string   `json:"summary"`
+	RequiredTypes []string `json:"required_types"`
+	Sort          int      `json:"sort"`
+	Status        string   `json:"status"`
+}
+
+func (s Scenario) ToDTO() ScenarioDTO {
+	types := s.RequiredTypes
+	if types == nil {
+		types = []string{}
+	}
+	return ScenarioDTO{
+		Code:          s.Code,
+		Name:          s.Name,
+		Summary:       s.Summary,
+		RequiredTypes: types,
+		Sort:          s.Sort,
+		Status:        s.Status,
+	}
 }
 
 type PlanItem struct {

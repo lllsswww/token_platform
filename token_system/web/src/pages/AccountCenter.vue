@@ -9,7 +9,7 @@
           <span>账号</span>
           <strong>{{ members.length }}</strong>
         </div>
-        <p class="ac-chart-sub">本月 tokens {{ monthTokens.toLocaleString('zh-CN') }} · 启用 {{ activeMembers }}</p>
+        <p class="ac-chart-sub">本月请求 {{ monthRequests.toLocaleString('zh-CN') }} · 本月 tokens {{ monthTokens.toLocaleString('zh-CN') }} · 启用 {{ activeMembers }}</p>
         <div class="ac-donut-row">
           <div class="ac-donut-wrap">
             <svg viewBox="0 0 120 120" aria-hidden="true">
@@ -86,10 +86,11 @@
 
     <div id="ac-tabs" class="asset-tabs" role="tablist">
       <button v-if="showAccounts" type="button" role="tab" :aria-selected="section === 'accounts'" :class="{ on: section === 'accounts' }" @click="openSection('accounts')">账号</button>
+      <button v-if="showUsage" type="button" role="tab" :aria-selected="section === 'usage'" :class="{ on: section === 'usage' }" @click="openSection('usage')">用量</button>
       <button v-if="showQuotas" type="button" role="tab" :aria-selected="section === 'quotas'" :class="{ on: section === 'quotas' }" @click="openSection('quotas')">配额</button>
       <button v-if="showBudgets" type="button" role="tab" :aria-selected="section === 'budgets'" :class="{ on: section === 'budgets' }" @click="openSection('budgets')">消费预算</button>
     </div>
-    <p v-if="!section" class="muted">当前登录范围看不到账号、配额或消费预算。</p>
+    <p v-if="!section" class="muted">当前登录范围看不到账号、用量、配额或消费预算。</p>
 
     <div v-if="section === 'accounts'" role="tabpanel">
       <p class="lead tight">本租户是主账号。邀请已有门户账号是推荐方式；还没有账号的员工可以代开户。代开户后对方必须先改初始密码。停用会冻结其 Key 并停用成员预算，启用不会自动恢复。</p>
@@ -211,19 +212,28 @@
               <td>
                 <div class="member-quota">
                   <div class="quota-line">
+                    <span>本月请求</span>
+                    <button v-if="showUsage" class="btn link mono" type="button" @click="openMemberUsage(m.user_id)">{{ m.month_requests || 0 }}</button>
+                    <span v-else class="mono">{{ m.month_requests || 0 }}</span>
+                  </div>
+                  <div class="quota-line">
                     <span>本月 tokens</span>
-                    <router-link class="usage-link mono" :to="{ path: '/usage', query: { member: m.user_id } }">{{ m.month_tokens || 0 }}</router-link>
+                    <button v-if="showUsage" class="btn link mono" type="button" @click="openMemberUsage(m.user_id)">{{ m.month_tokens || 0 }}</button>
+                    <span v-else class="mono">{{ m.month_tokens || 0 }}</span>
+                  </div>
+                  <div class="quota-line">
+                    <span>已计入</span>
+                    <span v-if="m.budget_id" class="mono">{{ money(m.budget_spent) }}</span>
+                    <span v-else class="muted">未设上限</span>
                   </div>
                   <template v-if="m.budget_id">
                     <div class="quota-line"><span>上限</span><strong class="mono">{{ money(m.budget_limit) }}</strong></div>
-                    <div class="quota-line"><span>已用</span><span class="mono">{{ money(m.budget_spent) }}</span></div>
                     <div class="member-flags">
                       <span class="badge" :class="m.budget_action === 'warn' ? 'warn' : 'off'">{{ m.budget_action === 'warn' ? '告警' : '拒绝' }}</span>
                       <span class="badge" :class="m.budget_status === 'enabled' ? 'on' : 'off'">{{ m.budget_status === 'enabled' ? '启用' : '停用' }}</span>
                       <span v-if="!m.live_keys" class="badge warn">未分配 Key</span>
                     </div>
                   </template>
-                  <span v-else class="muted">未设上限</span>
                 </div>
               </td>
               <td v-if="canMemberWrite || canBudget" class="member-actions">
@@ -404,6 +414,10 @@
         </tbody>
       </table>
     </div>
+
+    <div v-if="section === 'usage'" role="tabpanel">
+      <Usage :hide-summary="showAccounts" />
+    </div>
   </section>
 </template>
 
@@ -417,6 +431,7 @@ import TenantSelect from '../components/TenantSelect.vue'
 import SearchSelect from '../components/SearchSelect.vue'
 import { tokenOptions } from '../select-options'
 import { accountKindLabel, portalRoleLabel } from '../role-hints'
+import Usage from './Usage.vue'
 
 const RING = 2 * Math.PI * 46
 const route = useRoute()
@@ -451,6 +466,7 @@ const budgetForm = reactive(emptyBudget())
 
 const portal = computed(() => session.data_scope?.type === 'tenant')
 const showAccounts = computed(() => portal.value && hasCap('member.read'))
+const showUsage = computed(() => hasCap('usage.read'))
 const showQuotas = computed(() => hasCap('quota.read'))
 const showBudgets = computed(() => portal.value && hasCap('budget.read'))
 const canMemberWrite = computed(() => hasCap('member.write'))
@@ -470,6 +486,7 @@ const memberSelectOptions = computed(() => (members.value || []).map((m) => {
 }))
 const activeMembers = computed(() => members.value.filter((m) => m.status === 'active').length)
 const monthTokens = computed(() => members.value.reduce((sum, m) => sum + Number(m.month_tokens || 0), 0))
+const monthRequests = computed(() => members.value.reduce((sum, m) => sum + Number(m.month_requests || 0), 0))
 const enabledQuotas = computed(() => quotas.value.filter((q) => q.status === 'enabled').length)
 const enabledBudgets = computed(() => budgets.value.filter((b) => b.status === 'enabled').length)
 const spentTotal = computed(() => budgets.value.reduce((sum, b) => sum + (Number(b.spent) || 0), 0))
@@ -554,6 +571,7 @@ function emptyBudget() {
 }
 function allowedSection(name) {
   if (name === 'accounts') return showAccounts.value
+  if (name === 'usage') return showUsage.value
   if (name === 'quotas') return showQuotas.value
   if (name === 'budgets') return showBudgets.value
   return false
@@ -564,6 +582,7 @@ function preferredSection() {
   if (showAccounts.value) return 'accounts'
   if (showQuotas.value) return 'quotas'
   if (showBudgets.value) return 'budgets'
+  if (showUsage.value) return 'usage'
   return ''
 }
 function openSection(name, scroll = false) {
@@ -573,6 +592,14 @@ function openSection(name, scroll = false) {
     router.replace({ query: { ...route.query, section: name } })
   }
   if (!scroll) return
+  nextTick(() => {
+    document.getElementById('ac-tabs')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+  })
+}
+function openMemberUsage(userId) {
+  if (!showUsage.value) return
+  section.value = 'usage'
+  router.replace({ query: { section: 'usage', member: String(userId) } })
   nextTick(() => {
     document.getElementById('ac-tabs')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
   })

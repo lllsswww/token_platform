@@ -221,10 +221,14 @@ func (s *Store) InsertBundle(ctx context.Context, in Bundle) (int64, error) {
 		return 0, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	scenario := strings.TrimSpace(in.ScenarioCode)
+	if scenario == "" {
+		scenario = ScenarioGeneral
+	}
 	res, err := tx.ExecContext(ctx, `
-		INSERT INTO bundle (name, bundle_type, duration_months, price_mode, status, tenant_tier)
-		VALUES (?, ?, ?, ?, ?, ?)`,
-		in.Name, in.BundleType, nullInt(in.HasDuration, in.DurationMonths), in.PriceMode, in.Status, nullIfEmpty(in.TenantTier))
+		INSERT INTO bundle (name, bundle_type, duration_months, price_mode, status, tenant_tier, scenario_code)
+		VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		in.Name, in.BundleType, nullInt(in.HasDuration, in.DurationMonths), in.PriceMode, in.Status, nullIfEmpty(in.TenantTier), scenario)
 	if err != nil {
 		return 0, err
 	}
@@ -247,10 +251,14 @@ func (s *Store) UpdateBundle(ctx context.Context, in Bundle) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	scenario := strings.TrimSpace(in.ScenarioCode)
+	if scenario == "" {
+		scenario = ScenarioGeneral
+	}
 	if _, err := tx.ExecContext(ctx, `
-		UPDATE bundle SET name = ?, bundle_type = ?, duration_months = ?, price_mode = ?, status = ?, tenant_tier = ?
+		UPDATE bundle SET name = ?, bundle_type = ?, duration_months = ?, price_mode = ?, status = ?, tenant_tier = ?, scenario_code = ?
 		WHERE id = ?`,
-		in.Name, in.BundleType, nullInt(in.HasDuration, in.DurationMonths), in.PriceMode, in.Status, nullIfEmpty(in.TenantTier), in.ID); err != nil {
+		in.Name, in.BundleType, nullInt(in.HasDuration, in.DurationMonths), in.PriceMode, in.Status, nullIfEmpty(in.TenantTier), scenario, in.ID); err != nil {
 		return err
 	}
 	if err := replaceBundleItems(ctx, tx, in.ID, in.Items); err != nil {
@@ -678,8 +686,10 @@ const mappingSelect = `
 
 const bundleSelect = `
 	SELECT b.id, b.name, b.bundle_type, b.duration_months, b.price_mode, b.status, IFNULL(b.tenant_tier, ''),
+	       IFNULL(b.scenario_code, 'general'), IFNULL(sc.name, ''), IFNULL(sc.summary, ''),
 	       b.created_at, b.updated_at
-	FROM bundle b`
+	FROM bundle b
+	LEFT JOIN bundle_scenario sc ON sc.code = b.scenario_code`
 
 const instanceSelect = `
 	SELECT i.instance_id, i.provisioning_id, i.order_item_id, i.tenant_id, i.sku_code, IFNULL(s.name, ''),
@@ -731,8 +741,11 @@ func scanMapping(row interface{ Scan(dest ...any) error }) (Mapping, error) {
 func scanBundle(row interface{ Scan(dest ...any) error }) (Bundle, error) {
 	var b Bundle
 	var months sql.NullInt64
-	if err := row.Scan(&b.ID, &b.Name, &b.BundleType, &months, &b.PriceMode, &b.Status, &b.TenantTier, &b.CreatedAt, &b.UpdatedAt); err != nil {
+	if err := row.Scan(&b.ID, &b.Name, &b.BundleType, &months, &b.PriceMode, &b.Status, &b.TenantTier, &b.ScenarioCode, &b.ScenarioName, &b.ScenarioSummary, &b.CreatedAt, &b.UpdatedAt); err != nil {
 		return Bundle{}, err
+	}
+	if strings.TrimSpace(b.ScenarioCode) == "" {
+		b.ScenarioCode = ScenarioGeneral
 	}
 	if months.Valid {
 		b.DurationMonths = int(months.Int64)
@@ -821,6 +834,82 @@ func boolToInt(v bool) int {
 		return 1
 	}
 	return 0
+}
+
+func (s *Store) ListScenarios(ctx context.Context, all bool) ([]Scenario, error) {
+	q := scenarioSelect
+	if !all {
+		q += ` WHERE status <> 'disabled'`
+	}
+	q += ` ORDER BY sort ASC, code ASC`
+	rows, err := s.DB.QueryContext(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]Scenario, 0)
+	for rows.Next() {
+		row, err := scanScenario(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, row)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) GetScenario(ctx context.Context, code string) (Scenario, error) {
+	return scanScenario(s.DB.QueryRowContext(ctx, scenarioSelect+` WHERE code = ?`, strings.TrimSpace(code)))
+}
+
+func (s *Store) InsertScenario(ctx context.Context, in Scenario) error {
+	raw, err := json.Marshal(in.RequiredTypes)
+	if err != nil {
+		return err
+	}
+	_, err = s.DB.ExecContext(ctx, `
+		INSERT INTO bundle_scenario (code, name, summary, required_types, sort, status)
+		VALUES (?, ?, ?, ?, ?, ?)`,
+		in.Code, in.Name, in.Summary, raw, in.Sort, in.Status)
+	return err
+}
+
+func (s *Store) UpdateScenario(ctx context.Context, in Scenario) error {
+	raw, err := json.Marshal(in.RequiredTypes)
+	if err != nil {
+		return err
+	}
+	_, err = s.DB.ExecContext(ctx, `
+		UPDATE bundle_scenario
+		SET name = ?, summary = ?, required_types = ?, sort = ?, status = ?
+		WHERE code = ?`,
+		in.Name, in.Summary, raw, in.Sort, in.Status, in.Code)
+	return err
+}
+
+const scenarioSelect = `
+	SELECT code, name, summary, required_types, sort, status, created_at, updated_at
+	FROM bundle_scenario`
+
+func scanScenario(row interface{ Scan(dest ...any) error }) (Scenario, error) {
+	var sc Scenario
+	var raw []byte
+	if err := row.Scan(&sc.Code, &sc.Name, &sc.Summary, &raw, &sc.Sort, &sc.Status, &sc.CreatedAt, &sc.UpdatedAt); err != nil {
+		return Scenario{}, err
+	}
+	sc.RequiredTypes = decodeStringList(raw)
+	return sc, nil
+}
+
+func decodeStringList(raw []byte) []string {
+	if len(raw) == 0 || string(raw) == "null" {
+		return []string{}
+	}
+	var out []string
+	if err := json.Unmarshal(raw, &out); err != nil || out == nil {
+		return []string{}
+	}
+	return out
 }
 
 func dec(s string) decimal.Decimal {

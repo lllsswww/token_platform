@@ -115,7 +115,10 @@ func (s *Server) Engine() *gin.Engine {
 		priv.POST("/auth/password", s.changePassword)
 		priv.POST("/auth/verify-email/resend", s.resendVerify)
 
+		priv.GET("/channel-providers", s.requireCap("channel.read"), s.listChannelProviders)
+		priv.POST("/channel-providers/test", s.requireCap("channel.write"), s.requirePlatformAudience(), s.testChannelProvider)
 		priv.GET("/channels", s.requireCap("channel.read"), s.listChannels)
+		priv.POST("/channels/connect", s.requireCap("channel.write"), s.requirePlatformAudience(), s.connectChannel)
 		priv.POST("/channels", s.requireCap("channel.write"), s.requirePlatformAudience(), s.createChannel)
 		priv.GET("/channels/:id", s.requireCap("channel.read"), s.getChannel)
 		priv.PUT("/channels/:id", s.requireCap("channel.write"), s.requirePlatformAudience(), s.updateChannel)
@@ -320,6 +323,10 @@ func (s *Server) Engine() *gin.Engine {
 		priv.GET("/catalog/preview", s.requireCap("sku.read"), s.previewPlan)
 		priv.GET("/catalog/targets", s.requireCap("sku.read"), s.catalogTargets)
 
+		priv.GET("/bundle-scenarios", s.requireCap("sku.read"), s.listBundleScenarios)
+		priv.POST("/bundle-scenarios", s.requireCap("bundle.write"), s.requirePlatformAudience(), s.createBundleScenario)
+		priv.PUT("/bundle-scenarios/:code", s.requireCap("bundle.write"), s.requirePlatformAudience(), s.updateBundleScenario)
+
 		priv.GET("/bundles", s.requireCap("sku.read"), s.listBundles)
 		priv.POST("/bundles", s.requireCap("bundle.write"), s.requirePlatformAudience(), s.createBundle)
 		priv.GET("/bundles/:id", s.requireCap("sku.read"), s.getBundle)
@@ -416,6 +423,7 @@ type channelDTO struct {
 	HealthPath     string                `json:"health_path,omitempty"`
 	TimeoutMs      int                   `json:"timeout_ms,omitempty"`
 	BreakerPolicy  json.RawMessage       `json:"breaker_policy,omitempty"`
+	ProviderCode   string                `json:"provider_code,omitempty"`
 	Health         routing.ChannelHealth `json:"health"`
 	HasCredential  bool                  `json:"has_credential"`
 	CredentialMask string                `json:"credential_mask"`
@@ -424,15 +432,16 @@ type channelDTO struct {
 }
 
 type channelWrite struct {
-	Name          string            `json:"name"`
-	BaseURL       string            `json:"base_url"`
-	Credential    string            `json:"credential"`
-	Status        string            `json:"status"`
-	ExtraHeaders  map[string]string `json:"extra_headers"`
-	ChannelType   string            `json:"channel_type"`
-	HealthPath    string            `json:"health_path"`
-	TimeoutMs     int               `json:"timeout_ms"`
-	BreakerPolicy json.RawMessage   `json:"breaker_policy"`
+	Name          string             `json:"name"`
+	BaseURL       string             `json:"base_url"`
+	Credential    string             `json:"credential"`
+	Status        string             `json:"status"`
+	ExtraHeaders  map[string]string  `json:"extra_headers"`
+	ChannelType   string             `json:"channel_type"`
+	HealthPath    string             `json:"health_path"`
+	TimeoutMs     int                `json:"timeout_ms"`
+	BreakerPolicy json.RawMessage    `json:"breaker_policy"`
+	Models        *[]providerModelIn `json:"models"`
 }
 
 type routeWrite struct {
@@ -458,6 +467,7 @@ func (s *Server) toChannelDTO(ch store.Channel) channelDTO {
 		HealthPath:     ch.HealthPath,
 		TimeoutMs:      ch.TimeoutMs,
 		BreakerPolicy:  ch.BreakerPolicy,
+		ProviderCode:   ch.ProviderCode,
 		Health:         s.channelHealth(ch),
 		HasCredential:  ch.CredentialRef != "",
 		CredentialMask: "••••••••",
@@ -535,7 +545,8 @@ func (s *Server) updateChannel(c *gin.Context) {
 	if !ok {
 		return
 	}
-	if _, err := s.Store.GetChannel(id); err != nil {
+	existing, err := s.Store.GetChannel(id)
+	if err != nil {
 		notFoundOr500(c, err)
 		return
 	}
@@ -544,20 +555,59 @@ func (s *Server) updateChannel(c *gin.Context) {
 		fail(c, http.StatusBadRequest, "invalid json")
 		return
 	}
-	if err := validateChannel(in, false); err != nil {
-		fail(c, http.StatusBadRequest, err.Error())
-		return
-	}
-	ch := store.Channel{
-		ID:            id,
-		Name:          strings.TrimSpace(in.Name),
-		BaseURL:       strings.TrimRight(strings.TrimSpace(in.BaseURL), "/"),
-		Status:        normalizeStatus(in.Status),
-		ExtraHeaders:  in.ExtraHeaders,
-		ChannelType:   normalizeType(in.ChannelType),
-		HealthPath:    strings.TrimSpace(in.HealthPath),
-		TimeoutMs:     in.TimeoutMs,
-		BreakerPolicy: in.BreakerPolicy,
+	var notices []string
+	var shared []sharedHit
+	var ch store.Channel
+	var tpl Provider
+	var pendingModels []providerModelIn
+	syncModels := false
+	if existing.ProviderCode != "" {
+		var ok bool
+		tpl, ok = providerByCode(existing.ProviderCode)
+		if !ok {
+			fail(c, http.StatusBadRequest, "未知厂商")
+			return
+		}
+		if strings.TrimSpace(in.Name) == "" {
+			fail(c, http.StatusBadRequest, "name is required")
+			return
+		}
+		if in.Status != "" && in.Status != "enabled" && in.Status != "disabled" && in.Status != "offline" {
+			fail(c, http.StatusBadRequest, "status must be enabled, disabled or offline")
+			return
+		}
+		fields, err := providerChannelFields(tpl, in.Name, in.Status, in.BaseURL)
+		if err != nil {
+			fail(c, http.StatusBadRequest, err.Error())
+			return
+		}
+		ch = fields
+		ch.ID = id
+		if in.Models != nil {
+			models, err := normalizeProviderModels(tpl, *in.Models)
+			if err != nil {
+				fail(c, http.StatusBadRequest, err.Error())
+				return
+			}
+			pendingModels = models
+			syncModels = true
+		}
+	} else {
+		if err := validateChannel(in, false); err != nil {
+			fail(c, http.StatusBadRequest, err.Error())
+			return
+		}
+		ch = store.Channel{
+			ID:            id,
+			Name:          strings.TrimSpace(in.Name),
+			BaseURL:       strings.TrimRight(strings.TrimSpace(in.BaseURL), "/"),
+			Status:        normalizeStatus(in.Status),
+			ExtraHeaders:  in.ExtraHeaders,
+			ChannelType:   normalizeType(in.ChannelType),
+			HealthPath:    strings.TrimSpace(in.HealthPath),
+			TimeoutMs:     in.TimeoutMs,
+			BreakerPolicy: in.BreakerPolicy,
+		}
 	}
 	updateCred := strings.TrimSpace(in.Credential) != ""
 	if updateCred {
@@ -575,6 +625,17 @@ func (s *Server) updateChannel(c *gin.Context) {
 	out, err := s.Store.GetChannel(id)
 	if err != nil {
 		fail(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if syncModels {
+		notices, shared, err = s.syncProviderRoutes(id, tpl, pendingModels)
+		if err != nil {
+			fail(c, http.StatusInternalServerError, err.Error())
+			return
+		}
+	}
+	if existing.ProviderCode != "" {
+		s.writeChannelResult(c, http.StatusOK, out, notices, shared)
 		return
 	}
 	c.JSON(http.StatusOK, s.toChannelDTO(out))
@@ -797,6 +858,8 @@ func (s *Server) getSnapshot(c *gin.Context) {
 			HealthPath:    ch.HealthPath,
 			TimeoutMs:     ch.TimeoutMs,
 			BreakerPolicy: ch.BreakerPolicy,
+			ProviderCode:  ch.ProviderCode,
+			CredentialRef: ch.CredentialRef,
 		})
 	}
 	for _, p := range rates {

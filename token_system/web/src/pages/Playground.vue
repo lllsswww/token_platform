@@ -1,6 +1,6 @@
 <template>
   <section class="card">
-    <p class="lead tight">网关地址 <span class="mono">{{ gatewayURL }}</span>。chat / completions / embeddings 走同一套中间件。知识库只在 chat 下可用。接入代码见 <router-link to="/api-guide">调用说明</router-link>。</p>
+    <p class="lead tight">网关地址 <span class="mono">{{ gatewayURL }}</span>。chat / completions / embeddings 走同一套中间件。知识库只在 chat 下可用。接入代码见 <router-link to="/api-guide">文档中心</router-link>。</p>
     <div v-if="error" class="alert err">{{ error }}</div>
 
     <form @submit.prevent="send">
@@ -430,7 +430,7 @@ async function waitRecorded(requestId) {
 
 function goUsage() {
   if (!meta.value.requestId) return
-  router.push({ path: '/usage', query: { request_id: meta.value.requestId } })
+  router.push({ path: '/account-center', query: { section: 'usage', request_id: meta.value.requestId } })
 }
 
 function goLedger() {

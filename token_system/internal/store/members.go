@@ -38,6 +38,7 @@ type MemberRow struct {
 	FrozenKeys         int       `json:"frozen_keys"`
 	LiveKeys           int       `json:"live_keys"`
 	MonthTokens        int64     `json:"month_tokens"`
+	MonthRequests      int64     `json:"month_requests"`
 }
 
 type MemberStatusResult struct {
@@ -56,6 +57,12 @@ const memberSelect = `
 	       IFNULL(sb.id, 0), IFNULL(CAST(sb.limit_amount AS CHAR), ''), IFNULL(sb.action, ''), IFNULL(sb.status, ''),
 	       IFNULL(CAST(su.spent AS CHAR), '0'),
 	       (SELECT IFNULL(SUM(e.total_tokens), 0) FROM usage_event e
+	          JOIN token tk ON tk.id = e.token_id
+	          WHERE tk.tenant_id = b.tenant_id AND tk.user_id = u.id
+	            AND e.created_at >= DATE_FORMAT(UTC_TIMESTAMP(), '%Y-%m-01')
+	            AND e.created_at < DATE_ADD(DATE_FORMAT(UTC_TIMESTAMP(), '%Y-%m-01'), INTERVAL 1 MONTH)
+	            AND e.status_code >= 200 AND e.status_code < 400 AND e.usage_incomplete = 0),
+	       (SELECT COUNT(*) FROM usage_event e
 	          JOIN token tk ON tk.id = e.token_id
 	          WHERE tk.tenant_id = b.tenant_id AND tk.user_id = u.id
 	            AND e.created_at >= DATE_FORMAT(UTC_TIMESTAMP(), '%Y-%m-01')
@@ -437,7 +444,7 @@ func scanMember(sc scanner, tenantID int64) (MemberRow, error) {
 	var limit, action, bstatus, spent string
 	err := sc.Scan(
 		&m.UserID, &m.Email, &m.DisplayName, &m.Phone, &m.EmailStatus, &m.RoleCode, &m.Status, &m.CreatedAt,
-		&must, &m.BudgetID, &limit, &action, &bstatus, &spent, &m.MonthTokens, &frozen, &live)
+		&must, &m.BudgetID, &limit, &action, &bstatus, &spent, &m.MonthTokens, &m.MonthRequests, &frozen, &live)
 	if err != nil {
 		return MemberRow{}, err
 	}

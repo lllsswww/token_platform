@@ -52,7 +52,7 @@
             <router-link
               v-if="canUsage && g.request_id"
               class="usage-link mono"
-              :to="{ path: '/usage', query: { request_id: g.request_id } }"
+              :to="{ path: '/account-center', query: { section: 'usage', request_id: g.request_id } }"
               :title="g.request_id"
             >{{ shortId(g.request_id) }}</router-link>
             <span v-else-if="g.request_id" class="mono" :title="g.request_id">{{ shortId(g.request_id) }}</span>

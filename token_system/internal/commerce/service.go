@@ -295,6 +295,7 @@ type CreateOrderIn struct {
 	SKUCode  string        `json:"sku_code"`
 	BundleID int64         `json:"bundle_id"`
 	Items    []OrderLineIn `json:"items"`
+	Compose  bool          `json:"compose"`
 	IdemKey  string        `json:"idem_key"`
 }
 
@@ -314,11 +315,17 @@ func (s *Service) CreateOrder(ctx context.Context, in CreateOrderIn) (Order, err
 	if c := strings.TrimSpace(in.Currency); c != "" {
 		cur = normalizeCurrency(c)
 	}
+	if in.BundleID > 0 && orderHasExplicitSKU(in) {
+		return Order{}, fmt.Errorf("%w: 套餐和商品明细不能同时提交", catalog.ErrInvalid)
+	}
+	if in.Compose && (in.BundleID > 0 || strings.TrimSpace(in.SKUCode) != "") {
+		return Order{}, fmt.Errorf("%w: 自由搭配只提交 items", catalog.ErrInvalid)
+	}
 	items, total, err := s.buildOrderItems(ctx, in)
 	if err != nil {
 		return Order{}, err
 	}
-	hash := hashBody(fmt.Sprintf("%d|%s|%s|%d|%s", in.TenantID, total.StringFixed(8), cur, in.BundleID, itemHash(items)))
+	hash := hashBody(fmt.Sprintf("%d|%s|%s|%d|%t|%s", in.TenantID, total.StringFixed(8), cur, in.BundleID, in.Compose, itemHash(items)))
 	if in.IdemKey != "" {
 		if rec, err := s.reuseIdem(ctx, in.IdemKey, IdemOrder, hash); err != nil {
 			return Order{}, err
@@ -341,6 +348,7 @@ func (s *Service) CreateOrder(ctx context.Context, in CreateOrderIn) (Order, err
 		Currency:    cur,
 		Status:      OrderCreated,
 		BundleID:    in.BundleID,
+		Compose:     in.Compose,
 		Items:       items,
 	}
 	if err := s.Store.InsertOrder(ctx, tx, o); err != nil {
@@ -389,7 +397,7 @@ func (s *Service) buildOrderItems(ctx context.Context, in CreateOrderIn) ([]Orde
 				}
 			}
 		}
-		plan, err := s.Catalog.PreviewPlanWithQty(ctx, codes, qtyByCode, in.BundleID)
+		plan, err := s.Catalog.PreviewPlanWithQty(ctx, codes, qtyByCode, in.BundleID, in.Compose)
 		if err != nil {
 			return nil, decimal.Zero, err
 		}
@@ -416,6 +424,18 @@ func (s *Service) buildOrderItems(ctx context.Context, in CreateOrderIn) ([]Orde
 		return items, total, nil
 	}
 	return nil, decimal.Zero, fmt.Errorf("%w: 预付入账请使用充值单，订单只出售商品", ErrInvalidAmount)
+}
+
+func orderHasExplicitSKU(in CreateOrderIn) bool {
+	if sku := strings.TrimSpace(in.SKUCode); sku != "" && !strings.EqualFold(sku, SKUBalance) {
+		return true
+	}
+	for _, it := range in.Items {
+		if c := strings.TrimSpace(it.SKUCode); c != "" && !strings.EqualFold(c, SKUBalance) {
+			return true
+		}
+	}
+	return false
 }
 
 func itemHash(items []OrderItem) string {

@@ -141,10 +141,14 @@ func (s *Store) InsertOrder(ctx context.Context, tx *sql.Tx, o Order) error {
 	if o.BundleID > 0 {
 		bundle = o.BundleID
 	}
+	compose := 0
+	if o.Compose {
+		compose = 1
+	}
 	_, err := tx.ExecContext(ctx, `
-		INSERT INTO `+"`order`"+` (order_no, tenant_id, order_type, total_amount, currency, status, bundle_id)
-		VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		o.OrderNo, o.TenantID, o.OrderType, o.TotalAmount.StringFixed(8), o.Currency, o.Status, bundle)
+		INSERT INTO `+"`order`"+` (order_no, tenant_id, order_type, total_amount, currency, status, bundle_id, compose)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		o.OrderNo, o.TenantID, o.OrderType, o.TotalAmount.StringFixed(8), o.Currency, o.Status, bundle, compose)
 	if err != nil {
 		return err
 	}
@@ -174,7 +178,11 @@ func (s *Store) GetOrder(ctx context.Context, no string) (Order, error) {
 		return Order{}, err
 	}
 	o.Payments = pays
-	return o, nil
+	labeled := []Order{o}
+	if err := s.attachOrderBundles(ctx, labeled); err != nil {
+		return Order{}, err
+	}
+	return labeled[0], nil
 }
 
 func (s *Store) GetOrderTx(ctx context.Context, tx *sql.Tx, no string) (Order, error) {
@@ -241,7 +249,13 @@ func (s *Store) ListOrders(ctx context.Context, f ListFilter) ([]Order, int, err
 		}
 		out[i].Payments = pays
 	}
-	return out, total, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	if err := s.attachOrderBundles(ctx, out); err != nil {
+		return nil, 0, err
+	}
+	return out, total, nil
 }
 
 func (s *Store) InsertPayment(ctx context.Context, tx *sql.Tx, p Payment) error {
@@ -750,7 +764,8 @@ const rechargeSelect = `
 
 const orderSelect = `
 	SELECT o.order_no, o.tenant_id, IFNULL(t.name, ''), o.order_type, o.total_amount, o.currency, o.status,
-	       o.paid_at, o.completed_at, o.closed_at, IFNULL(o.close_reason, ''), IFNULL(o.bundle_id, 0), o.created_at, o.updated_at
+	       o.paid_at, o.completed_at, o.closed_at, IFNULL(o.close_reason, ''), IFNULL(o.bundle_id, 0), IFNULL(o.compose, 0),
+	       o.created_at, o.updated_at
 	FROM ` + "`order`" + ` o
 	LEFT JOIN tenant t ON t.id = o.tenant_id`
 
@@ -793,11 +808,13 @@ func scanOrder(sc scanner) (Order, error) {
 	var o Order
 	var paid, completed, closed sql.NullTime
 	var amt string
+	var compose int
 	err := sc.Scan(&o.OrderNo, &o.TenantID, &o.TenantName, &o.OrderType, &amt, &o.Currency, &o.Status,
-		&paid, &completed, &closed, &o.CloseReason, &o.BundleID, &o.CreatedAt, &o.UpdatedAt)
+		&paid, &completed, &closed, &o.CloseReason, &o.BundleID, &compose, &o.CreatedAt, &o.UpdatedAt)
 	if err != nil {
 		return Order{}, err
 	}
+	o.Compose = compose == 1
 	o.TotalAmount = dec(amt)
 	if paid.Valid {
 		o.PaidAt = paid.Time
@@ -812,6 +829,68 @@ func scanOrder(sc scanner) (Order, error) {
 		o.HasClosed = true
 	}
 	return o, nil
+}
+
+func (s *Store) attachOrderBundles(ctx context.Context, orders []Order) error {
+	ids := make([]int64, 0)
+	seen := map[int64]struct{}{}
+	for _, o := range orders {
+		if o.BundleID <= 0 {
+			continue
+		}
+		if _, ok := seen[o.BundleID]; ok {
+			continue
+		}
+		seen[o.BundleID] = struct{}{}
+		ids = append(ids, o.BundleID)
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	placeholders := make([]string, len(ids))
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		placeholders[i] = "?"
+		args[i] = id
+	}
+	rows, err := s.DB.QueryContext(ctx, `
+		SELECT b.id, b.name, IFNULL(sc.name, '')
+		FROM bundle b
+		LEFT JOIN bundle_scenario sc ON sc.code = b.scenario_code
+		WHERE b.id IN (`+strings.Join(placeholders, ",")+`)`, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	type label struct {
+		name     string
+		scenario string
+	}
+	found := map[int64]label{}
+	for rows.Next() {
+		var id int64
+		var row label
+		if err := rows.Scan(&id, &row.name, &row.scenario); err != nil {
+			return err
+		}
+		found[id] = row
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for i := range orders {
+		if orders[i].BundleID <= 0 {
+			continue
+		}
+		row, ok := found[orders[i].BundleID]
+		if !ok {
+			orders[i].BundleName = "套餐"
+			continue
+		}
+		orders[i].BundleName = row.name
+		orders[i].ScenarioName = row.scenario
+	}
+	return nil
 }
 
 func (s *Store) LatestBillPayment(ctx context.Context, billNo string) (Payment, error) {

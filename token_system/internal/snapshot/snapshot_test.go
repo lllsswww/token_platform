@@ -1,6 +1,28 @@
 package snapshot
 
-import "testing"
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
+
+func TestChannelMetaJSONOmitsCredential(t *testing.T) {
+	raw, err := json.Marshal(ChannelMeta{
+		ID:            1,
+		Credential:    "plaintext-channel-key",
+		CredentialRef: "enc:v1:abc",
+		ProviderCode:  "kimi",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "plaintext-channel-key") {
+		t.Fatalf("secret leaked: %s", raw)
+	}
+	if !strings.Contains(string(raw), "enc:v1:abc") || !strings.Contains(string(raw), "kimi") {
+		t.Fatalf("%s", raw)
+	}
+}
 
 func TestModelAuthorizedEmptyMeansUnrestricted(t *testing.T) {
 	s := Snapshot{

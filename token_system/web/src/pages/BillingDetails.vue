@@ -2,9 +2,10 @@
   <div class="bill-hub">
     <div class="asset-tabs bill-sections" role="tablist">
       <button v-if="canUsage" type="button" :class="{ on: section === 'usage' }" @click="openSection('usage')">用量</button>
+      <button v-if="canOrders" type="button" :class="{ on: section === 'orders' }" @click="openSection('orders')">订单</button>
       <button v-if="canInvoices" type="button" :class="{ on: section === 'invoices' }" @click="openSection('invoices')">发票</button>
     </div>
-    <p v-if="section !== 'usage'" class="muted tiny bill-section-note">{{ sectionNote }}</p>
+    <p v-if="sectionNote" class="muted tiny bill-section-note">{{ sectionNote }}</p>
 
     <section v-if="section === 'usage'" class="bill-usage">
       <form class="bill-toolbar" @submit.prevent="query">
@@ -100,6 +101,7 @@
         </table>
       </div>
     </section>
+    <Orders v-else-if="section === 'orders'" />
     <Invoices v-else-if="section === 'invoices'" />
   </div>
 </template>
@@ -110,20 +112,23 @@ import { useRoute, useRouter } from 'vue-router'
 import { api } from '../api'
 import { hasCap } from '../auth'
 import Invoices from './Invoices.vue'
+import Orders from './Orders.vue'
 
 const route = useRoute()
 const router = useRouter()
 const canUsage = computed(() => hasCap('usage.read'))
+const canOrders = computed(() => hasCap('order.read'))
 const canInvoices = computed(() => hasCap('invoice.read'))
 
 function allowedSection(name) {
   const allowed = {
     usage: canUsage.value,
+    orders: canOrders.value,
     invoices: canInvoices.value,
   }
   if (allowed[name]) return name
   if ((!name || name === 'usage') && allowed.usage) return 'usage'
-  return ['usage', 'invoices'].find((id) => allowed[id]) || 'usage'
+  return ['usage', 'orders', 'invoices'].find((id) => allowed[id]) || 'usage'
 }
 
 const section = computed(() => allowedSection(String(route.query.section || 'usage')))

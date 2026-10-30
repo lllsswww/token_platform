@@ -57,6 +57,8 @@ func MapError(err error) (int, string, string) {
 		return http.StatusBadRequest, httperr.CodeSKUOffShelf, err.Error()
 	case errors.Is(err, catalog.ErrNotDeliveryReady):
 		return http.StatusBadRequest, httperr.CodeDeliveryNotReady, err.Error()
+	case errors.Is(err, catalog.ErrInvalid):
+		return http.StatusBadRequest, "INVALID_REQUEST", err.Error()
 	case errors.Is(err, ErrInvoiceAmountMismatch):
 		return http.StatusBadRequest, "INVOICE_AMOUNT_MISMATCH", err.Error()
 	case errors.Is(err, ErrInvoiceKYCRequired):

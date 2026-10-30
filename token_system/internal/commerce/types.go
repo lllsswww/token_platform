@@ -140,25 +140,28 @@ func (r Recharge) ToDTO() RechargeDTO {
 }
 
 type Order struct {
-	OrderNo     string
-	TenantID    int64
-	TenantName  string
-	OrderType   string
-	TotalAmount decimal.Decimal
-	Currency    string
-	Status      string
-	PaidAt      time.Time
-	HasPaid     bool
-	CompletedAt time.Time
-	HasComplete bool
-	ClosedAt    time.Time
-	HasClosed   bool
-	CloseReason string
-	BundleID    int64
-	CreatedAt   time.Time
-	UpdatedAt   time.Time
-	Items       []OrderItem
-	Payments    []Payment
+	OrderNo      string
+	TenantID     int64
+	TenantName   string
+	OrderType    string
+	TotalAmount  decimal.Decimal
+	Currency     string
+	Status       string
+	PaidAt       time.Time
+	HasPaid      bool
+	CompletedAt  time.Time
+	HasComplete  bool
+	ClosedAt     time.Time
+	HasClosed    bool
+	CloseReason  string
+	BundleID     int64
+	BundleName   string
+	ScenarioName string
+	Compose      bool
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
+	Items        []OrderItem
+	Payments     []Payment
 }
 
 type OrderItem struct {
@@ -173,23 +176,26 @@ type OrderItem struct {
 }
 
 type OrderDTO struct {
-	OrderNo     string         `json:"order_no"`
-	TenantID    int64          `json:"tenant_id"`
-	TenantName  string         `json:"tenant_name,omitempty"`
-	OrderType   string         `json:"order_type"`
-	TotalAmount string         `json:"total_amount"`
-	Currency    string         `json:"currency"`
-	Status      string         `json:"status"`
-	PaidAt      string         `json:"paid_at,omitempty"`
-	CompletedAt string         `json:"completed_at,omitempty"`
-	ClosedAt    string         `json:"closed_at,omitempty"`
-	CloseReason string         `json:"close_reason,omitempty"`
-	BundleID    int64          `json:"bundle_id,omitempty"`
-	CreatedAt   string         `json:"created_at"`
-	UpdatedAt   string         `json:"updated_at"`
-	Items       []OrderItemDTO `json:"items,omitempty"`
-	Payments    []PaymentDTO   `json:"payments,omitempty"`
-	Timeline    []TimelineStep `json:"timeline,omitempty"`
+	OrderNo      string         `json:"order_no"`
+	TenantID     int64          `json:"tenant_id"`
+	TenantName   string         `json:"tenant_name,omitempty"`
+	OrderType    string         `json:"order_type"`
+	TotalAmount  string         `json:"total_amount"`
+	Currency     string         `json:"currency"`
+	Status       string         `json:"status"`
+	PaidAt       string         `json:"paid_at,omitempty"`
+	CompletedAt  string         `json:"completed_at,omitempty"`
+	ClosedAt     string         `json:"closed_at,omitempty"`
+	CloseReason  string         `json:"close_reason,omitempty"`
+	BundleID     int64          `json:"bundle_id,omitempty"`
+	BundleName   string         `json:"bundle_name,omitempty"`
+	ScenarioName string         `json:"scenario_name,omitempty"`
+	Compose      bool           `json:"compose"`
+	CreatedAt    string         `json:"created_at"`
+	UpdatedAt    string         `json:"updated_at"`
+	Items        []OrderItemDTO `json:"items,omitempty"`
+	Payments     []PaymentDTO   `json:"payments,omitempty"`
+	Timeline     []TimelineStep `json:"timeline,omitempty"`
 }
 
 type OrderItemDTO struct {
@@ -211,19 +217,22 @@ type TimelineStep struct {
 
 func (o Order) ToDTO() OrderDTO {
 	dto := OrderDTO{
-		OrderNo:     o.OrderNo,
-		TenantID:    o.TenantID,
-		TenantName:  o.TenantName,
-		OrderType:   o.OrderType,
-		TotalAmount: moneyString(o.TotalAmount),
-		Currency:    o.Currency,
-		Status:      o.Status,
-		CloseReason: o.CloseReason,
-		BundleID:    o.BundleID,
-		CreatedAt:   o.CreatedAt.Format(time.RFC3339Nano),
-		UpdatedAt:   o.UpdatedAt.Format(time.RFC3339Nano),
-		Items:       make([]OrderItemDTO, 0, len(o.Items)),
-		Payments:    make([]PaymentDTO, 0, len(o.Payments)),
+		OrderNo:      o.OrderNo,
+		TenantID:     o.TenantID,
+		TenantName:   o.TenantName,
+		OrderType:    o.OrderType,
+		TotalAmount:  moneyString(o.TotalAmount),
+		Currency:     o.Currency,
+		Status:       o.Status,
+		CloseReason:  o.CloseReason,
+		BundleID:     o.BundleID,
+		BundleName:   o.BundleName,
+		ScenarioName: o.ScenarioName,
+		Compose:      o.Compose,
+		CreatedAt:    o.CreatedAt.Format(time.RFC3339Nano),
+		UpdatedAt:    o.UpdatedAt.Format(time.RFC3339Nano),
+		Items:        make([]OrderItemDTO, 0, len(o.Items)),
+		Payments:     make([]PaymentDTO, 0, len(o.Payments)),
 	}
 	if o.HasPaid {
 		dto.PaidAt = o.PaidAt.Format(time.RFC3339Nano)

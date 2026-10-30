@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"strings"
@@ -19,6 +20,9 @@ type Store struct {
 	ipBLCache *ipBlacklistCache
 }
 
+// ErrProviderExists is returned when a second channel tries to use the same provider_code.
+var ErrProviderExists = errors.New("该厂商已接入，请编辑已有渠道")
+
 type Channel struct {
 	ID            int64             `json:"id"`
 	Name          string            `json:"name"`
@@ -30,6 +34,7 @@ type Channel struct {
 	HealthPath    string            `json:"health_path,omitempty"`
 	TimeoutMs     int               `json:"timeout_ms,omitempty"`
 	BreakerPolicy json.RawMessage   `json:"breaker_policy,omitempty"`
+	ProviderCode  string            `json:"provider_code,omitempty"`
 	CreatedAt     time.Time         `json:"created_at"`
 	UpdatedAt     time.Time         `json:"updated_at"`
 }
@@ -143,11 +148,11 @@ func (s *Store) Migrate() error {
 	return s.migrateColumns()
 }
 
+const channelColumns = `id, name, base_url, credential_ref, status, extra_headers, channel_type,
+		       health_path, timeout_ms, breaker_policy, provider_code, created_at, updated_at`
+
 func (s *Store) ListChannels() ([]Channel, error) {
-	rows, err := s.DB.Query(`
-		SELECT id, name, base_url, credential_ref, status, extra_headers, channel_type,
-		       health_path, timeout_ms, breaker_policy, created_at, updated_at
-		FROM channel ORDER BY id ASC`)
+	rows, err := s.DB.Query(`SELECT ` + channelColumns + ` FROM channel ORDER BY id ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -164,10 +169,16 @@ func (s *Store) ListChannels() ([]Channel, error) {
 }
 
 func (s *Store) GetChannel(id int64) (Channel, error) {
-	row := s.DB.QueryRow(`
-		SELECT id, name, base_url, credential_ref, status, extra_headers, channel_type,
-		       health_path, timeout_ms, breaker_policy, created_at, updated_at
-		FROM channel WHERE id = ?`, id)
+	row := s.DB.QueryRow(`SELECT `+channelColumns+` FROM channel WHERE id = ?`, id)
+	return scanChannel(row)
+}
+
+func (s *Store) GetChannelByProvider(code string) (Channel, error) {
+	code = strings.TrimSpace(code)
+	if code == "" {
+		return Channel{}, sql.ErrNoRows
+	}
+	row := s.DB.QueryRow(`SELECT `+channelColumns+` FROM channel WHERE provider_code = ?`, code)
 	return scanChannel(row)
 }
 
@@ -181,11 +192,11 @@ func (s *Store) CreateChannel(ch Channel) (int64, error) {
 		return 0, err
 	}
 	res, err := s.DB.Exec(`
-		INSERT INTO channel (name, base_url, credential_ref, status, extra_headers, channel_type, health_path, timeout_ms, breaker_policy)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		ch.Name, ch.BaseURL, ch.CredentialRef, ch.Status, headers, ch.ChannelType, nullString(ch.HealthPath), nullInt(ch.TimeoutMs), breaker)
+		INSERT INTO channel (name, base_url, credential_ref, status, extra_headers, channel_type, health_path, timeout_ms, breaker_policy, provider_code)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		ch.Name, ch.BaseURL, ch.CredentialRef, ch.Status, headers, ch.ChannelType, nullString(ch.HealthPath), nullInt(ch.TimeoutMs), breaker, nullString(ch.ProviderCode))
 	if err != nil {
-		return 0, err
+		return 0, mapChannelInsertErr(err, ch.ProviderCode)
 	}
 	return res.LastInsertId()
 }
@@ -347,6 +358,44 @@ func (s *Store) UpdateRoute(m ModelRoute) error {
 	return nil
 }
 
+func (s *Store) ListChannelRoutes(channelID int64) ([]ModelRoute, error) {
+	rows, err := s.DB.Query(`
+		SELECT r.id, r.public_model, r.channel_id, c.name, c.status, r.upstream_model, r.status,
+		       r.weight, IFNULL(r.priority, 0), IFNULL(r.tenant_id, 0), r.cost_coef, r.cost_input_price, r.cost_output_price, r.created_at, r.updated_at
+		FROM model_route r
+		JOIN channel c ON c.id = r.channel_id
+		WHERE r.channel_id = ?
+		ORDER BY r.id ASC`, channelID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]ModelRoute, 0)
+	for rows.Next() {
+		m, err := scanRoute(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) SetRouteStatus(id int64, status string) error {
+	if status != "enabled" && status != "disabled" {
+		return fmt.Errorf("status must be enabled or disabled")
+	}
+	res, err := s.DB.Exec(`UPDATE model_route SET status = ? WHERE id = ?`, status, id)
+	if err != nil {
+		return err
+	}
+	affected, _ := res.RowsAffected()
+	if affected == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
 func (s *Store) DeleteRoute(id int64) error {
 	res, err := s.DB.Exec(`DELETE FROM model_route WHERE id = ?`, id)
 	if err != nil {
@@ -438,9 +487,10 @@ func scanChannel(sc scanner) (Channel, error) {
 	var health sql.NullString
 	var timeout sql.NullInt64
 	var breaker sql.NullString
+	var provider sql.NullString
 	err := sc.Scan(
 		&ch.ID, &ch.Name, &ch.BaseURL, &ch.CredentialRef, &ch.Status, &headers, &ch.ChannelType,
-		&health, &timeout, &breaker, &ch.CreatedAt, &ch.UpdatedAt,
+		&health, &timeout, &breaker, &provider, &ch.CreatedAt, &ch.UpdatedAt,
 	)
 	if err != nil {
 		return Channel{}, err
@@ -453,7 +503,20 @@ func scanChannel(sc scanner) (Channel, error) {
 		ch.TimeoutMs = int(timeout.Int64)
 	}
 	ch.BreakerPolicy = rawJSON(breaker)
+	if provider.Valid {
+		ch.ProviderCode = provider.String
+	}
 	return ch, nil
+}
+
+func mapChannelInsertErr(err error, providerCode string) error {
+	if err == nil {
+		return nil
+	}
+	if strings.TrimSpace(providerCode) != "" && isDupErr(err) {
+		return ErrProviderExists
+	}
+	return err
 }
 
 func scanRoute(sc scanner) (ModelRoute, error) {

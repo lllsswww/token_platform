@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -339,6 +340,7 @@ type BundleWrite struct {
 	PriceMode      string            `json:"price_mode"`
 	Status         string            `json:"status"`
 	TenantTier     string            `json:"tenant_tier"`
+	ScenarioCode   string            `json:"scenario_code"`
 	Items          []BundleItemWrite `json:"items"`
 }
 
@@ -382,7 +384,7 @@ func bundleHints(b Bundle, maps []Mapping) []BindHint {
 }
 
 func (s *Service) CreateBundle(ctx context.Context, in BundleWrite) (Bundle, error) {
-	b, err := s.parseBundleWrite(ctx, in)
+	b, err := s.parseBundleWrite(ctx, in, "")
 	if err != nil {
 		return Bundle{}, err
 	}
@@ -394,10 +396,11 @@ func (s *Service) CreateBundle(ctx context.Context, in BundleWrite) (Bundle, err
 }
 
 func (s *Service) UpdateBundle(ctx context.Context, id int64, in BundleWrite) (Bundle, error) {
-	if _, err := s.Store.GetBundle(ctx, id); err != nil {
+	cur, err := s.Store.GetBundle(ctx, id)
+	if err != nil {
 		return Bundle{}, err
 	}
-	b, err := s.parseBundleWrite(ctx, in)
+	b, err := s.parseBundleWrite(ctx, in, cur.ScenarioCode)
 	if err != nil {
 		return Bundle{}, err
 	}
@@ -408,7 +411,7 @@ func (s *Service) UpdateBundle(ctx context.Context, id int64, in BundleWrite) (B
 	return s.Store.GetBundle(ctx, id)
 }
 
-func (s *Service) parseBundleWrite(ctx context.Context, in BundleWrite) (Bundle, error) {
+func (s *Service) parseBundleWrite(ctx context.Context, in BundleWrite, keepScenario string) (Bundle, error) {
 	name := strings.TrimSpace(in.Name)
 	if name == "" {
 		return Bundle{}, fmt.Errorf("%w: name is required", ErrInvalid)
@@ -425,12 +428,27 @@ func (s *Service) parseBundleWrite(ctx context.Context, in BundleWrite) (Bundle,
 	if mode == "" {
 		mode = "sum"
 	}
+	scenarioCode := strings.TrimSpace(in.ScenarioCode)
+	if scenarioCode == "" {
+		scenarioCode = ScenarioGeneral
+	}
+	scenario, err := s.Store.GetScenario(ctx, scenarioCode)
+	if err != nil {
+		if isNoRows(err) {
+			return Bundle{}, fmt.Errorf("%w: 未知场景", ErrInvalid)
+		}
+		return Bundle{}, err
+	}
+	if scenario.Status == ScenarioDisabled && scenarioCode != strings.TrimSpace(keepScenario) {
+		return Bundle{}, fmt.Errorf("%w: 场景已停用，不能再被选中", ErrInvalid)
+	}
 	b := Bundle{
-		Name:       name,
-		BundleType: typ,
-		PriceMode:  mode,
-		Status:     status,
-		TenantTier: strings.TrimSpace(in.TenantTier),
+		Name:         name,
+		BundleType:   typ,
+		PriceMode:    mode,
+		Status:       status,
+		TenantTier:   strings.TrimSpace(in.TenantTier),
+		ScenarioCode: scenarioCode,
 	}
 	if in.DurationMonths > 0 {
 		b.DurationMonths = in.DurationMonths
@@ -455,6 +473,8 @@ func (s *Service) parseBundleWrite(ctx context.Context, in BundleWrite) (Bundle,
 		row := BundleItem{
 			SKUID:       sku.ID,
 			SKUCode:     sku.SKUCode,
+			SKUName:     sku.Name,
+			Type:        sku.ResourceType,
 			Quantity:    qty,
 			BindingRule: it.BindingRule,
 		}
@@ -470,6 +490,13 @@ func (s *Service) parseBundleWrite(ctx context.Context, in BundleWrite) (Bundle,
 	}
 	if len(b.Items) == 0 {
 		return Bundle{}, fmt.Errorf("%w: bundle items required", ErrInvalid)
+	}
+	if missing := missingRequiredTypes(scenario.RequiredTypes, b.Items); len(missing) > 0 {
+		labels := make([]string, 0, len(missing))
+		for _, typ := range missing {
+			labels = append(labels, resourceTypeLabel(typ))
+		}
+		return Bundle{}, fmt.Errorf("%w: 场景「%s」还需要%s", ErrInvalid, scenario.Name, strings.Join(labels, "、"))
 	}
 	return b, nil
 }
@@ -551,11 +578,14 @@ func (s *Service) parseMapping(ctx context.Context, in MappingWrite) (Mapping, e
 	}, nil
 }
 
-func (s *Service) PreviewPlan(ctx context.Context, codes []string, bundleID int64) ([]PlanItem, error) {
-	return s.PreviewPlanWithQty(ctx, codes, nil, bundleID)
+func (s *Service) PreviewPlan(ctx context.Context, codes []string, bundleID int64, compose bool) ([]PlanItem, error) {
+	return s.PreviewPlanWithQty(ctx, codes, nil, bundleID, compose)
 }
 
-func (s *Service) PreviewPlanWithQty(ctx context.Context, codes []string, qtyByCode map[string]decimal.Decimal, bundleID int64) ([]PlanItem, error) {
+func (s *Service) PreviewPlanWithQty(ctx context.Context, codes []string, qtyByCode map[string]decimal.Decimal, bundleID int64, compose bool) ([]PlanItem, error) {
+	if compose && bundleID > 0 {
+		return nil, fmt.Errorf("%w: 自由搭配不能同时指定套餐", ErrInvalid)
+	}
 	skus, err := s.Store.ListSKUs(ctx, "", "")
 	if err != nil {
 		return nil, err
@@ -596,8 +626,8 @@ func (s *Service) PreviewPlanWithQty(ctx context.Context, codes []string, qtyByC
 			BillingMode: sku.BillingMode, Quantity: q, SpecJSON: sku.SpecJSON,
 		})
 	}
-	plan = ExpandMustBind(plan, skus, maps)
-	if err := ValidateBinding(plan, maps); err != nil {
+	plan, err = ShapePlan(plan, skus, maps, compose)
+	if err != nil {
 		return nil, err
 	}
 	prices, _ := s.Store.CurrentSKUPrices(ctx, s.now())
@@ -715,6 +745,147 @@ func (s *Service) inventoryOf(ctx context.Context, sku SKU) *InventoryView {
 		}
 		return &InventoryView{Kind: "stock", Capacity: remain + used, Used: used, Available: remain}
 	}
+}
+
+var scenarioCodePattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
+
+func ValidScenarioCode(code string) bool {
+	return scenarioCodePattern.MatchString(code)
+}
+
+func resourceTypeLabel(typ string) string {
+	switch typ {
+	case TypeCompute:
+		return "GPU"
+	case TypeStorage:
+		return "存储"
+	case TypeNetwork:
+		return "网络"
+	default:
+		return typ
+	}
+}
+
+func missingRequiredTypes(required []string, items []BundleItem) []string {
+	have := map[string]struct{}{}
+	for _, it := range items {
+		if t := strings.TrimSpace(it.Type); t != "" {
+			have[t] = struct{}{}
+		}
+	}
+	var missing []string
+	seen := map[string]struct{}{}
+	for _, typ := range required {
+		typ = strings.TrimSpace(typ)
+		if typ == "" {
+			continue
+		}
+		if _, ok := seen[typ]; ok {
+			continue
+		}
+		seen[typ] = struct{}{}
+		if _, ok := have[typ]; !ok {
+			missing = append(missing, typ)
+		}
+	}
+	return missing
+}
+
+func normalizeRequiredTypes(in []string) ([]string, error) {
+	out := make([]string, 0, len(in))
+	seen := map[string]struct{}{}
+	for _, raw := range in {
+		typ := strings.TrimSpace(raw)
+		if typ == "" {
+			continue
+		}
+		if typ != TypeCompute && typ != TypeStorage && typ != TypeNetwork {
+			return nil, fmt.Errorf("%w: 必须包含的资源类型只能是 GPU、存储或网络", ErrInvalid)
+		}
+		if _, ok := seen[typ]; ok {
+			continue
+		}
+		seen[typ] = struct{}{}
+		out = append(out, typ)
+	}
+	return out, nil
+}
+
+func (s *Service) ListScenarios(ctx context.Context, all bool) ([]Scenario, error) {
+	return s.Store.ListScenarios(ctx, all)
+}
+
+func (s *Service) CreateScenario(ctx context.Context, in ScenarioWrite) (Scenario, error) {
+	row, err := s.parseScenarioWrite(in, "")
+	if err != nil {
+		return Scenario{}, err
+	}
+	if err := s.Store.InsertScenario(ctx, row); err != nil {
+		if isDup(err) {
+			return Scenario{}, fmt.Errorf("%w: 场景编码已存在", ErrInvalid)
+		}
+		return Scenario{}, err
+	}
+	return s.Store.GetScenario(ctx, row.Code)
+}
+
+func (s *Service) UpdateScenario(ctx context.Context, code string, in ScenarioWrite) (Scenario, error) {
+	code = strings.TrimSpace(code)
+	cur, err := s.Store.GetScenario(ctx, code)
+	if err != nil {
+		if isNoRows(err) {
+			return Scenario{}, ErrNotFound
+		}
+		return Scenario{}, err
+	}
+	if next := strings.TrimSpace(in.Code); next != "" && next != code {
+		return Scenario{}, fmt.Errorf("%w: 已有场景不能修改编码", ErrInvalid)
+	}
+	row, err := s.parseScenarioWrite(in, code)
+	if err != nil {
+		return Scenario{}, err
+	}
+	row.Code = cur.Code
+	if err := s.Store.UpdateScenario(ctx, row); err != nil {
+		return Scenario{}, err
+	}
+	return s.Store.GetScenario(ctx, row.Code)
+}
+
+func (s *Service) parseScenarioWrite(in ScenarioWrite, pathCode string) (Scenario, error) {
+	code := strings.TrimSpace(in.Code)
+	if pathCode != "" {
+		code = pathCode
+	}
+	if !ValidScenarioCode(code) {
+		return Scenario{}, fmt.Errorf("%w: 场景编码需以小写字母开头，只能含小写字母、数字或连字符，且不超过 32 位", ErrInvalid)
+	}
+	name := strings.TrimSpace(in.Name)
+	if name == "" {
+		return Scenario{}, fmt.Errorf("%w: 场景名称必填", ErrInvalid)
+	}
+	status := strings.TrimSpace(in.Status)
+	if status == "" {
+		status = ScenarioActive
+	}
+	if status != ScenarioActive && status != ScenarioDisabled {
+		return Scenario{}, fmt.Errorf("%w: 场景状态只能是 active 或 disabled", ErrInvalid)
+	}
+	if code == ScenarioGeneral && status == ScenarioDisabled {
+		return Scenario{}, fmt.Errorf("%w: 通用场景不能停用", ErrInvalid)
+	}
+	required, err := normalizeRequiredTypes(in.RequiredTypes)
+	if err != nil {
+		return Scenario{}, err
+	}
+	return Scenario{
+		Code:          code,
+		Name:          name,
+		Summary:       strings.TrimSpace(in.Summary),
+		RequiredTypes: required,
+		Sort:          in.Sort,
+		Status:        status,
+	}, nil
 }
 
 func parseTime(s string) (time.Time, error) {

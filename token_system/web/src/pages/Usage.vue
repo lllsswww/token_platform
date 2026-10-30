@@ -1,6 +1,6 @@
 <template>
   <section class="card">
-    <p class="lead tight">每一次成功请求留下一条用量事实。上面是本月按成员的汇总；下面是请求明细，只有 tokens 与耗时。</p>
+    <p class="lead tight">每一次成功请求留下一条用量事实。<template v-if="!hideSummary">上面是本月按成员的汇总；</template>下面是请求明细，只有 tokens 与耗时。</p>
     <div v-if="error" class="alert err">{{ error }}</div>
 
     <form class="filter-board" @submit.prevent="applyFilters">
@@ -62,7 +62,7 @@
       </div>
     </form>
 
-    <div class="table-wrap" v-if="summary.length">
+    <div class="table-wrap" v-if="!hideSummary && summary.length">
       <table class="data">
         <thead>
           <tr>
@@ -200,6 +200,10 @@ import TenantSelect from '../components/TenantSelect.vue'
 import SearchSelect from '../components/SearchSelect.vue'
 import { channelOptions, stringOptions } from '../select-options'
 
+const props = defineProps({
+  hideSummary: { type: Boolean, default: false },
+})
+
 const route = useRoute()
 const router = useRouter()
 const items = ref([])
@@ -308,8 +312,14 @@ function money(v) {
 }
 
 async function loadSummary() {
+  if (props.hideSummary) {
+    summary.value = []
+    return
+  }
   try {
-    const data = await api.listMemberUsage()
+    const q = new URLSearchParams()
+    if (filters.tenant_id) q.set('tenant_id', String(filters.tenant_id))
+    const data = await api.listMemberUsage(q.toString())
     summary.value = data.items || []
     summaryMonth.value = data.month || ''
   } catch {
@@ -337,24 +347,24 @@ async function refresh() {
 
 function applyFromRoute() {
   const rid = String(route.query.request_id || '').trim()
+  filters.request_id = rid
+  highlightId.value = rid
   if (rid) {
-    filters.request_id = rid
-    highlightId.value = rid
     filters.from = ''
     filters.to = ''
   }
-  const member = String(route.query.member || '').trim()
-  if (member) filters.member = member
+  filters.member = String(route.query.member || '').trim()
 }
 
 function applyFilters() {
   page.value = 1
   highlightId.value = filters.request_id.trim()
-  const q = {}
+  const q = { section: 'usage' }
   if (filters.request_id.trim()) q.request_id = filters.request_id.trim()
   if (filters.member) q.member = String(filters.member)
-  router.replace({ path: '/usage', query: q })
+  router.replace({ path: '/account-center', query: q })
   refresh()
+  if (!props.hideSummary) loadSummary()
 }
 
 function resetFilters() {
@@ -362,8 +372,9 @@ function resetFilters() {
   highlightId.value = ''
   openId.value = ''
   page.value = 1
-  router.replace({ path: '/usage' })
+  router.replace({ path: '/account-center', query: { section: 'usage' } })
   refresh()
+  if (!props.hideSummary) loadSummary()
 }
 
 function goPage(p) {
@@ -452,7 +463,7 @@ function stepLabel(item) {
   return n ? `${n} 步` : '多步'
 }
 
-watch(() => route.query.request_id, () => {
+watch(() => `${route.query.request_id || ''}|${route.query.member || ''}`, () => {
   applyFromRoute()
   refresh()
 })
@@ -461,7 +472,9 @@ onMounted(async () => {
   applyFromRoute()
   try {
     await loadLookups()
-    await Promise.all([refresh(), loadSummary()])
+    const jobs = [refresh()]
+    if (!props.hideSummary) jobs.push(loadSummary())
+    await Promise.all(jobs)
   } catch (e) {
     error.value = e.message
   }
