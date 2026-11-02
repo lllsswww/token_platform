@@ -72,28 +72,23 @@
             </div>
           </div>
           <div class="param-row">
-            <label>Seed</label>
-            <input v-model="seed" placeholder="可选" />
+            <label>张数 n</label>
+            <input v-model.number="imageCount" type="number" min="1" max="15" step="1" />
           </div>
           <div class="param-row">
-            <label>Negative Prompt</label>
-            <textarea v-model="negative" placeholder="不希望出现的内容"></textarea>
+            <label>参考图 URL</label>
+            <textarea v-model="referenceText" placeholder="每行一个 http(s) 地址，最多 10 张。不支持本地上传。"></textarea>
           </div>
         </template>
 
         <template v-else-if="mode === 'video'">
           <div class="param-row">
-            <label>Upload Image</label>
-            <input type="file" accept="image/*" @change="onImage" />
-            <p v-if="imageName" class="muted tiny">{{ imageName }}</p>
+            <label>时长（秒）</label>
+            <input v-model.number="seconds" type="number" min="1" max="60" step="1" />
           </div>
           <div class="param-row">
-            <label>Seed</label>
-            <input v-model="seed" placeholder="可选" />
-          </div>
-          <div class="param-row">
-            <label>Negative Prompt</label>
-            <textarea v-model="negative" placeholder="排除字幕、低质、静止"></textarea>
+            <label>参考图 URL</label>
+            <input v-model="referenceText" placeholder="可选，须是公网 http(s) 地址" />
           </div>
         </template>
 
@@ -121,9 +116,11 @@
         <strong>{{ model || '未选择模型' }}</strong>
         <div class="studio-log">
           <div v-if="mode === 'image' || mode === 'video'" class="media-frame">
-            <img v-if="mediaUrl && mode === 'image'" :src="mediaUrl" alt="生成结果" />
+            <template v-if="mode === 'image' && mediaUrls.length">
+              <img v-for="url in mediaUrls" :key="url" :src="url" alt="生成结果" />
+            </template>
             <video v-else-if="mediaUrl && mode === 'video'" :src="mediaUrl" controls></video>
-            <span v-else>{{ mode === 'video' ? '上传参考图并发送提示词' : '发送提示词后显示结果' }}</span>
+            <span v-else>{{ mode === 'video' ? '发送提示词后查询任务' : '发送提示词后显示结果' }}</span>
           </div>
           <div v-else-if="mode === 'speech' && !messages.length" class="empty-art">
             <svg viewBox="0 0 120 80" aria-hidden="true"><rect x="18" y="28" width="84" height="36" rx="8" fill="#efeaff"/><circle cx="46" cy="46" r="6" fill="#6d4aff"/><rect x="58" y="40" width="28" height="4" rx="2" fill="#c4b6ff"/><rect x="58" y="48" width="18" height="4" rx="2" fill="#c4b6ff"/></svg>
@@ -141,7 +138,7 @@
           <textarea v-model="prompt" :placeholder="mode === 'speech' ? '输入要合成的文字' : '输入提示词…'" required></textarea>
           <button class="btn" type="submit" :disabled="loading || !model">{{ loading ? '请求中…' : '发送' }}</button>
         </form>
-        <p class="disclaimer">内容由模型生成并按现有对话接口计费。图像、视频、语音的专用协议未单独开通，参数会随本次请求提交。</p>
+        <p class="disclaimer">{{ disclaimer }}</p>
       </section>
     </div>
   </div>
@@ -150,12 +147,12 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
-import { loadGatewayModels, callChat, assistantText, explainGatewayError } from '../studio-call'
-import { loadMappedModels } from '../mapped-models'
+import { loadGatewayModels, callChat, callImages, callVideo, getVideo, callSpeech, assistantText, explainGatewayError } from '../studio-call'
+import { loadMappedModelMeta } from '../mapped-models'
 
 const route = useRoute()
 const mode = computed(() => route.meta.studio || 'chat')
-const ratios = ['1:1', '3:2', '9:16', '3:4', '16:9', '4:3']
+const ratios = ['1:1', '3:2', '4:3', '16:9', '9:16', '3:4', '21:9']
 const apiKey = ref('')
 const models = ref([])
 const callable = ref(null)
@@ -175,14 +172,20 @@ const compare = ref(false)
 const compareModel = ref('')
 const compareText = ref('')
 const imageSize = ref('3:2')
-const seed = ref('')
-const negative = ref('')
-const imageName = ref('')
-const imageData = ref('')
+const imageCount = ref(1)
+const referenceText = ref('')
+const seconds = ref(5)
 const speed = ref(1)
 const gain = ref(0)
 const voice = ref('Alex')
 const mediaUrl = ref('')
+const mediaUrls = ref([])
+const disclaimer = computed(() => {
+  if (mode.value === 'image') return '图像走 POST /v1/images/generations，按生成张数计费。需要已发布的按张价格。'
+  if (mode.value === 'video') return '视频走 POST /v1/videos。当前没有厂商适配时不会转发，也不会按对话接口计费。'
+  if (mode.value === 'speech') return '语音合成还没有厂商适配，本次不会转发到对话接口。'
+  return '文本对话走 POST /v1/chat/completions，按已发布的 token 价格计费。'
+})
 
 const hints = computed(() => {
   if (mode.value === 'image') return ['雨后的城市街景', '一只短毛猫坐在窗边', '暗色奇幻森林']
@@ -216,7 +219,9 @@ function pickModel() {
 async function loadModels() {
   error.value = ''
   try {
-    models.value = await loadMappedModels()
+    const want = mode.value === 'chat' ? 'chat' : mode.value
+    const rows = await loadMappedModelMeta()
+    models.value = rows.filter((row) => (row.modality || 'chat') === want).map((row) => row.id)
   } catch (e) {
     error.value = e.message
     models.value = []
@@ -234,30 +239,14 @@ async function loadModels() {
   pickModel()
 }
 
-function onImage(ev) {
-  const file = ev.target.files?.[0]
-  imageName.value = file?.name || ''
-  imageData.value = ''
-  if (!file) return
-  const reader = new FileReader()
-  reader.onload = () => { imageData.value = String(reader.result || '') }
-  reader.readAsDataURL(file)
-}
-
-function contentOf() {
-  if (mode.value === 'video' && imageData.value) {
-    return [
-      { type: 'text', text: prompt.value },
-      { type: 'image_url', image_url: { url: imageData.value } },
-    ]
-  }
-  return prompt.value
+function referenceList() {
+  return referenceText.value.split(/\s+/).map((item) => item.trim()).filter(Boolean)
 }
 
 function bodyFor(target) {
   const body = {
     model: target,
-    messages: [{ role: 'user', content: contentOf() }],
+    messages: [{ role: 'user', content: prompt.value }],
     temperature: Number(temperature.value),
     top_p: Number(topP.value),
     max_tokens: Math.max(1, Math.round(Number(maxTokens.value) || 1)),
@@ -268,24 +257,26 @@ function bodyFor(target) {
     body.enable_thinking = thinking.value === 'on'
     body.reasoning_effort = effort.value
   }
-  if (mode.value === 'image' || mode.value === 'video') {
-    body.image_size = imageSize.value
-    if (seed.value) body.seed = seed.value
-    if (negative.value.trim()) body.negative_prompt = negative.value.trim()
-  }
-  if (mode.value === 'speech') {
-    body.voice = voice.value
-    body.speed = Number(speed.value)
-    body.gain_db = Number(gain.value)
-  }
   return body
 }
 
-async function send() {
-  if (mode.value === 'video' && !imageData.value) {
-    error.value = '请先上传参考图。'
-    return
+function imageBody(target) {
+  const body = {
+    model: target,
+    prompt: prompt.value,
+    n: Math.min(15, Math.max(1, Math.round(Number(imageCount.value) || 1))),
+    size: imageSize.value,
   }
+  const urls = referenceList()
+  if (urls.length) body.image_urls = urls
+  return body
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+async function send() {
   const key = apiKey.value.trim()
   if (!key) {
     error.value = '请填写 API Key。'
@@ -305,20 +296,73 @@ async function send() {
   const asked = prompt.value
   messages.value = [...messages.value, { role: 'user', text: asked }]
   try {
-    const res = await callChat({ apiKey: key, body: bodyFor(model.value) })
-    if (!res.ok) {
-      error.value = explainGatewayError(res.data, res.raw)
-      return
-    }
-    const text = assistantText(res.data) || res.raw || '（空响应）'
-    messages.value = [...messages.value, { role: 'assistant', text }]
-    mediaUrl.value = mediaFrom(text)
-    if (compare.value && compareModel.value && compareModel.value !== model.value) {
-      if (unusable(compareModel.value)) {
-        compareText.value = '当前 Key 不能调用对比模型。'
+    if (mode.value === 'image') {
+      const res = await callImages({ apiKey: key, body: imageBody(model.value) })
+      if (!res.ok) {
+        error.value = explainGatewayError(res.data, res.raw)
+        return
+      }
+      const urls = (res.data?.data || []).map((item) => item?.url).filter(Boolean)
+      mediaUrls.value = urls
+      mediaUrl.value = urls[0] || ''
+      messages.value = [...messages.value, { role: 'assistant', text: urls.length ? `已生成 ${urls.length} 张` : '（没有图片）' }]
+    } else if (mode.value === 'video') {
+      const body = { model: model.value, prompt: prompt.value, seconds: Math.max(1, Math.round(Number(seconds.value) || 1)) }
+      const urls = referenceList().filter((item) => /^https?:\/\//i.test(item))
+      if (urls.length) body.image_urls = urls
+      const res = await callVideo({ apiKey: key, body })
+      if (!res.ok) {
+        error.value = explainGatewayError(res.data, res.raw)
+        return
+      }
+      const taskID = res.data?.id
+      if (!taskID) {
+        messages.value = [...messages.value, { role: 'assistant', text: '任务已提交' }]
       } else {
-        const other = await callChat({ apiKey: key, body: bodyFor(compareModel.value) })
-        compareText.value = other.ok ? (assistantText(other.data) || '（空响应）') : explainGatewayError(other.data, other.raw)
+        messages.value = [...messages.value, { role: 'assistant', text: `任务 ${taskID}：${res.data.status || 'queued'}` }]
+        for (let i = 0; i < 90; i += 1) {
+          await sleep(2000)
+          const got = await getVideo({ apiKey: key, id: taskID })
+          if (!got.ok) {
+            error.value = explainGatewayError(got.data, got.raw)
+            break
+          }
+          const status = got.data?.status || ''
+          messages.value = [...messages.value.slice(0, -1), { role: 'assistant', text: `任务 ${taskID}：${status || 'queued'}` }]
+          const url = got.data?.result?.url || got.data?.result?.video_url || ''
+          if (url) mediaUrl.value = url
+          if (status === 'done' || status === 'succeeded' || status === 'failed' || status === 'expired') {
+            if (got.data?.error_message) error.value = got.data.error_message
+            break
+          }
+        }
+      }
+    } else if (mode.value === 'speech') {
+      const res = await callSpeech({
+        apiKey: key,
+        body: { model: model.value, input: prompt.value, voice: voice.value, speed: Number(speed.value) },
+      })
+      if (!res.ok) {
+        error.value = explainGatewayError(res.data, res.raw)
+        return
+      }
+      messages.value = [...messages.value, { role: 'assistant', text: '已收到语音结果' }]
+    } else {
+      const res = await callChat({ apiKey: key, body: bodyFor(model.value) })
+      if (!res.ok) {
+        error.value = explainGatewayError(res.data, res.raw)
+        return
+      }
+      const text = assistantText(res.data) || res.raw || '（空响应）'
+      messages.value = [...messages.value, { role: 'assistant', text }]
+      mediaUrl.value = mediaFrom(text)
+      if (compare.value && compareModel.value && compareModel.value !== model.value) {
+        if (unusable(compareModel.value)) {
+          compareText.value = '当前 Key 不能调用对比模型。'
+        } else {
+          const other = await callChat({ apiKey: key, body: bodyFor(compareModel.value) })
+          compareText.value = other.ok ? (assistantText(other.data) || '（空响应）') : explainGatewayError(other.data, other.raw)
+        }
       }
     }
     prompt.value = ''

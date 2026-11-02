@@ -182,6 +182,13 @@ func probeOne(ctx context.Context, client *http.Client, book Book, ch snapshot.C
 		log.Printf("health probe down channel=%d url=%s err=%s", id, target, p.Error)
 		return
 	}
+	if strings.TrimSpace(ch.Adapter) != "" {
+		p.URL = "adapter:" + strings.TrimSpace(ch.Adapter)
+		p.OK = true
+		p.ConsecutiveFails = 0
+		_ = book.SetProbe(ctx, p)
+		return
+	}
 	reqCtx, cancel := context.WithTimeout(ctx, cfg.Timeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, target, nil)

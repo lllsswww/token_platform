@@ -97,6 +97,10 @@ func (s *Store) migrateColumns() error {
 		{"compute_pool", "idle_ttl_sec", "ALTER TABLE compute_pool ADD COLUMN idle_ttl_sec INT NOT NULL DEFAULT 0"},
 		{"compute_instance", "last_active_at", "ALTER TABLE compute_instance ADD COLUMN last_active_at DATETIME(3) NULL"},
 		{"channel", "provider_code", channelProviderColumnDDL},
+		{"channel", "adapter", "ALTER TABLE channel ADD COLUMN adapter VARCHAR(32) NULL"},
+		{"model_route", "cost_unit_price", "ALTER TABLE model_route ADD COLUMN cost_unit_price DECIMAL(20,8) NULL"},
+		{"model_route", "modality", "ALTER TABLE model_route ADD COLUMN modality VARCHAR(16) NOT NULL DEFAULT 'chat'"},
+		{"price_plan", "bill_unit", "ALTER TABLE price_plan ADD COLUMN bill_unit VARCHAR(32) NULL"},
 	}
 	for _, a := range adds {
 		ok, err := s.hasColumn(a.table, a.column)
@@ -114,6 +118,9 @@ func (s *Store) migrateColumns() error {
 				return fmt.Errorf("backfill resource_sku.delivery_ready: %w", err)
 			}
 		}
+	}
+	if err := s.backfillJimengAdapter(); err != nil {
+		return err
 	}
 	if err := s.ensureChannelProviderKey(); err != nil {
 		return err
@@ -748,6 +755,28 @@ func (s *Store) splitMeteringFromInvoice() error {
 		WHERE billing_cycle IN ('minutely', 'hourly')`)
 	if err != nil {
 		return fmt.Errorf("migrate tenant metering_window split: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) backfillJimengAdapter() error {
+	if _, err := s.DB.Exec(`
+		UPDATE channel
+		SET adapter = 'volc_visual',
+		    timeout_ms = CASE WHEN IFNULL(timeout_ms, 0) = 0 THEN 300000 ELSE timeout_ms END
+		WHERE (adapter IS NULL OR adapter = '')
+		  AND (base_url LIKE '%://visual.volcengineapi.com'
+		    OR base_url LIKE '%://visual.volcengineapi.com/%'
+		    OR base_url LIKE '%://visual.volcengineapi.com?%')`); err != nil {
+		return fmt.Errorf("backfill jimeng adapter: %w", err)
+	}
+	if _, err := s.DB.Exec(`
+		UPDATE model_route r
+		JOIN channel c ON c.id = r.channel_id
+		SET r.modality = 'image'
+		WHERE c.adapter = 'volc_visual'
+		  AND IFNULL(r.modality, 'chat') = 'chat'`); err != nil {
+		return fmt.Errorf("backfill jimeng modality: %w", err)
 	}
 	return nil
 }

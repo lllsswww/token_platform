@@ -699,10 +699,10 @@ func (s *Store) NextPriceVersion(ctx context.Context, model string, tenantID int
 
 func (s *Store) InsertDraft(ctx context.Context, p PricePlan) (int64, error) {
 	res, err := s.DB.ExecContext(ctx, `
-		INSERT INTO price_plan (public_model, sku_code, tenant_id, currency, input_price, output_price, unit_price, rules, version, status)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		INSERT INTO price_plan (public_model, sku_code, tenant_id, currency, input_price, output_price, unit_price, bill_unit, rules, version, status)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		p.PublicModel, nullIfEmpty(p.SKUCode), nullTenant(p.TenantID), p.Currency, p.InputPrice.StringFixed(8), p.OutputPrice.StringFixed(8),
-		nullDecimal(p.HasUnit, p.UnitPrice), nullJSON(p.Rules), p.Version, PriceDraft)
+		nullDecimal(p.HasUnit, p.UnitPrice), nullIfEmpty(p.BillUnit), nullJSON(p.Rules), p.Version, PriceDraft)
 	if err != nil {
 		return 0, err
 	}
@@ -712,10 +712,10 @@ func (s *Store) InsertDraft(ctx context.Context, p PricePlan) (int64, error) {
 func (s *Store) UpdateDraft(ctx context.Context, p PricePlan) error {
 	res, err := s.DB.ExecContext(ctx, `
 		UPDATE price_plan
-		SET sku_code = ?, currency = ?, input_price = ?, output_price = ?, unit_price = ?, rules = ?
+		SET sku_code = ?, currency = ?, input_price = ?, output_price = ?, unit_price = ?, bill_unit = ?, rules = ?
 		WHERE id = ? AND status = ?`,
 		nullIfEmpty(p.SKUCode), p.Currency, p.InputPrice.StringFixed(8), p.OutputPrice.StringFixed(8),
-		nullDecimal(p.HasUnit, p.UnitPrice), nullJSON(p.Rules), p.ID, PriceDraft)
+		nullDecimal(p.HasUnit, p.UnitPrice), nullIfEmpty(p.BillUnit), nullJSON(p.Rules), p.ID, PriceDraft)
 	if err != nil {
 		return err
 	}
@@ -788,7 +788,7 @@ const ledgerSelect = `
 
 const priceSelect = `
 	SELECT id, public_model, IFNULL(sku_code, ''), currency, input_price, output_price, unit_price,
-	       version, status, effective_from, created_at, updated_at, IFNULL(tenant_id, 0), rules
+	       version, status, effective_from, created_at, updated_at, IFNULL(tenant_id, 0), rules, IFNULL(bill_unit, '')
 	FROM price_plan`
 
 type scanner interface {
@@ -853,7 +853,7 @@ func scanPrice(sc scanner) (PricePlan, error) {
 	var rules sql.NullString
 	err := sc.Scan(&p.ID, &p.PublicModel, &p.SKUCode, &p.Currency,
 		decimalScan(&p.InputPrice), decimalScan(&p.OutputPrice), &unit,
-		&p.Version, &p.Status, &eff, &p.CreatedAt, &p.UpdatedAt, &p.TenantID, &rules)
+		&p.Version, &p.Status, &eff, &p.CreatedAt, &p.UpdatedAt, &p.TenantID, &rules, &p.BillUnit)
 	if err != nil {
 		return PricePlan{}, err
 	}
@@ -971,6 +971,31 @@ func (s *Store) RouteCostPrices(ctx context.Context, tenantID, channelID int64, 
 		ok = true
 	}
 	return input, output, ok, nil
+}
+
+func (s *Store) RouteUnitCost(ctx context.Context, tenantID, channelID int64, model string) (decimal.Decimal, bool, error) {
+	model = strings.TrimSpace(model)
+	if channelID <= 0 || model == "" {
+		return zero, false, nil
+	}
+	var raw sql.NullString
+	err := s.DB.QueryRowContext(ctx, `
+		SELECT cost_unit_price
+		FROM model_route
+		WHERE public_model = ? AND channel_id = ? AND (tenant_id = ? OR tenant_id IS NULL)
+		  AND cost_unit_price IS NOT NULL
+		ORDER BY CASE WHEN tenant_id = ? THEN 0 ELSE 1 END, id ASC
+		LIMIT 1`, model, channelID, tenantID, tenantID).Scan(&raw)
+	if err != nil {
+		if isNoRows(err) {
+			return zero, false, nil
+		}
+		return zero, false, err
+	}
+	if !raw.Valid {
+		return zero, false, nil
+	}
+	return dec(raw.String), true, nil
 }
 
 type UpstreamCostRow struct {

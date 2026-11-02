@@ -44,7 +44,7 @@
             <th>类型</th>
             <th>计费</th>
             <th>单位</th>
-            <th class="num">刊例</th>
+            <th class="num">定价</th>
           </tr>
         </thead>
         <tbody>

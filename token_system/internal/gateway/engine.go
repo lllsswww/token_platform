@@ -13,6 +13,7 @@ import (
 	"token_system/internal/gateway/configloader"
 	"token_system/internal/gateway/forward"
 	"token_system/internal/gateway/gwctx"
+	"token_system/internal/gateway/media"
 	"token_system/internal/gateway/holder"
 	"token_system/internal/gateway/middleware"
 	"token_system/internal/gateway/routepicker"
@@ -47,6 +48,7 @@ type Deps struct {
 	IPBlacklist    auth.IPBlacklist
 	ClientIPSource string
 	DenyPending    bool
+	Media          *media.Handler
 }
 
 func NewEngine(h *holder.Holder, picker routepicker.Picker, fwd *forward.Forwarder, tokens tokenstore.Store, touch tokenstore.Toucher, stack *admission.Stack) *gin.Engine {
@@ -100,7 +102,14 @@ func New(d Deps) *gin.Engine {
 			authOpts.Blacklist = bl
 		}
 	}
+	if d.Media == nil {
+		d.Media = &media.Handler{}
+	}
 	if d.Forward != nil {
+		d.Media.OnComplete = d.Forward.OnComplete
+		if d.Media.HTTP == nil {
+			d.Media.HTTP = d.Forward.Client
+		}
 		if d.Forward.ActivatePending == nil {
 			if act, ok := d.Tokens.(tokenstore.Activator); ok {
 				d.Forward.ActivatePending = act
@@ -126,6 +135,20 @@ func New(d Deps) *gin.Engine {
 		v1.POST("/chat/completions", chain...)
 		v1.POST("/completions", chain...)
 		v1.POST("/embeddings", chain...)
+		pre := []gin.HandlerFunc{
+			middleware.RateLimit(d.Holder, d.Stack),
+			middleware.Quota(d.Holder, d.Stack),
+			middleware.Validate(d.Holder),
+			middleware.ContentInput(d.Holder, guard),
+			middleware.Route(d.Holder, d.Picker),
+		}
+		v1.POST("/images/generations", append(append(pre,
+			middleware.Freeze(d.Billing, d.Redis, d.HoldTTL, d.Heartbeat),
+			middleware.ContentOutput(d.Holder, guard),
+		), d.Media.Images)...)
+		v1.POST("/videos", append(pre, d.Media.Videos)...)
+		v1.POST("/audio/speech", append(pre, d.Media.Speech)...)
+		v1.GET("/videos/:id", d.Media.GetVideo)
 	}
 
 	return r

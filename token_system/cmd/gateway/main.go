@@ -17,11 +17,13 @@ import (
 	"token_system/internal/gateway/configloader"
 	"token_system/internal/gateway/forward"
 	"token_system/internal/gateway/holder"
+	"token_system/internal/gateway/media"
 	"token_system/internal/ha"
 	"token_system/internal/observe"
 	"token_system/internal/routing"
 	"token_system/internal/safety"
 	"token_system/internal/secret"
+	"token_system/internal/store"
 	"token_system/internal/tokenstore"
 	"token_system/internal/usage"
 
@@ -133,8 +135,20 @@ func main() {
 	} else {
 		log.Printf("billing rpc: off (Freeze is no-op)")
 	}
+	var tasks *store.Store
+	if db, err := store.Open(cfg.MySQLDSN); err != nil {
+		log.Printf("media tasks: mysql unavailable (%v); video status stays unavailable", err)
+	} else if err := db.Migrate(); err != nil {
+		log.Printf("media tasks: migrate: %v", err)
+		_ = db.Close()
+	} else {
+		tasks = db
+		defer db.Close()
+		log.Printf("media tasks: mysql ready")
+	}
 	engine := gateway.New(gateway.Deps{
 		Holder:         h,
+		Media:          &media.Handler{HTTP: fwd.Client, Tasks: tasks},
 		Picker:         picker,
 		Forward:        fwd,
 		Tokens:         tokens,

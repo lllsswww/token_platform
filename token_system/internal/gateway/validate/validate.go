@@ -107,6 +107,16 @@ func checkProtocol(spec protoSchema, obj map[string]any) (string, string) {
 			return httperr.CodeInvalidRequest, "input must be a string or array"
 		}
 	}
+	if spec.Name == "images" || spec.Name == "videos" {
+		if _, ok := obj["prompt"].(string); !ok {
+			return httperr.CodeInvalidRequest, "prompt must be a string"
+		}
+	}
+	if spec.Name == "speech" {
+		if _, ok := obj["input"].(string); !ok {
+			return httperr.CodeInvalidRequest, "input must be a string"
+		}
+	}
 	if v, ok := obj["stream"]; ok {
 		if _, isBool := v.(bool); !isBool {
 			return httperr.CodeInvalidRequest, "stream must be a boolean"

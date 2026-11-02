@@ -593,7 +593,8 @@ const linkHint = computed(() => {
 })
 const unitChoices = computed(() => {
   const preferred = defaultBillUnit(form.value.resource_type, form.value.billing_mode)
-  return BILL_UNITS.filter((u) => u.value === preferred)
+  const allow = new Set([preferred, 'image', 'video_second', 'chars_10k'])
+  return BILL_UNITS.filter((u) => allow.has(u.value))
 })
 const portalShelf = computed(() => {
   if (view.value === 'compose') return 'compose'

@@ -102,6 +102,7 @@ type ChannelMeta struct {
 	TimeoutMs       int             `json:"timeout_ms,omitempty"`
 	BreakerPolicy   json.RawMessage `json:"breaker_policy,omitempty"`
 	ProviderCode    string          `json:"provider_code,omitempty"`
+	Adapter         string          `json:"adapter,omitempty"`
 	CredentialRef   string          `json:"credential_ref,omitempty"`
 	Credential      string          `json:"-"`
 	CredentialError string          `json:"-"`
@@ -118,6 +119,8 @@ type RouteTarget struct {
 	Credential    string            `json:"-"`
 	ExtraHeaders  map[string]string `json:"extra_headers,omitempty"`
 	ChannelType   string            `json:"channel_type"`
+	Adapter       string            `json:"adapter,omitempty"`
+	Modality      string            `json:"modality,omitempty"`
 	Weight        int               `json:"weight"`
 	TimeoutMs     int               `json:"timeout_ms,omitempty"`
 	BreakerPolicy json.RawMessage   `json:"breaker_policy,omitempty"`

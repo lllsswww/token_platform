@@ -969,6 +969,13 @@ h1 {
   color: #fff;
   box-shadow: 0 0.25rem 0.7rem rgba(109, 74, 255, 0.2);
 }
+.kind-switch button:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+.kind-switch button.is-on:disabled {
+  opacity: 1;
+}
 
 .price-amount {
   display: grid;

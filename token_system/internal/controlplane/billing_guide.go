@@ -92,7 +92,7 @@ func (s *Server) billingGuide(c *gin.Context) {
 		"items":   skus,
 		"wallets": wallets,
 		"rules": []string{
-			"Token 按实际用量计费，刊例单位是元 / 百万 tokens。",
+			"Token 按实际用量计费，定价单位是元 / 百万 tokens。",
 			"用量按计量窗口汇总（默认小时），账单按出账周期出具（默认按月）。按时、按分不会单独出账单。",
 			"扣费顺序：赠送余额 → 账户余额。未用完的赠送余额到期作废，不结转到下一账期。",
 			"包月 GPU / 存储 / 网络只覆盖该规格本身。对话 Token 仍按量另计，不会因为买了包月机器而免 Token。",

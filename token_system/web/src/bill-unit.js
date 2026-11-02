@@ -1,5 +1,5 @@
 export const BILL_UNITS = [
-  { value: 'million_tokens', label: '百万 tokens', hint: '对话 / 补全按 token 计量，刊例按百万展示。' },
+  { value: 'million_tokens', label: '百万 tokens', hint: '对话 / 补全按 token 计量，定价按百万 tokens 展示。' },
   { value: 'gpu_second', label: 'GPU·秒', hint: '按占用秒数 × 卡数。' },
   { value: 'month', label: '月', hint: '包月规格，到期再出下一期。' },
   { value: 'gb', label: 'GB', hint: '按存储容量计量。' },

@@ -45,6 +45,7 @@ type ExtraUsage struct {
 	StorageUsage     any         `json:"storage_usage"`
 	NetworkUsage     any         `json:"network_usage"`
 	BillingMode      *string     `json:"billing_mode"`
+	Media            *MediaUsage `json:"media,omitempty"`
 	Steps            []UsageStep `json:"steps,omitempty"`
 	DegradedTo       *string     `json:"degraded_to,omitempty"`
 }
@@ -58,6 +59,31 @@ type UsageStep struct {
 	TotalTokens      int64  `json:"total_tokens"`
 	StepRequestID    string `json:"step_request_id,omitempty"`
 	ToolName         string `json:"tool_name,omitempty"`
+}
+
+// MediaUsage is generated image, video, or speech quantity. It is not a money field.
+type MediaUsage struct {
+	Kind     string  `json:"kind"`
+	Unit     string  `json:"unit"`
+	Quantity float64 `json:"quantity"`
+}
+
+func ParseMedia(extra json.RawMessage) (MediaUsage, bool) {
+	if len(extra) == 0 {
+		return MediaUsage{}, false
+	}
+	var wrap struct {
+		Media *MediaUsage `json:"media"`
+	}
+	if err := json.Unmarshal(extra, &wrap); err != nil || wrap.Media == nil {
+		return MediaUsage{}, false
+	}
+	wrap.Media.Kind = strings.TrimSpace(wrap.Media.Kind)
+	wrap.Media.Unit = strings.TrimSpace(wrap.Media.Unit)
+	if wrap.Media.Unit == "" || wrap.Media.Quantity <= 0 {
+		return MediaUsage{}, false
+	}
+	return *wrap.Media, true
 }
 
 // ComputeUsage is instance-level GPU occupancy (phase 10).

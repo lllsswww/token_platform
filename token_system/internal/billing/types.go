@@ -232,6 +232,7 @@ type PricePlan struct {
 	OutputPrice   decimal.Decimal
 	UnitPrice     decimal.Decimal
 	HasUnit       bool
+	BillUnit      string
 	Rules         json.RawMessage
 	Version       int
 	Status        string
@@ -251,6 +252,7 @@ type PricePlanDTO struct {
 	InputPrice    string          `json:"input_price"`
 	OutputPrice   string          `json:"output_price"`
 	UnitPrice     string          `json:"unit_price,omitempty"`
+	BillUnit      string          `json:"bill_unit,omitempty"`
 	Version       int             `json:"version"`
 	Status        string          `json:"status"`
 	EffectiveFrom string          `json:"effective_from,omitempty"`
@@ -276,6 +278,7 @@ func (p PricePlan) ToDTO() PricePlanDTO {
 	if p.HasUnit {
 		dto.UnitPrice = moneyString(p.UnitPrice)
 	}
+	dto.BillUnit = p.BillUnit
 	if p.HasEffective {
 		dto.EffectiveFrom = p.EffectiveFrom.Format(time.RFC3339Nano)
 	}

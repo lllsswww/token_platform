@@ -33,6 +33,9 @@
         <tr><th>对话</th><td class="mono">POST /v1/chat/completions</td></tr>
         <tr><th>补全</th><td class="mono">POST /v1/completions</td></tr>
         <tr><th>向量</th><td class="mono">POST /v1/embeddings</td></tr>
+        <tr><th>图像</th><td class="mono">POST /v1/images/generations</td></tr>
+        <tr><th>视频</th><td class="mono">POST /v1/videos ，查询 GET /v1/videos/{id}</td></tr>
+        <tr><th>语音</th><td class="mono">POST /v1/audio/speech</td></tr>
         <tr><th>模型列表</th><td class="mono">GET /v1/models</td></tr>
       </tbody>
     </table>
@@ -55,6 +58,10 @@
         <tr><td class="mono">max_tokens</td><td>对话、补全</td><td>生成上限，整数。对话也接受 <span class="mono">max_completion_tokens</span>。</td></tr>
         <tr><td class="mono">stream</td><td>对话、补全</td><td>布尔。true 时响应为 <span class="mono">text/event-stream</span>。向量接口不要传。</td></tr>
         <tr><td class="mono">tools</td><td>对话</td><td>可选数组，转发给上游。向量接口不要传。</td></tr>
+        <tr><td class="mono">prompt</td><td>图像、视频</td><td>必填。图像不超过 800 个字符。不接受 seed、negative_prompt。</td></tr>
+        <tr><td class="mono">n / size</td><td>图像</td><td>n 为张数，缺省按 1 张。size 用比例：1:1、3:2、4:3、16:9、9:16、3:4、21:9。</td></tr>
+        <tr><td class="mono">image_urls</td><td>图像</td><td>可选。最多 10 个公网 http(s) 地址，不接受 data URL。</td></tr>
+        <tr><td class="mono">input</td><td>语音</td><td>必填字符串。当前没有厂商适配时返回 501，不会转到对话接口。</td></tr>
       </tbody>
     </table>
         </template>
@@ -74,6 +81,27 @@
       <button class="btn secondary btn-sm" type="button" @click="copySnippet">{{ copied ? '已复制' : '复制示例' }}</button>
     </div>
     <pre class="doc-code">{{ snippet }}</pre>
+        </template>
+
+        <template v-else-if="activeCat === 'media'">
+    <h2 class="section-label">图像</h2>
+    <p class="muted tiny">同步返回。成功体是 <span class="mono">{ created, data: [{ url }] }</span>。即梦渠道在网关内提交并每 2 秒查询，直到出图或超时。按输出张数冻结和结算，没有按张定价时返回 <span class="mono">PRICE_UNAVAILABLE</span>。</p>
+    <pre class="doc-code">curl {{ baseURL }}/images/generations \
+  -H "Authorization: Bearer sk-xxxxxxxxxxxxxxxxxxxx" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"model-name","prompt":"雨后的城市街景","n":1,"size":"3:2"}'</pre>
+    <h2 class="section-label">视频</h2>
+    <p class="muted tiny">提交 <span class="mono">POST /v1/videos</span>，用返回的 id 调 <span class="mono">GET /v1/videos/{id}</span>。还没有视频厂商适配时返回 501 <span class="mono">VIDEO_ADAPTER_UNAVAILABLE</span>，请求不会转发。</p>
+    <h2 class="section-label">即梦错误码</h2>
+    <table class="data">
+      <thead><tr><th>上游 code</th><th>网关</th><th>说明</th></tr></thead>
+      <tbody>
+        <tr><td class="mono">50411 / 50412 / 50413 / 50518</td><td>403 CONTENT_BLOCKED</td><td>审核失败，不重试，也不解析 data。</td></tr>
+        <tr><td class="mono">50511 / 50519</td><td>403</td><td>可重试的审核或处理失败。</td></tr>
+        <tr><td class="mono">50429 / 50430</td><td>429 RATE_LIMITED</td><td>限流，网关会重试提交。</td></tr>
+        <tr><td class="mono">50500 / 50501</td><td>502 BAD_GATEWAY</td><td>上游内部错误。</td></tr>
+      </tbody>
+    </table>
         </template>
 
         <template v-else-if="activeCat === 'response'">
@@ -145,6 +173,7 @@ const tabs = [
     label: 'API 指南',
     cats: [
       { id: 'params', label: '请求参数' },
+      { id: 'media', label: '图像与视频' },
       { id: 'response', label: '返回示例' },
       { id: 'stream', label: '流式返回' },
     ],
@@ -470,6 +499,9 @@ const errors = [
   { http: 403, code: 'BLACKLISTED', text: 'Key、前缀或客户端 IP 在平台黑名单。' },
   { http: 403, code: 'CONTENT_BLOCKED', text: '输入或输出被安全策略拦截。' },
   { http: 503, code: 'SERVICE_UNAVAILABLE', text: '没有健康的上游渠道。' },
+  { http: 501, code: 'VIDEO_ADAPTER_UNAVAILABLE', text: '该渠道还没有视频生成适配器。' },
+  { http: 501, code: 'SPEECH_ADAPTER_UNAVAILABLE', text: '语音合成还没有厂商适配，本次不会转发到对话接口。' },
+  { http: 503, code: 'PRICE_UNAVAILABLE', text: '没有已发布价格。图像需要按张定价。' },
 ]
 
 async function copySnippet() {

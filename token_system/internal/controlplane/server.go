@@ -424,6 +424,7 @@ type channelDTO struct {
 	TimeoutMs      int                   `json:"timeout_ms,omitempty"`
 	BreakerPolicy  json.RawMessage       `json:"breaker_policy,omitempty"`
 	ProviderCode   string                `json:"provider_code,omitempty"`
+	Adapter        string                `json:"adapter,omitempty"`
 	Health         routing.ChannelHealth `json:"health"`
 	HasCredential  bool                  `json:"has_credential"`
 	CredentialMask string                `json:"credential_mask"`
@@ -441,6 +442,7 @@ type channelWrite struct {
 	HealthPath    string             `json:"health_path"`
 	TimeoutMs     int                `json:"timeout_ms"`
 	BreakerPolicy json.RawMessage    `json:"breaker_policy"`
+	Adapter       string             `json:"adapter"`
 	Models        *[]providerModelIn `json:"models"`
 }
 
@@ -454,6 +456,8 @@ type routeWrite struct {
 	CostCoef        *float64 `json:"cost_coef"`
 	CostInputPrice  *string  `json:"cost_input_price"`
 	CostOutputPrice *string  `json:"cost_output_price"`
+	CostUnitPrice   *string  `json:"cost_unit_price"`
+	Modality        string   `json:"modality"`
 }
 
 func (s *Server) toChannelDTO(ch store.Channel) channelDTO {
@@ -468,6 +472,7 @@ func (s *Server) toChannelDTO(ch store.Channel) channelDTO {
 		TimeoutMs:      ch.TimeoutMs,
 		BreakerPolicy:  ch.BreakerPolicy,
 		ProviderCode:   ch.ProviderCode,
+		Adapter:        ch.Adapter,
 		Health:         s.channelHealth(ch),
 		HasCredential:  ch.CredentialRef != "",
 		CredentialMask: "••••••••",
@@ -517,6 +522,11 @@ func (s *Server) createChannel(c *gin.Context) {
 		fail(c, http.StatusBadRequest, err.Error())
 		return
 	}
+	adapter := normalizeAdapter(in.Adapter, in.BaseURL)
+	timeout := in.TimeoutMs
+	if adapter == "volc_visual" && timeout == 0 {
+		timeout = 300000
+	}
 	id, err := s.Store.CreateChannel(store.Channel{
 		Name:          strings.TrimSpace(in.Name),
 		BaseURL:       strings.TrimRight(strings.TrimSpace(in.BaseURL), "/"),
@@ -525,8 +535,9 @@ func (s *Server) createChannel(c *gin.Context) {
 		ExtraHeaders:  in.ExtraHeaders,
 		ChannelType:   normalizeType(in.ChannelType),
 		HealthPath:    strings.TrimSpace(in.HealthPath),
-		TimeoutMs:     in.TimeoutMs,
+		TimeoutMs:     timeout,
 		BreakerPolicy: in.BreakerPolicy,
+		Adapter:       adapter,
 	})
 	if err != nil {
 		fail(c, http.StatusInternalServerError, err.Error())
@@ -597,6 +608,11 @@ func (s *Server) updateChannel(c *gin.Context) {
 			fail(c, http.StatusBadRequest, err.Error())
 			return
 		}
+		adapter := normalizeAdapter(in.Adapter, in.BaseURL)
+		timeout := in.TimeoutMs
+		if adapter == "volc_visual" && timeout == 0 {
+			timeout = 300000
+		}
 		ch = store.Channel{
 			ID:            id,
 			Name:          strings.TrimSpace(in.Name),
@@ -605,8 +621,9 @@ func (s *Server) updateChannel(c *gin.Context) {
 			ExtraHeaders:  in.ExtraHeaders,
 			ChannelType:   normalizeType(in.ChannelType),
 			HealthPath:    strings.TrimSpace(in.HealthPath),
-			TimeoutMs:     in.TimeoutMs,
+			TimeoutMs:     timeout,
 			BreakerPolicy: in.BreakerPolicy,
+			Adapter:       adapter,
 		}
 	}
 	updateCred := strings.TrimSpace(in.Credential) != ""
@@ -706,6 +723,8 @@ func (s *Server) createRoute(c *gin.Context) {
 		CostCoef:        routeCostCoef(in),
 		CostInputPrice:  routePrice(in.CostInputPrice),
 		CostOutputPrice: routePrice(in.CostOutputPrice),
+		CostUnitPrice:   routePrice(in.CostUnitPrice),
+		Modality:        normalizeModality(in.Modality, in.UpstreamModel),
 	})
 	if err != nil {
 		if strings.Contains(err.Error(), "already maps") {
@@ -772,6 +791,8 @@ func (s *Server) updateRoute(c *gin.Context) {
 		CostCoef:        routeCostCoef(in),
 		CostInputPrice:  routePrice(in.CostInputPrice),
 		CostOutputPrice: routePrice(in.CostOutputPrice),
+		CostUnitPrice:   routePrice(in.CostUnitPrice),
+		Modality:        normalizeModality(in.Modality, in.UpstreamModel),
 	})
 	if err != nil {
 		if strings.Contains(err.Error(), "already maps") {
@@ -835,6 +856,8 @@ func (s *Server) getSnapshot(c *gin.Context) {
 			CredentialRef: row.CredentialRef,
 			ExtraHeaders:  row.ExtraHeaders,
 			ChannelType:   row.ChannelType,
+			Adapter:       row.Adapter,
+			Modality:      row.Modality,
 			Weight:        row.Weight,
 			TimeoutMs:     row.TimeoutMs,
 			BreakerPolicy: row.BreakerPolicy,
@@ -859,6 +882,7 @@ func (s *Server) getSnapshot(c *gin.Context) {
 			TimeoutMs:     ch.TimeoutMs,
 			BreakerPolicy: ch.BreakerPolicy,
 			ProviderCode:  ch.ProviderCode,
+			Adapter:       ch.Adapter,
 			CredentialRef: ch.CredentialRef,
 		})
 	}
@@ -1044,6 +1068,14 @@ func validateRoute(in routeWrite) error {
 	if _, err := optionalRoutePrice(in.CostOutputPrice); err != nil {
 		return errors.New("cost_output_price must be empty or >= 0")
 	}
+	if _, err := optionalRoutePrice(in.CostUnitPrice); err != nil {
+		return errors.New("cost_unit_price must be empty or >= 0")
+	}
+	switch strings.ToLower(strings.TrimSpace(in.Modality)) {
+	case "", "chat", "completion", "embedding", "image", "video", "speech":
+	default:
+		return errors.New("modality must be chat, completion, embedding, image, video or speech")
+	}
 	return nil
 }
 
@@ -1129,4 +1161,23 @@ func normalizeType(s string) string {
 	default:
 		return "openai_compat"
 	}
+}
+
+func normalizeAdapter(adapter, base string) string {
+	adapter = strings.TrimSpace(adapter)
+	if adapter == "volc_visual" || strings.Contains(strings.ToLower(base), "://visual.volcengineapi.com") {
+		return "volc_visual"
+	}
+	return ""
+}
+
+func normalizeModality(modality, upstream string) string {
+	switch strings.ToLower(strings.TrimSpace(modality)) {
+	case "image", "video", "speech", "completion", "embedding":
+		return strings.ToLower(strings.TrimSpace(modality))
+	}
+	if strings.Contains(strings.ToLower(upstream), "jimeng_t2i") {
+		return "image"
+	}
+	return "chat"
 }

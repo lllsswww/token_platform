@@ -566,9 +566,26 @@ func TestMixedBillingSettlementColumns(t *testing.T) {
 		t.Fatal("tenant missing fail_charge_policy")
 	}
 	route := tableDDL(schemaSQL, "model_route")
-	for _, col := range []string{"cost_input_price", "cost_output_price"} {
+	for _, col := range []string{"cost_input_price", "cost_output_price", "cost_unit_price", "modality"} {
 		if !strings.Contains(route, col) {
 			t.Fatalf("model_route missing %s", col)
+		}
+	}
+	channel := tableDDL(schemaSQL, "channel")
+	if !strings.Contains(channel, "adapter") {
+		t.Fatal("channel missing adapter")
+	}
+	price := tableDDL(schemaSQL, "price_plan")
+	if !strings.Contains(price, "bill_unit") {
+		t.Fatal("price_plan missing bill_unit")
+	}
+	task := tableDDL(schemaSQL, "media_task")
+	if task == "" {
+		t.Fatal("media_task missing")
+	}
+	for _, col := range []string{"upstream_task_id", "bill_quantity", "bill_unit", "result_json"} {
+		if !strings.Contains(task, col) {
+			t.Fatalf("media_task missing %s", col)
 		}
 	}
 	for _, name := range []string{"billing_adjustment", "upstream_cost", "cost_bill", "invoice_profile", "invoice", "invoice_line", "recon_ticket"} {

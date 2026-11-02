@@ -10,18 +10,34 @@
     </div>
 
     <form v-if="editing" class="inset-form" @submit.prevent="save">
-      <div class="hint-row">同一对外模型可以挂多条渠道。权重只参与加权轮询。租户留空是公共池，填写后仅该租户能走到这条渠道。成本系数只给成本选路用，不是客户售价。上游单价是元/百万 tokens，只进入成本账单。渠道「下架」会使该模型在校验闸返回 MODEL_OFFLINE，不是探活失败。状态为启用且渠道在线的对外模型，会同时出现在模型广场。</div>
+      <div class="hint-row">同一对外模型可以挂多条渠道。权重只参与加权轮询。租户留空是公共池，填写后仅该租户能走到这条渠道。成本系数只给成本选路用。客户定价按对外模型一份；上游成本按这条渠道记，可空。渠道「下架」会使该模型在校验闸返回 MODEL_OFFLINE。状态为启用且渠道在线的对外模型，会同时出现在模型广场。</div>
+      <div class="kind-switch wrap" role="tablist" aria-label="能力">
+        <button
+          v-for="item in MODALITIES"
+          :key="item.value"
+          type="button"
+          role="tab"
+          :class="{ 'is-on': form.modality === item.value }"
+          :aria-selected="form.modality === item.value"
+          :disabled="shapeLocked"
+          @click="pickModality(item.value)"
+        >{{ item.label }}</button>
+      </div>
+      <p class="muted tiny">{{ activeModality.hint }}</p>
+      <p v-if="shapeLocked" class="muted tiny">这个对外模型已有映射，能力与定价沿用已有设置。这里只填这一条渠道的上游成本。</p>
+
       <div class="grid2">
         <div>
           <label>对外模型名 public_model</label>
-          <input v-model="form.public_model" required placeholder="demo-model" :disabled="!!form.id" />
+          <input v-model="form.public_model" required placeholder="demo-model" :disabled="!!form.id || !!attachTo" />
         </div>
         <div>
           <label>上游模型名 upstream_model</label>
           <input v-model="form.upstream_model" required placeholder="可与对外名不同" />
           <p v-if="upstreamHint" class="muted tiny">{{ upstreamHint }}</p>
-          <div v-if="templateIDs.length" class="chip-row">
+          <div v-if="templateIDs.length || jimengChannel" class="chip-row">
             <button v-for="id in templateIDs" :key="id" class="chip" type="button" @click="form.upstream_model = id">{{ id }}</button>
+            <button v-if="jimengChannel" class="chip" type="button" @click="useJimeng">jimeng_t2i_v40</button>
           </div>
         </div>
         <div>
@@ -47,15 +63,74 @@
           <label>成本系数 cost_coef</label>
           <input v-model="form.cost_coef" type="number" min="0" step="any" placeholder="空 = 不参与成本选路" />
         </div>
-        <div>
-          <label>上游输入单价（元 / 百万 tokens）</label>
-          <input v-model="form.cost_input_price" type="number" min="0" step="any" placeholder="空 = 这条映射不计上游成本" />
-        </div>
-        <div>
-          <label>上游输出单价（元 / 百万 tokens）</label>
-          <input v-model="form.cost_output_price" type="number" min="0" step="any" placeholder="空 = 输出不计成本" />
-        </div>
       </div>
+
+      <h2 class="section-label">客户定价</h2>
+      <p class="muted tiny">{{ listHint }}</p>
+      <p v-if="shapeLocked || !canPublish" class="muted tiny">{{ listSummary }}</p>
+      <template v-else>
+        <div class="grid2">
+          <template v-if="isMedia(form.modality)">
+            <div>
+              <label>{{ activeModality.listLabel }}</label>
+              <input v-model="form.list_unit" type="number" min="0" step="any" :placeholder="activeModality.listPlaceholder" />
+            </div>
+          </template>
+          <template v-else>
+            <div>
+              <label>输入价（元 / 百万 tokens）</label>
+              <input v-model="form.list_input" type="number" min="0" step="any" placeholder="未命中缓存的输入" />
+            </div>
+            <div v-if="form.modality === 'chat'">
+              <label>缓存命中输入价（元 / 百万 tokens）</label>
+              <input v-model="form.list_cache" type="number" min="0" step="any" placeholder="留空则与输入价相同" />
+            </div>
+            <div v-if="form.modality !== 'embedding'">
+              <label>输出价（元 / 百万 tokens）</label>
+              <input v-model="form.list_output" type="number" min="0" step="any" placeholder="生成的输出" />
+            </div>
+          </template>
+        </div>
+        <template v-if="form.modality === 'chat'">
+          <button class="btn link" type="button" style="margin-top: 8px;" @click="showMore = !showMore">{{ showMore ? '收起更多计费项' : '更多计费项' }}</button>
+          <div v-if="showMore" class="grid2" style="margin-top: 10px;">
+            <div>
+              <label>缓存写入价（元 / 百万 tokens）</label>
+              <input v-model="form.list_cache_write" type="number" min="0" step="any" placeholder="留空则与输入价相同" />
+            </div>
+            <div>
+              <label>推理价（元 / 百万 tokens）</label>
+              <input v-model="form.list_reasoning" type="number" min="0" step="any" placeholder="留空则与输出价相同" />
+            </div>
+            <div>
+              <label>工具调用价（元 / 次）</label>
+              <input v-model="form.list_tool" type="number" min="0" step="any" placeholder="留空则不计" />
+            </div>
+          </div>
+        </template>
+      </template>
+
+      <h2 class="section-label">上游成本</h2>
+      <p class="muted tiny">{{ activeModality.costHint }}</p>
+      <div class="grid2">
+        <template v-if="isMedia(form.modality)">
+          <div>
+            <label>{{ activeModality.costLabel }}</label>
+            <input v-model="form.cost_unit_price" type="number" min="0" step="any" placeholder="空 = 这条映射不计上游成本" />
+          </div>
+        </template>
+        <template v-else>
+          <div>
+            <label>上游输入单价（元 / 百万 tokens）</label>
+            <input v-model="form.cost_input_price" type="number" min="0" step="any" placeholder="空 = 这条映射不计上游成本" />
+          </div>
+          <div v-if="form.modality !== 'embedding'">
+            <label>上游输出单价（元 / 百万 tokens）</label>
+            <input v-model="form.cost_output_price" type="number" min="0" step="any" placeholder="空 = 输出不计成本" />
+          </div>
+        </template>
+      </div>
+
       <div class="actions" style="margin-top: 14px;">
         <button class="btn secondary" type="button" @click="editing = false">取消</button>
         <button class="btn" type="submit" :disabled="saving">保存</button>
@@ -69,7 +144,7 @@
       <header class="model-card-head">
         <div>
           <div class="mono model-title">{{ group.model }}</div>
-          <div class="muted">{{ group.rows.length }} 条渠道 · 流量份额按公共池加本租户计算</div>
+          <div class="muted">{{ modalityLabel(groupModality(group)) }} · {{ groupListText(group) }} · {{ group.rows.length }} 条渠道 · 流量份额按公共池加本租户计算</div>
         </div>
         <Can cap="route.write">
           <button class="btn secondary btn-sm" type="button" @click="startAdd(group.model)">添加渠道</button>
@@ -80,6 +155,7 @@
           <tr>
             <th>渠道</th>
             <th>上游模型</th>
+            <th>能力</th>
             <th>权重</th>
             <th>流量份额</th>
             <th>租户</th>
@@ -98,6 +174,7 @@
               </span>
             </td>
             <td class="mono">{{ item.upstream_model }}</td>
+            <td>{{ modalityLabel(item.modality) }}</td>
             <td>
               <div v-if="canWeight" class="weight-ctl">
                 <button class="btn secondary btn-sm" type="button" :disabled="item.weight <= 1" @click="nudge(item, -1)">−</button>
@@ -135,30 +212,87 @@
 </template>
 
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { api } from '../api'
 import { hasCap } from '../auth'
 import Can from '../components/Can.vue'
 import SearchSelect from '../components/SearchSelect.vue'
 import { channelOptions } from '../select-options'
-import { fromMillionPrice, toMillionPrice } from '../token-price'
+import { billUnitLabel } from '../bill-unit'
+import { fromMillionPrice, meterListed, millionPriceLabel, toMillionPrice } from '../token-price'
+
+const MODALITIES = [
+  {
+    value: 'chat',
+    label: '对话',
+    hint: 'POST /v1/chat/completions。未缓存输入、缓存命中输入和输出分开计价。',
+    costHint: '上游成本按整段输入 token 和输出 token 入账。缓存命中价只写在客户定价。',
+  },
+  {
+    value: 'completion',
+    label: '补全',
+    hint: 'POST /v1/completions。按输入和输出 token 计价。',
+    costHint: '上游成本按整段输入 token 和输出 token 入账。可空。',
+  },
+  {
+    value: 'embedding',
+    label: '向量',
+    hint: 'POST /v1/embeddings。只按输入 token 计价。',
+    costHint: '上游成本只记输入 token。可空。',
+  },
+  {
+    value: 'image',
+    label: '图像',
+    hint: 'POST /v1/images/generations。按返回的图片张数计价，参考图不另计。',
+    listLabel: '每张输出图像的价格（元 / 张）',
+    listPlaceholder: '客户实际扣费',
+    costLabel: '上游每张成本（元 / 张）',
+    costHint: '只进入成本账单。空着表示这条映射不计上游成本。',
+    billUnit: 'image',
+  },
+  {
+    value: 'video',
+    label: '视频',
+    hint: 'POST /v1/videos。按生成秒数计价。视频厂商适配尚未接入，定价可以先填。',
+    listLabel: '每秒输出视频的价格（元 / 秒）',
+    listPlaceholder: '客户实际扣费',
+    costLabel: '上游每秒成本（元 / 秒）',
+    costHint: '只进入成本账单。空着表示这条映射不计上游成本。',
+    billUnit: 'video_second',
+  },
+  {
+    value: 'speech',
+    label: '语音',
+    hint: 'POST /v1/audio/speech。按合成文本的万字符计价。语音厂商适配尚未接入，定价可以先填。',
+    listLabel: '每万字符的价格（元 / 万字符）',
+    listPlaceholder: '合成文本',
+    costLabel: '上游每万字符成本（元 / 万字符）',
+    costHint: '只进入成本账单。空着表示这条映射不计上游成本。',
+    billUnit: 'chars_10k',
+  },
+]
 
 const items = ref([])
 const channels = ref([])
 const providers = ref([])
 const tenants = ref([])
+const prices = ref([])
 const error = ref('')
 const notice = ref('')
 const editing = ref(false)
 const saving = ref(false)
+const showMore = ref(false)
 const canWrite = computed(() => hasCap('route.write'))
 const canWeight = computed(() => hasCap('route.write') || hasCap('route.weight.write'))
+const canPublish = computed(() => hasCap('price.publish'))
+const canReadPrice = computed(() => hasCap('price.read') || hasCap('price.publish') || hasCap('sku.read'))
 const form = reactive(emptyForm())
 const attachTo = ref('')
 
 function emptyForm() {
   return {
     id: null,
+    origin_modality: '',
     public_model: '',
     upstream_model: '',
     channel_id: 0,
@@ -168,20 +302,292 @@ function emptyForm() {
     cost_coef: '',
     cost_input_price: '',
     cost_output_price: '',
+    cost_unit_price: '',
+    modality: 'chat',
+    list_input: '',
+    list_output: '',
+    list_cache: '',
+    list_cache_write: '',
+    list_reasoning: '',
+    list_tool: '',
+    list_unit: '',
   }
 }
 
+function modalityMeta(value) {
+  return MODALITIES.find((item) => item.value === value) || MODALITIES[0]
+}
+
+function modalityLabel(value) {
+  return modalityMeta(value || 'chat').label
+}
+
+function isMedia(value) {
+  return value === 'image' || value === 'video' || value === 'speech'
+}
+
+function modalityRank(value) {
+  return { image: 50, video: 40, speech: 30, embedding: 20, completion: 10, chat: 0 }[value] || 0
+}
+
+const activeModality = computed(() => modalityMeta(form.modality))
+
+const shapeLocked = computed(() => {
+  if (form.id) return false
+  const name = String(form.public_model || '').trim()
+  if (!name) return false
+  return items.value.some((row) => row.public_model === name)
+})
+
+const listHint = computed(() => {
+  if (shapeLocked.value) return '定价属于对外模型，添加渠道时不在这里改。'
+  if (!canPublish.value) return '当前账号不能修改定价。映射可以先保存。'
+  if (priceFor(String(form.public_model || '').trim())) return '修改后会更新定价。全部清空则保持原定价。'
+  return '留空可先保存映射。没有定价时调用返回 PRICE_UNAVAILABLE。'
+})
+
+const listSummary = computed(() => {
+  const text = groupListText({ model: String(form.public_model || '').trim(), rows: rowsOf(form.public_model) })
+  if (!canPublish.value && !shapeLocked.value) return `${text}。当前账号不能修改定价。`
+  return text
+})
+
+function rowsOf(model) {
+  const name = String(model || '').trim()
+  return items.value.filter((row) => row.public_model === name)
+}
+
+function clearPriceFields() {
+  form.cost_input_price = ''
+  form.cost_output_price = ''
+  form.cost_unit_price = ''
+  form.list_input = ''
+  form.list_output = ''
+  form.list_cache = ''
+  form.list_cache_write = ''
+  form.list_reasoning = ''
+  form.list_tool = ''
+  form.list_unit = ''
+  showMore.value = false
+}
+
+function pickModality(next) {
+  if (shapeLocked.value || next === form.modality) return
+  form.modality = next
+  clearPriceFields()
+}
+
+function unitCost(value) {
+  const s = String(value ?? '').trim()
+  return s === '' ? null : s
+}
+
+function listedOrNull(value) {
+  const s = String(value ?? '').trim()
+  if (!s) return null
+  return fromMillionPrice(s)
+}
+
+function plainMoney(value) {
+  const s = String(value ?? '').trim()
+  if (!s) return ''
+  const n = Number(s)
+  if (!Number.isFinite(n) || n < 0) throw new Error('价格需为非负数字')
+  return n.toFixed(8)
+}
+
 function upstreamPriceText(item) {
+  const modality = item.modality || 'chat'
+  if (isMedia(modality)) {
+    if (item.cost_unit_price == null || item.cost_unit_price === '') return '—'
+    const unit = { image: '元/张', video: '元/秒', speech: '元/万字符' }[modality]
+    return `${Number(item.cost_unit_price)} ${unit}`
+  }
   const inn = item.cost_input_price ? toMillionPrice(item.cost_input_price) : ''
   const out = item.cost_output_price ? toMillionPrice(item.cost_output_price) : ''
+  if (modality === 'embedding') return inn ? `入 ${inn}` : '—'
   if (!inn && !out) return '—'
   return `入 ${inn || '0'} / 出 ${out || '0'}`
 }
 
-function storedPrice(listed) {
-  const s = String(listed ?? '').trim()
-  if (!s) return null
-  return fromMillionPrice(s)
+function priceFor(model) {
+  const name = String(model || '').trim()
+  if (!name) return null
+  return prices.value.find((row) => row.public_model === name && !row.tenant_id) || null
+}
+
+function formatList(price, modality) {
+  if (!price) return '未定价'
+  if (isMedia(modality)) {
+    if (!price.bill_unit || !(Number(price.unit_price) > 0)) return '未定价'
+    return `${Number(price.unit_price)} 元/${billUnitLabel(price.bill_unit) || price.bill_unit}`
+  }
+  const inn = Number(price.input_price) > 0 ? `入 ${millionPriceLabel(price.input_price)}` : ''
+  const cacheRaw = modality === 'chat' ? meterListed(price.rules, 'cache_read') : ''
+  const cache = cacheRaw !== '' ? `缓存 ${cacheRaw} 元/百万` : ''
+  const out = modality === 'embedding' ? '' : (Number(price.output_price) > 0 ? `出 ${millionPriceLabel(price.output_price)}` : '')
+  return [inn, cache, out].filter(Boolean).join(' / ') || '未定价'
+}
+
+function groupModality(group) {
+  let best = 'chat'
+  for (const row of group.rows || []) {
+    const modality = row.modality || 'chat'
+    if (modalityRank(modality) >= modalityRank(best)) best = modality
+  }
+  return best
+}
+
+function groupListText(group) {
+  return formatList(priceFor(group.model), groupModality(group))
+}
+
+function priceMatchesShape(price, modality) {
+  if (!price) return true
+  const meta = modalityMeta(modality)
+  if (isMedia(modality)) return price.bill_unit === meta.billUnit && Number(price.unit_price) > 0
+  return !price.bill_unit
+}
+
+function meterMap(rules) {
+  let doc = rules
+  if (!doc) return {}
+  if (typeof doc === 'string') {
+    try { doc = JSON.parse(doc) } catch { return {} }
+  }
+  const meters = doc.meters || {}
+  const out = {}
+  for (const key of Object.keys(meters)) out[key] = Number(meters[key]?.price)
+  return out
+}
+
+function sameMeters(a, b) {
+  const left = meterMap(a)
+  const right = meterMap(b)
+  const keys = new Set([...Object.keys(left), ...Object.keys(right)])
+  for (const key of keys) {
+    const av = left[key]
+    const bv = right[key]
+    if (!Number.isFinite(av) && !Number.isFinite(bv)) continue
+    if (!Number.isFinite(av) || !Number.isFinite(bv) || Math.abs(av - bv) > 1e-8) return false
+  }
+  return true
+}
+
+function listTouched() {
+  return [form.list_input, form.list_output, form.list_cache, form.list_cache_write, form.list_reasoning, form.list_tool, form.list_unit]
+    .some((value) => String(value ?? '').trim() !== '')
+}
+
+function listReady() {
+  if (isMedia(form.modality)) return Number(form.list_unit) > 0
+  if (form.modality === 'embedding') return String(form.list_input).trim() !== '' && Number(form.list_input) >= 0
+  return String(form.list_input).trim() !== '' && String(form.list_output).trim() !== '' && Number(form.list_input) >= 0 && Number(form.list_output) >= 0
+}
+
+function clonedRules() {
+  const price = priceFor(String(form.public_model || '').trim())
+  if (!price || price.bill_unit) return {}
+  let doc = price.rules
+  if (!doc) return {}
+  if (typeof doc === 'string') {
+    try { doc = JSON.parse(doc) } catch { return {} }
+  }
+  try { return JSON.parse(JSON.stringify(doc)) } catch { return {} }
+}
+
+function rulesWorthSending(doc) {
+  if (!doc) return false
+  if (doc.meters && Object.keys(doc.meters).length) return true
+  if (Array.isArray(doc.time_windows) && doc.time_windows.length) return true
+  if (Array.isArray(doc.tiers) && doc.tiers.length) return true
+  return false
+}
+
+function listPayload() {
+  const model = String(form.public_model || '').trim()
+  if (isMedia(form.modality)) {
+    return {
+      public_model: model,
+      currency: 'CNY',
+      input_price: '0',
+      output_price: '0',
+      unit_price: plainMoney(form.list_unit),
+      bill_unit: activeModality.value.billUnit,
+    }
+  }
+  const doc = clonedRules()
+  if (form.modality === 'chat') {
+    const meters = {}
+    if (String(form.list_cache).trim() !== '') meters.cache_read = { price: fromMillionPrice(form.list_cache) }
+    if (String(form.list_cache_write).trim() !== '') meters.cache_write = { price: fromMillionPrice(form.list_cache_write) }
+    if (String(form.list_reasoning).trim() !== '') meters.reasoning = { price: fromMillionPrice(form.list_reasoning) }
+    if (String(form.list_tool).trim() !== '') meters.tool_call = { price: plainMoney(form.list_tool), unit: 'count' }
+    if (Object.keys(meters).length) doc.meters = meters
+    else delete doc.meters
+  } else {
+    delete doc.meters
+  }
+  const body = {
+    public_model: model,
+    currency: 'CNY',
+    input_price: fromMillionPrice(form.list_input),
+    output_price: form.modality === 'embedding' ? '0' : fromMillionPrice(form.list_output),
+  }
+  if (rulesWorthSending(doc)) body.rules = doc
+  return body
+}
+
+function sameList(existing, body) {
+  if (!existing) return false
+  if ((existing.bill_unit || '') !== (body.bill_unit || '')) return false
+  if (body.bill_unit) return Math.abs(Number(existing.unit_price) - Number(body.unit_price)) < 1e-8
+  if (Math.abs(Number(existing.input_price) - Number(body.input_price)) > 1e-8) return false
+  if (Math.abs(Number(existing.output_price) - Number(body.output_price)) > 1e-8) return false
+  return sameMeters(existing.rules, body.rules)
+}
+
+function fillList(model) {
+  const price = priceFor(model)
+  if (!price) return
+  if (isMedia(form.modality)) {
+    if (price.bill_unit === activeModality.value.billUnit) form.list_unit = price.unit_price || ''
+    return
+  }
+  if (price.bill_unit) return
+  form.list_input = price.input_price != null && price.input_price !== '' ? toMillionPrice(price.input_price) : ''
+  if (form.modality !== 'embedding') {
+    form.list_output = price.output_price != null && price.output_price !== '' ? toMillionPrice(price.output_price) : ''
+  }
+  if (form.modality === 'chat') {
+    form.list_cache = meterListed(price.rules, 'cache_read')
+    form.list_cache_write = meterListed(price.rules, 'cache_write')
+    form.list_reasoning = meterListed(price.rules, 'reasoning')
+    form.list_tool = meterListed(price.rules, 'tool_call')
+    showMore.value = [form.list_cache_write, form.list_reasoning, form.list_tool].some((value) => String(value).trim() !== '')
+  }
+}
+
+function routeCosts() {
+  if (isMedia(form.modality)) {
+    return { cost_input_price: null, cost_output_price: null, cost_unit_price: unitCost(form.cost_unit_price) }
+  }
+  return {
+    cost_input_price: listedOrNull(form.cost_input_price),
+    cost_output_price: form.modality === 'embedding' ? null : listedOrNull(form.cost_output_price),
+    cost_unit_price: null,
+  }
+}
+
+function siblingCosts(modality, item) {
+  if (isMedia(modality)) {
+    return { cost_input_price: null, cost_output_price: null, cost_unit_price: item.cost_unit_price || null }
+  }
+  return {
+    cost_input_price: item.cost_input_price || null,
+    cost_output_price: modality === 'embedding' ? null : (item.cost_output_price || null),
+    cost_unit_price: null,
+  }
 }
 
 function tenantText(item) {
@@ -200,8 +606,7 @@ const groups = computed(() => {
     if (!map.has(item.public_model)) {
       map.set(item.public_model, { model: item.public_model, rows: [] })
     }
-    const g = map.get(item.public_model)
-    g.rows.push(item)
+    map.get(item.public_model).rows.push(item)
   }
   return [...map.values()]
 })
@@ -221,6 +626,15 @@ const pickedProvider = computed(() => {
 })
 const templateIDs = computed(() => (pickedProvider.value && !pickedProvider.value.manual_upstream ? pickedProvider.value.models || [] : []))
 const upstreamHint = computed(() => (pickedProvider.value?.manual_upstream ? '上游模型填接入点或厂商文档中的模型名。' : ''))
+const jimengChannel = computed(() => {
+  const ch = channels.value.find((c) => Number(c.id) === Number(form.channel_id))
+  if (!ch) return false
+  return ch.adapter === 'volc_visual' || String(ch.base_url || '').includes('visual.volcengineapi.com')
+})
+function useJimeng() {
+  form.upstream_model = 'jimeng_t2i_v40'
+  if (!shapeLocked.value && form.modality !== 'image') pickModality('image')
+}
 const channelSelectOptions = computed(() => channelOptions(availableChannels.value).map((o) => {
   const ch = availableChannels.value.find((c) => c.id === o.value)
   return { ...o, label: ch ? `${ch.name} (${ch.status})` : o.label }
@@ -256,6 +670,7 @@ async function load() {
     extra.push(api.listChannelProviders().then((data) => { providers.value = data.items || [] }).catch(() => { providers.value = [] }))
   }
   if (hasCap('tenant.read')) extra.push(api.listTenants().then((ten) => { tenants.value = ten.items || [] }))
+  if (canReadPrice.value) extra.push(api.effectivePrices().then((data) => { prices.value = data.items || [] }).catch(() => { prices.value = [] }))
   await Promise.all(extra)
 }
 
@@ -263,25 +678,30 @@ function startCreate() {
   notice.value = ''
   attachTo.value = ''
   Object.assign(form, emptyForm())
+  showMore.value = false
   editing.value = true
 }
 
 function startAdd(model) {
   notice.value = ''
   attachTo.value = model
+  const hit = items.value.find((row) => row.public_model === model)
   Object.assign(form, emptyForm(), {
     public_model: model,
     upstream_model: model,
     weight: 1,
+    modality: hit?.modality || 'chat',
   })
+  showMore.value = false
   editing.value = true
 }
 
 function startEdit(item) {
   notice.value = ''
   attachTo.value = item.public_model
-  Object.assign(form, {
+  Object.assign(form, emptyForm(), {
     id: item.id,
+    origin_modality: item.modality || 'chat',
     public_model: item.public_model,
     upstream_model: item.upstream_model,
     channel_id: item.channel_id,
@@ -289,34 +709,87 @@ function startEdit(item) {
     weight: item.weight || 1,
     tenant_id: item.tenant_id || '',
     cost_coef: item.cost_coef == null ? '' : item.cost_coef,
-    cost_input_price: item.cost_input_price ? toMillionPrice(item.cost_input_price) : '',
-    cost_output_price: item.cost_output_price ? toMillionPrice(item.cost_output_price) : '',
+    modality: item.modality || 'chat',
+    cost_input_price: !isMedia(item.modality) && item.cost_input_price ? toMillionPrice(item.cost_input_price) : '',
+    cost_output_price: !isMedia(item.modality) && item.modality !== 'embedding' && item.cost_output_price ? toMillionPrice(item.cost_output_price) : '',
+    cost_unit_price: isMedia(item.modality) ? (item.cost_unit_price || '') : '',
   })
+  fillList(item.public_model)
   editing.value = true
 }
+
+watch(() => String(form.public_model || '').trim(), (name) => {
+  if (!editing.value || form.id) return
+  const hit = items.value.find((row) => row.public_model === name)
+  if (!hit) return
+  const next = hit.modality || 'chat'
+  if (form.modality !== next) {
+    form.modality = next
+    clearPriceFields()
+  }
+})
 
 async function save() {
   saving.value = true
   error.value = ''
   notice.value = ''
   try {
+    if (!shapeLocked.value && canPublish.value && listTouched() && !listReady()) {
+      throw new Error(isMedia(form.modality) ? '请填写大于 0 的单价，或留空暂不发布' : '请把该类型的定价填完整，或全部留空')
+    }
+    const model = String(form.public_model || '').trim()
+    const siblings = items.value.filter((row) => row.public_model === model && row.id !== form.id)
+    const modalityChanged = siblings.some((row) => (row.modality || 'chat') !== form.modality)
+      || (!!form.id && form.origin_modality && form.origin_modality !== form.modality)
+    const existing = priceFor(model)
+    const warns = []
+    if (modalityChanged && existing && !priceMatchesShape(existing, form.modality) && !(canPublish.value && listReady())) {
+      warns.push('已有定价与新能力的计费方式不一致，本次不改定价，调用仍按旧价结算')
+    }
+    if (modalityChanged && siblings.length) {
+      warns.push(`已有 ${siblings.length} 条渠道会一并改为${modalityLabel(form.modality)}，并清掉不再适用的上游成本`)
+    }
+    if (warns.length && !confirm(`「${model}」：${warns.join('。')}。继续保存？`)) return
     const tenantID = String(form.tenant_id ?? '').trim()
     const coef = String(form.cost_coef ?? '').trim()
     const body = {
-      public_model: form.public_model,
+      public_model: model,
       upstream_model: form.upstream_model,
       channel_id: form.channel_id,
       status: form.status,
       weight: Number(form.weight) || 1,
       tenant_id: tenantID === '' || Number(tenantID) <= 0 ? null : Number(tenantID),
       cost_coef: coef === '' || Number.isNaN(Number(coef)) ? null : Number(coef),
-      cost_input_price: storedPrice(form.cost_input_price),
-      cost_output_price: storedPrice(form.cost_output_price),
+      ...routeCosts(),
+      modality: form.modality || 'chat',
     }
-    if (form.id) await api.updateRoute(form.id, body)
-    else await api.createRoute(body)
+    const saved = form.id ? await api.updateRoute(form.id, body) : await api.createRoute(body)
+    if (saved?.id) form.id = saved.id
+    for (const row of siblings) {
+      if ((row.modality || 'chat') === form.modality) continue
+      await api.updateRoute(row.id, {
+        public_model: row.public_model,
+        upstream_model: row.upstream_model,
+        channel_id: row.channel_id,
+        status: row.status,
+        weight: row.weight || 1,
+        tenant_id: row.tenant_id || null,
+        cost_coef: row.cost_coef == null ? null : row.cost_coef,
+        ...siblingCosts(form.modality, row),
+        modality: form.modality,
+      })
+    }
+    let published = false
+    if (!shapeLocked.value && canPublish.value && listReady()) {
+      const priceBody = listPayload()
+      if (!sameList(existing, priceBody)) {
+        const created = await api.createPrice(priceBody)
+        await api.publishPrice(created.id, {})
+        published = true
+      }
+    }
     editing.value = false
-    notice.value = '已保存，网关将在数秒内拉取新快照'
+    notice.value = published ? '已保存，定价已更新' : '已保存，网关将在数秒内拉取新快照'
     await load()
   } catch (e) {
     error.value = e.message
@@ -339,6 +812,8 @@ async function persistWeight(item, weight) {
       cost_coef: item.cost_coef == null ? null : item.cost_coef,
       cost_input_price: item.cost_input_price || null,
       cost_output_price: item.cost_output_price || null,
+      cost_unit_price: item.cost_unit_price || null,
+      modality: item.modality || 'chat',
     })
     item.weight = next
   } catch (e) {

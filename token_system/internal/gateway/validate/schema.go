@@ -79,6 +79,12 @@ func schemaFor(path string) (protoSchema, bool) {
 		return protoSchema{Name: "completions", Required: []string{"prompt"}, Forbidden: []string{"messages", "input"}, AllowStream: true}, true
 	case "/v1/embeddings":
 		return protoSchema{Name: "embeddings", Required: []string{"input"}, Forbidden: []string{"messages", "prompt", "stream", "tools", "tool_choice", "max_tokens", "temperature"}, AllowStream: false}, true
+	case "/v1/images/generations":
+		return protoSchema{Name: "images", Required: []string{"prompt"}, Forbidden: []string{"messages", "stream"}, AllowStream: false}, true
+	case "/v1/videos":
+		return protoSchema{Name: "videos", Required: []string{"prompt"}, Forbidden: []string{"messages", "stream"}, AllowStream: false}, true
+	case "/v1/audio/speech":
+		return protoSchema{Name: "speech", Required: []string{"input"}, Forbidden: []string{"messages", "stream"}, AllowStream: false}, true
 	default:
 		return protoSchema{}, false
 	}

@@ -33,6 +33,7 @@ type CompleteInfo struct {
 	CreatedAt       time.Time
 	InternalStep    bool
 	ParentRequestID string
+	Media           *MediaUsage
 }
 
 type Collector struct {
@@ -111,6 +112,9 @@ func (c *Collector) OnComplete(info CompleteInfo) {
 		ev.CompletionTokens = got.CompletionTokens
 		ev.TotalTokens = got.TotalTokens
 	}
+	if info.Media != nil && info.Media.Quantity > 0 && strings.TrimSpace(info.Media.Unit) != "" {
+		ev.UsageIncomplete = false
+	}
 	steps := []UsageStep{}
 	if c.Steps != nil {
 		steps = c.Steps.Load(context.Background(), info.RequestID)
@@ -124,7 +128,7 @@ func (c *Collector) OnComplete(info CompleteInfo) {
 		ev.UsageIncomplete = false
 	}
 	ev.AlignTokens()
-	extra := ExtraUsage{ReasoningTokens: got.ReasoningTokens, Steps: steps}
+	extra := ExtraUsage{ReasoningTokens: got.ReasoningTokens, Steps: steps, Media: info.Media}
 	if degraded := strings.TrimSpace(info.DegradedTo); degraded != "" {
 		extra.DegradedTo = &degraded
 	}

@@ -60,6 +60,8 @@ type FreezeReq struct {
 	Model            string `json:"model"`
 	PromptTokens     int64  `json:"prompt_tokens"`
 	CompletionTokens int64  `json:"completion_tokens"`
+	Quantity         int64  `json:"quantity,omitempty"`
+	BillUnit         string `json:"bill_unit,omitempty"`
 	TTLSeconds       int64  `json:"ttl_seconds"`
 }
 
@@ -102,7 +104,19 @@ func (s *Service) Freeze(ctx context.Context, in FreezeReq) (FreezeReply, error)
 	if in.CompletionTokens < 0 {
 		in.CompletionTokens = 0
 	}
-	if in.PromptTokens == 0 && in.CompletionTokens == 0 {
+	mediaUnit := normalizeMediaUnit(price.BillUnit)
+	reqUnit := normalizeMediaUnit(in.BillUnit)
+	if reqUnit != "" && reqUnit != mediaUnit {
+		return FreezeReply{}, ErrPriceUnavailable
+	}
+	if mediaUnit != "" {
+		if !price.HasUnit || !price.UnitPrice.GreaterThan(zero) {
+			return FreezeReply{}, ErrPriceUnavailable
+		}
+		if in.Quantity < 1 {
+			in.Quantity = 1
+		}
+	} else if in.PromptTokens == 0 && in.CompletionTokens == 0 {
 		in.PromptTokens = 1
 	}
 	profile, err := s.Store.RatingProfile(ctx, in.TenantID)
@@ -135,16 +149,21 @@ func (s *Service) Freeze(ctx context.Context, in FreezeReq) (FreezeReply, error)
 	if err != nil {
 		return FreezeReply{}, err
 	}
-	rated, err := ComputeCharge(ChargeInput{
-		PromptTokens:     in.PromptTokens,
-		CompletionTokens: in.CompletionTokens,
-		OccurredAt:       s.now(),
-		Timezone:         profile.Timezone,
-	}, s.ratedSnapshot(ctx, price, s.now()), fx, settled, zero, false)
-	if err != nil {
-		return FreezeReply{}, err
+	var costEst decimal.Decimal
+	if mediaUnit != "" {
+		costEst = mediaAmount(price.UnitPrice, in.Quantity, fx.Rate)
+	} else {
+		rated, err := ComputeCharge(ChargeInput{
+			PromptTokens:     in.PromptTokens,
+			CompletionTokens: in.CompletionTokens,
+			OccurredAt:       s.now(),
+			Timezone:         profile.Timezone,
+		}, s.ratedSnapshot(ctx, price, s.now()), fx, settled, zero, false)
+		if err != nil {
+			return FreezeReply{}, err
+		}
+		costEst = rated.CostReal
 	}
-	costEst := rated.CostReal
 	if costEst.LessThan(zero) {
 		costEst = zero
 	}
@@ -358,18 +377,34 @@ func (s *Service) Charge(ctx context.Context, in ChargeReq) error {
 	if err != nil {
 		return err
 	}
-	result, err := ComputeCharge(ChargeInput{
-		PromptTokens:     in.PromptTokens,
-		CompletionTokens: in.CompletionTokens,
-		CacheReadTokens:  cacheRead,
-		CacheWriteTokens: cacheWrite,
-		ReasoningTokens:  reasoning,
-		ToolCallCount:    tools,
-		OccurredAt:       occurred,
-		Timezone:         profile.Timezone,
-	}, s.ratedSnapshot(ctx, price, occurred), fx, settled, hold.CostEst, true)
-	if err != nil {
-		return err
+	var result ChargeResult
+	if unit := normalizeMediaUnit(price.BillUnit); unit != "" {
+		media, ok := usage.ParseMedia(in.Extra)
+		if !ok || media.Unit != unit {
+			return ErrPriceUnavailable
+		}
+		qty := int64(media.Quantity)
+		if qty < 1 {
+			return ErrPriceUnavailable
+		}
+		if !price.HasUnit || !price.UnitPrice.GreaterThan(zero) {
+			return ErrPriceUnavailable
+		}
+		result = mediaCharge(unit, price.UnitPrice, qty, fx.Rate, hold.CostEst)
+	} else {
+		result, err = ComputeCharge(ChargeInput{
+			PromptTokens:     in.PromptTokens,
+			CompletionTokens: in.CompletionTokens,
+			CacheReadTokens:  cacheRead,
+			CacheWriteTokens: cacheWrite,
+			ReasoningTokens:  reasoning,
+			ToolCallCount:    tools,
+			OccurredAt:       occurred,
+			Timezone:         profile.Timezone,
+		}, s.ratedSnapshot(ctx, price, occurred), fx, settled, hold.CostEst, true)
+		if err != nil {
+			return err
+		}
 	}
 	detail, err := json.Marshal(RatingDetail{
 		Lines:               result.Lines,
@@ -731,6 +766,32 @@ func (s *Service) ChargeFromUsage(ctx context.Context, requestID string) error {
 func (s *Service) recordUpstreamCost(ctx context.Context, fact UsageFact) {
 	if s == nil || s.Store == nil || fact.ChannelID <= 0 || strings.TrimSpace(fact.RequestID) == "" {
 		return
+	}
+	if media, mok := usage.ParseMedia(fact.Extra); mok {
+		unitPrice, uok, uerr := s.Store.RouteUnitCost(ctx, fact.TenantID, fact.ChannelID, fact.Model)
+		if uerr != nil {
+			log.Printf("upstream unit cost request_id=%s: %v", fact.RequestID, uerr)
+			return
+		}
+		if uok {
+			qty := int64(media.Quantity)
+			amt := unitPrice.Mul(decimal.NewFromInt(qty))
+			if qty > 0 && amt.GreaterThan(zero) {
+				if err := s.Store.InsertUpstreamCost(ctx, UpstreamCostRow{
+					RequestID:  fact.RequestID,
+					TenantID:   fact.TenantID,
+					ChannelID:  fact.ChannelID,
+					Model:      fact.Model,
+					OutputTok:  qty,
+					Amount:     amt,
+					Currency:   DefaultCurrency,
+					OccurredAt: fact.CreatedAt,
+				}); err != nil {
+					log.Printf("upstream cost request_id=%s: %v", fact.RequestID, err)
+				}
+			}
+			return
+		}
 	}
 	inPrice, outPrice, ok, err := s.Store.RouteCostPrices(ctx, fact.TenantID, fact.ChannelID, fact.Model)
 	if err != nil {
@@ -1131,6 +1192,7 @@ type PriceWrite struct {
 	InputPrice  string          `json:"input_price"`
 	OutputPrice string          `json:"output_price"`
 	UnitPrice   string          `json:"unit_price"`
+	BillUnit    string          `json:"bill_unit"`
 	TenantID    int64           `json:"tenant_id"`
 	Rules       json.RawMessage `json:"rules"`
 }
@@ -1283,6 +1345,10 @@ func parsePriceWrite(in PriceWrite) (PricePlan, error) {
 		}
 		p.UnitPrice = u
 		p.HasUnit = true
+	}
+	p.BillUnit = normalizeMediaUnit(in.BillUnit)
+	if p.BillUnit != "" && (!p.HasUnit || !p.UnitPrice.GreaterThan(zero)) {
+		return PricePlan{}, fmt.Errorf("%w: unit_price", ErrInvalidModel)
 	}
 	return p, nil
 }

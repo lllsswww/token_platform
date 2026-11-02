@@ -298,6 +298,16 @@ func Freeze(rpc billing.RPC, rdb *redis.Client, ttl, beat time.Duration) gin.Han
 		if fallback := gwctx.EstimatedTokens(c); completion == 0 && fallback > 0 {
 			completion = fallback
 		}
+		qty, billUnit := int64(0), ""
+		ttlSec := int64(ttl / time.Second)
+		if strings.HasSuffix(c.Request.URL.Path, "/images/generations") {
+			billUnit = "image"
+			qty = imageQuantity(raw)
+			prompt, completion = 0, 0
+			if ttlSec < 360 {
+				ttlSec = 360
+			}
+		}
 		reply, err := rpc.Freeze(c.Request.Context(), billing.FreezeReq{
 			TenantID:         gwctx.TenantID(c),
 			TokenID:          gwctx.TokenID(c),
@@ -305,7 +315,9 @@ func Freeze(rpc billing.RPC, rdb *redis.Client, ttl, beat time.Duration) gin.Han
 			Model:            gwctx.PublicModel(c),
 			PromptTokens:     prompt,
 			CompletionTokens: completion,
-			TTLSeconds:       int64(ttl / time.Second),
+			Quantity:         qty,
+			BillUnit:         billUnit,
+			TTLSeconds:       ttlSec,
 		})
 		if err != nil {
 			switch {
@@ -384,6 +396,20 @@ func estimateFreezeTokens(raw []byte) (prompt, completion int64) {
 		prompt = 64
 	}
 	return prompt, completion
+}
+
+func imageQuantity(raw []byte) int64 {
+	var req struct {
+		N int64 `json:"n"`
+	}
+	_ = json.Unmarshal(raw, &req)
+	if req.N < 1 {
+		return 1
+	}
+	if req.N > 15 {
+		return 15
+	}
+	return req.N
 }
 
 func startHoldHeartbeat(ctx context.Context, rdb *redis.Client, holdID string, every time.Duration) func() {

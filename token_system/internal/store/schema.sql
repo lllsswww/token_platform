@@ -10,6 +10,7 @@ CREATE TABLE IF NOT EXISTS channel (
   timeout_ms INT NULL,
   breaker_policy JSON NULL,
   provider_code VARCHAR(32) NULL,
+  adapter VARCHAR(32) NULL,
   created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
   UNIQUE KEY uk_channel_provider (provider_code)
@@ -27,12 +28,38 @@ CREATE TABLE IF NOT EXISTS model_route (
   cost_coef DECIMAL(20,8) NULL,
   cost_input_price DECIMAL(20,8) NULL,
   cost_output_price DECIMAL(20,8) NULL,
+  cost_unit_price DECIMAL(20,8) NULL,
+  modality VARCHAR(16) NOT NULL DEFAULT 'chat',
   tenant_key BIGINT AS (IFNULL(tenant_id, 0)) STORED,
   created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
   INDEX idx_model_route_public (public_model),
   UNIQUE KEY uk_model_route_model_channel_tenant (public_model, channel_id, tenant_key),
   CONSTRAINT fk_model_route_channel FOREIGN KEY (channel_id) REFERENCES channel (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS media_task (
+  id VARCHAR(64) PRIMARY KEY,
+  request_id VARCHAR(64) NOT NULL,
+  tenant_id BIGINT NOT NULL,
+  token_id BIGINT NOT NULL DEFAULT 0,
+  public_model VARCHAR(128) NOT NULL,
+  channel_id BIGINT NOT NULL DEFAULT 0,
+  upstream_task_id VARCHAR(128) NULL,
+  kind VARCHAR(16) NOT NULL,
+  status VARCHAR(16) NOT NULL,
+  prompt VARCHAR(1024) NOT NULL DEFAULT '',
+  result_json JSON NULL,
+  error_code VARCHAR(32) NULL,
+  error_message VARCHAR(512) NULL,
+  bill_quantity DECIMAL(20,8) NOT NULL DEFAULT 0,
+  bill_unit VARCHAR(32) NULL,
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  finished_at DATETIME(3) NULL,
+  expires_at DATETIME(3) NULL,
+  INDEX idx_media_task_tenant (tenant_id, created_at),
+  INDEX idx_media_task_status (status, updated_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE IF NOT EXISTS tenant (
@@ -439,6 +466,7 @@ CREATE TABLE IF NOT EXISTS price_plan (
   input_price DECIMAL(20,8) NOT NULL DEFAULT 0,
   output_price DECIMAL(20,8) NOT NULL DEFAULT 0,
   unit_price DECIMAL(20,8) NULL,
+  bill_unit VARCHAR(32) NULL,
   rules JSON NULL,
   tenant_id BIGINT NULL,
   tenant_key BIGINT AS (IFNULL(tenant_id, 0)) STORED,

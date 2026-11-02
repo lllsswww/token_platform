@@ -218,12 +218,17 @@ func (s *Service) DeleteSKU(ctx context.Context, id int64) error {
 }
 
 type SaleTargets struct {
-	Models []string     `json:"models"`
-	Pools  []PoolTarget `json:"pools"`
+	Models          []string        `json:"models"`
+	ModelModalities []ModelModality `json:"model_modalities,omitempty"`
+	Pools           []PoolTarget    `json:"pools"`
 }
 
 func (s *Service) SaleTargets(ctx context.Context) (SaleTargets, error) {
 	models, err := s.Store.EnabledPublicModels(ctx)
+	if err != nil {
+		return SaleTargets{}, err
+	}
+	modalities, err := s.Store.EnabledModelModalities(ctx)
 	if err != nil {
 		return SaleTargets{}, err
 	}
@@ -234,10 +239,13 @@ func (s *Service) SaleTargets(ctx context.Context) (SaleTargets, error) {
 	if models == nil {
 		models = []string{}
 	}
+	if modalities == nil {
+		modalities = []ModelModality{}
+	}
 	if pools == nil {
 		pools = []PoolTarget{}
 	}
-	return SaleTargets{Models: models, Pools: pools}, nil
+	return SaleTargets{Models: models, ModelModalities: modalities, Pools: pools}, nil
 }
 
 func (s *Service) bindSaleSpec(ctx context.Context, sku *SKU) error {

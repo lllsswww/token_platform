@@ -29,6 +29,9 @@
           <option value="compute">算力</option>
           <option value="storage">存储</option>
           <option value="network">网络</option>
+          <option value="image">图像</option>
+          <option value="video">视频</option>
+          <option value="speech">语音</option>
         </select>
         <button class="btn" type="submit" :disabled="loading">{{ loading ? '查询中…' : '查询' }}</button>
       </form>
@@ -232,6 +235,7 @@ const emptyText = computed(() => {
   if (kind.value === 'storage' || kind.value === 'network') return '这段时间没有这项按量用量。包月的存储和网络在订单里。'
   if (kind.value === 'compute') return '这段时间没有算力用量。'
   if (kind.value === 'token') return '这段时间没有 Token 用量。'
+  if (kind.value === 'image' || kind.value === 'video' || kind.value === 'speech') return '这段时间没有这项生成用量。'
   return '这段时间没有用量。'
 })
 
@@ -301,11 +305,11 @@ function qtyText(v) {
 }
 
 function kindLabel(kindName) {
-  return { token: 'Token', compute: '算力', storage: '存储', network: '网络' }[kindName] || 'Token'
+  return { token: 'Token', compute: '算力', storage: '存储', network: '网络', image: '图像', video: '视频', speech: '语音' }[kindName] || 'Token'
 }
 
 function unitLabel(kindName) {
-  return { token: 'tokens', compute: 'GPU·秒', storage: 'GB·月', network: '月' }[kindName] || 'tokens'
+  return { token: 'tokens', compute: 'GPU·秒', storage: 'GB·月', network: '月', image: '张', video: '秒', speech: '万字符' }[kindName] || 'tokens'
 }
 
 function parseExtra(raw) {
@@ -316,6 +320,10 @@ function parseExtra(raw) {
 
 function itemKind(item) {
   const extra = parseExtra(item.extra_usage)
+  const mediaKind = extra.media?.kind
+  if (mediaKind === 'image' || extra.media?.unit === 'image') return 'image'
+  if (mediaKind === 'video' || extra.media?.unit === 'video_second') return 'video'
+  if (mediaKind === 'speech' || extra.media?.unit === 'chars_10k') return 'speech'
   if (extra.compute_usage) return 'compute'
   if (extra.storage_usage) return 'storage'
   if (extra.network_usage) return 'network'
@@ -328,6 +336,7 @@ function itemKind(item) {
 
 function usageOf(item, itemKindName) {
   const extra = parseExtra(item.extra_usage)
+  if (itemKindName === 'image' || itemKindName === 'video' || itemKindName === 'speech') return Number(extra.media?.quantity) || 0
   if (itemKindName === 'compute') return Number(extra.compute_usage?.gpu_seconds) || 0
   if (itemKindName === 'storage' || itemKindName === 'network') return Number(extra.quantity) || 0
   if (meter.value === 'input') return Number(item.prompt_tokens) || 0

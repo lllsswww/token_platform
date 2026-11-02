@@ -52,8 +52,9 @@ import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { gatewayURL } from '../api'
 import { hasCap, isTenantScope } from '../auth'
-import { loadMappedModels, loadMappedPrices } from '../mapped-models'
-import { millionPriceLabel } from '../token-price'
+import { loadMappedModelMeta, loadMappedPrices } from '../mapped-models'
+import { meterListed, millionPriceLabel } from '../token-price'
+import { billUnitLabel } from '../bill-unit'
 
 const router = useRouter()
 const keyword = ref('')
@@ -85,12 +86,14 @@ function toggleTag(tag) {
     : [...activeTags.value, tag]
 }
 
-function tagsOf(id) {
+function tagsOf(id, modality) {
+  if (modality === 'image') return ['视觉']
+  if (modality === 'video') return ['视频']
+  if (modality === 'speech') return ['音频']
+  if (modality === 'embedding') return ['向量']
+  if (modality === 'completion') return ['补全']
   const name = String(id || '').toLowerCase()
   const tags = []
-  if (/vision|vl|image|画|图/.test(name)) tags.push('视觉')
-  if (/video|i2v|wan|视频/.test(name)) tags.push('视频')
-  if (/tts|speech|audio|voice|语音/.test(name)) tags.push('音频')
   if (/code|coder/.test(name)) tags.push('Coder')
   if (/moe/.test(name)) tags.push('MoE')
   if (/embed/.test(name)) tags.push('向量')
@@ -106,10 +109,21 @@ function money(v) {
 }
 
 function destination(item) {
-  if (item.tags.includes('视频')) return '/studio/video'
-  if (item.tags.includes('视觉')) return '/studio/image'
-  if (item.tags.includes('音频')) return '/studio/speech'
+  if (item.modality === 'video') return '/studio/video'
+  if (item.modality === 'image') return '/studio/image'
+  if (item.modality === 'speech') return '/studio/speech'
+  if (item.modality === 'embedding' || item.modality === 'completion') return '/api-guide'
   return '/studio/chat'
+}
+
+function priceLine(row) {
+  const unit = String(row.bill_unit || '')
+  if (unit && Number(row.unit_price) > 0) return `${row.unit_price} 元/${billUnitLabel(unit) || unit}`
+  const inn = Number(row.input_price) > 0 ? `入 ${money(row.input_price)}` : ''
+  const cacheRaw = meterListed(row.rules, 'cache_read')
+  const cache = cacheRaw !== '' ? `缓存 ${cacheRaw} 元/百万` : ''
+  const out = Number(row.output_price) > 0 ? `出 ${money(row.output_price)}` : ''
+  return [inn, cache, out].filter(Boolean).join(' · ')
 }
 
 function open(item) {
@@ -123,19 +137,18 @@ onMounted(async () => {
   function add(id, extra) {
     const key = String(id || '').trim()
     if (!key) return
-    const prev = map.get(key) || { id: key, blurb: '管理端已启用的映射模型。', tags: tagsOf(key), price: '' }
+    const prev = map.get(key) || { id: key, modality: extra.modality || 'chat', blurb: '管理端已启用的映射模型。', tags: tagsOf(key, extra.modality), price: '' }
     map.set(key, { ...prev, ...extra, id: key, tags: extra.tags || prev.tags })
   }
   try {
-    for (const id of await loadMappedModels()) add(id, {})
+    for (const row of await loadMappedModelMeta()) add(row.id, { modality: row.modality || 'chat', tags: tagsOf(row.id, row.modality || 'chat') })
   } catch (e) {
     error.value = e.message
   }
   try {
     for (const row of await loadMappedPrices()) {
       if (!map.has(row.public_model)) continue
-      const price = [money(row.input_price) && `入 ${money(row.input_price)}`, money(row.output_price) && `出 ${money(row.output_price)}`].filter(Boolean).join(' · ')
-      add(row.public_model, { price })
+      add(row.public_model, { price: priceLine(row) })
     }
   } catch (e) {
     if (!error.value) error.value = e.message

@@ -35,6 +35,7 @@ type Channel struct {
 	TimeoutMs     int               `json:"timeout_ms,omitempty"`
 	BreakerPolicy json.RawMessage   `json:"breaker_policy,omitempty"`
 	ProviderCode  string            `json:"provider_code,omitempty"`
+	Adapter       string            `json:"adapter,omitempty"`
 	CreatedAt     time.Time         `json:"created_at"`
 	UpdatedAt     time.Time         `json:"updated_at"`
 }
@@ -53,6 +54,8 @@ type ModelRoute struct {
 	CostCoef        *float64  `json:"cost_coef,omitempty"`
 	CostInputPrice  *string   `json:"cost_input_price,omitempty"`
 	CostOutputPrice *string   `json:"cost_output_price,omitempty"`
+	CostUnitPrice   *string   `json:"cost_unit_price,omitempty"`
+	Modality        string    `json:"modality,omitempty"`
 	CreatedAt       time.Time `json:"created_at"`
 	UpdatedAt       time.Time `json:"updated_at"`
 }
@@ -72,6 +75,8 @@ type SnapshotRow struct {
 	BreakerPolicy json.RawMessage
 	TenantID      int64
 	CostCoef      *float64
+	Adapter       string
+	Modality      string
 }
 
 func Open(dsn string) (*Store, error) {
@@ -149,7 +154,11 @@ func (s *Store) Migrate() error {
 }
 
 const channelColumns = `id, name, base_url, credential_ref, status, extra_headers, channel_type,
-		       health_path, timeout_ms, breaker_policy, provider_code, created_at, updated_at`
+		       health_path, timeout_ms, breaker_policy, provider_code, IFNULL(adapter, ''), created_at, updated_at`
+
+const routeJoinCols = `r.id, r.public_model, r.channel_id, c.name, c.status, r.upstream_model, r.status,
+		       r.weight, IFNULL(r.priority, 0), IFNULL(r.tenant_id, 0), r.cost_coef, r.cost_input_price, r.cost_output_price,
+		       r.cost_unit_price, IFNULL(r.modality, 'chat'), r.created_at, r.updated_at`
 
 func (s *Store) ListChannels() ([]Channel, error) {
 	rows, err := s.DB.Query(`SELECT ` + channelColumns + ` FROM channel ORDER BY id ASC`)
@@ -192,9 +201,9 @@ func (s *Store) CreateChannel(ch Channel) (int64, error) {
 		return 0, err
 	}
 	res, err := s.DB.Exec(`
-		INSERT INTO channel (name, base_url, credential_ref, status, extra_headers, channel_type, health_path, timeout_ms, breaker_policy, provider_code)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		ch.Name, ch.BaseURL, ch.CredentialRef, ch.Status, headers, ch.ChannelType, nullString(ch.HealthPath), nullInt(ch.TimeoutMs), breaker, nullString(ch.ProviderCode))
+		INSERT INTO channel (name, base_url, credential_ref, status, extra_headers, channel_type, health_path, timeout_ms, breaker_policy, provider_code, adapter)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		ch.Name, ch.BaseURL, ch.CredentialRef, ch.Status, headers, ch.ChannelType, nullString(ch.HealthPath), nullInt(ch.TimeoutMs), breaker, nullString(ch.ProviderCode), nullString(ch.Adapter))
 	if err != nil {
 		return 0, mapChannelInsertErr(err, ch.ProviderCode)
 	}
@@ -214,18 +223,18 @@ func (s *Store) UpdateChannel(ch Channel, updateCredential bool) error {
 		_, err = s.DB.Exec(`
 			UPDATE channel
 			SET name = ?, base_url = ?, credential_ref = ?, status = ?, extra_headers = ?, channel_type = ?,
-			    health_path = ?, timeout_ms = ?, breaker_policy = ?
+			    health_path = ?, timeout_ms = ?, breaker_policy = ?, adapter = ?
 			WHERE id = ?`,
 			ch.Name, ch.BaseURL, ch.CredentialRef, ch.Status, headers, ch.ChannelType,
-			nullString(ch.HealthPath), nullInt(ch.TimeoutMs), breaker, ch.ID)
+			nullString(ch.HealthPath), nullInt(ch.TimeoutMs), breaker, nullString(ch.Adapter), ch.ID)
 	} else {
 		_, err = s.DB.Exec(`
 			UPDATE channel
 			SET name = ?, base_url = ?, status = ?, extra_headers = ?, channel_type = ?,
-			    health_path = ?, timeout_ms = ?, breaker_policy = ?
+			    health_path = ?, timeout_ms = ?, breaker_policy = ?, adapter = ?
 			WHERE id = ?`,
 			ch.Name, ch.BaseURL, ch.Status, headers, ch.ChannelType,
-			nullString(ch.HealthPath), nullInt(ch.TimeoutMs), breaker, ch.ID)
+			nullString(ch.HealthPath), nullInt(ch.TimeoutMs), breaker, nullString(ch.Adapter), ch.ID)
 	}
 	return err
 }
@@ -251,8 +260,7 @@ func (s *Store) DeleteChannel(id int64) error {
 
 func (s *Store) ListRoutes() ([]ModelRoute, error) {
 	rows, err := s.DB.Query(`
-		SELECT r.id, r.public_model, r.channel_id, c.name, c.status, r.upstream_model, r.status,
-		       r.weight, IFNULL(r.priority, 0), IFNULL(r.tenant_id, 0), r.cost_coef, r.cost_input_price, r.cost_output_price, r.created_at, r.updated_at
+		SELECT ` + routeJoinCols + `
 		FROM model_route r
 		JOIN channel c ON c.id = r.channel_id
 		ORDER BY r.public_model ASC, r.id ASC`)
@@ -273,8 +281,7 @@ func (s *Store) ListRoutes() ([]ModelRoute, error) {
 
 func (s *Store) GetRoute(id int64) (ModelRoute, error) {
 	row := s.DB.QueryRow(`
-		SELECT r.id, r.public_model, r.channel_id, c.name, c.status, r.upstream_model, r.status,
-		       r.weight, IFNULL(r.priority, 0), IFNULL(r.tenant_id, 0), r.cost_coef, r.cost_input_price, r.cost_output_price, r.created_at, r.updated_at
+		SELECT `+routeJoinCols+`
 		FROM model_route r
 		JOIN channel c ON c.id = r.channel_id
 		WHERE r.id = ?`, id)
@@ -302,9 +309,9 @@ func (s *Store) CreateRoute(m ModelRoute) (int64, error) {
 		return 0, fmt.Errorf("this model already maps to the selected channel")
 	}
 	res, err := s.DB.Exec(`
-		INSERT INTO model_route (public_model, channel_id, upstream_model, status, weight, priority, tenant_id, cost_coef, cost_input_price, cost_output_price)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		m.PublicModel, m.ChannelID, m.UpstreamModel, m.Status, normalizeWeight(m.Weight), nullInt(m.Priority), nullTenant(m.TenantID), nullCoef(m.CostCoef), nullPrice(m.CostInputPrice), nullPrice(m.CostOutputPrice))
+		INSERT INTO model_route (public_model, channel_id, upstream_model, status, weight, priority, tenant_id, cost_coef, cost_input_price, cost_output_price, cost_unit_price, modality)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		m.PublicModel, m.ChannelID, m.UpstreamModel, m.Status, normalizeWeight(m.Weight), nullInt(m.Priority), nullTenant(m.TenantID), nullCoef(m.CostCoef), nullPrice(m.CostInputPrice), nullPrice(m.CostOutputPrice), nullPrice(m.CostUnitPrice), normalizeModality(m.Modality))
 	if err != nil {
 		if isDupErr(err) {
 			return 0, fmt.Errorf("this model already maps to the selected channel")
@@ -342,9 +349,9 @@ func (s *Store) UpdateRoute(m ModelRoute) error {
 	}
 	res, err := s.DB.Exec(`
 		UPDATE model_route
-		SET public_model = ?, channel_id = ?, upstream_model = ?, status = ?, weight = ?, priority = ?, tenant_id = ?, cost_coef = ?, cost_input_price = ?, cost_output_price = ?
+		SET public_model = ?, channel_id = ?, upstream_model = ?, status = ?, weight = ?, priority = ?, tenant_id = ?, cost_coef = ?, cost_input_price = ?, cost_output_price = ?, cost_unit_price = ?, modality = ?
 		WHERE id = ?`,
-		m.PublicModel, m.ChannelID, m.UpstreamModel, m.Status, normalizeWeight(m.Weight), nullInt(m.Priority), nullTenant(m.TenantID), nullCoef(m.CostCoef), nullPrice(m.CostInputPrice), nullPrice(m.CostOutputPrice), m.ID)
+		m.PublicModel, m.ChannelID, m.UpstreamModel, m.Status, normalizeWeight(m.Weight), nullInt(m.Priority), nullTenant(m.TenantID), nullCoef(m.CostCoef), nullPrice(m.CostInputPrice), nullPrice(m.CostOutputPrice), nullPrice(m.CostUnitPrice), normalizeModality(m.Modality), m.ID)
 	if err != nil {
 		if isDupErr(err) {
 			return fmt.Errorf("this model already maps to the selected channel")
@@ -353,15 +360,20 @@ func (s *Store) UpdateRoute(m ModelRoute) error {
 	}
 	affected, _ := res.RowsAffected()
 	if affected == 0 {
-		return sql.ErrNoRows
+		var exists int
+		if err := s.DB.QueryRow(`SELECT COUNT(*) FROM model_route WHERE id = ?`, m.ID).Scan(&exists); err != nil {
+			return err
+		}
+		if exists == 0 {
+			return sql.ErrNoRows
+		}
 	}
 	return nil
 }
 
 func (s *Store) ListChannelRoutes(channelID int64) ([]ModelRoute, error) {
 	rows, err := s.DB.Query(`
-		SELECT r.id, r.public_model, r.channel_id, c.name, c.status, r.upstream_model, r.status,
-		       r.weight, IFNULL(r.priority, 0), IFNULL(r.tenant_id, 0), r.cost_coef, r.cost_input_price, r.cost_output_price, r.created_at, r.updated_at
+		SELECT `+routeJoinCols+`
 		FROM model_route r
 		JOIN channel c ON c.id = r.channel_id
 		WHERE r.channel_id = ?
@@ -412,7 +424,7 @@ func (s *Store) LoadEnabledRoutes() ([]SnapshotRow, string, error) {
 	rows, err := s.DB.Query(`
 		SELECT r.public_model, r.channel_id, c.name, r.upstream_model, c.base_url, c.credential_ref, c.extra_headers, c.channel_type,
 		       r.weight, IFNULL(c.timeout_ms, 0), IFNULL(c.health_path, ''), c.breaker_policy,
-		       IFNULL(r.tenant_id, 0), r.cost_coef
+		       IFNULL(r.tenant_id, 0), r.cost_coef, IFNULL(c.adapter, ''), IFNULL(r.modality, 'chat')
 		FROM model_route r
 		JOIN channel c ON c.id = r.channel_id
 		WHERE r.status = 'enabled' AND c.status = 'enabled'
@@ -429,7 +441,7 @@ func (s *Store) LoadEnabledRoutes() ([]SnapshotRow, string, error) {
 		var coef sql.NullFloat64
 		if err := rows.Scan(
 			&row.PublicModel, &row.ChannelID, &row.ChannelName, &row.UpstreamModel, &row.BaseURL, &row.CredentialRef, &headers, &row.ChannelType,
-			&row.Weight, &row.TimeoutMs, &row.HealthPath, &breaker, &row.TenantID, &coef,
+			&row.Weight, &row.TimeoutMs, &row.HealthPath, &breaker, &row.TenantID, &coef, &row.Adapter, &row.Modality,
 		); err != nil {
 			return nil, "", err
 		}
@@ -490,7 +502,7 @@ func scanChannel(sc scanner) (Channel, error) {
 	var provider sql.NullString
 	err := sc.Scan(
 		&ch.ID, &ch.Name, &ch.BaseURL, &ch.CredentialRef, &ch.Status, &headers, &ch.ChannelType,
-		&health, &timeout, &breaker, &provider, &ch.CreatedAt, &ch.UpdatedAt,
+		&health, &timeout, &breaker, &provider, &ch.Adapter, &ch.CreatedAt, &ch.UpdatedAt,
 	)
 	if err != nil {
 		return Channel{}, err
@@ -522,10 +534,10 @@ func mapChannelInsertErr(err error, providerCode string) error {
 func scanRoute(sc scanner) (ModelRoute, error) {
 	var m ModelRoute
 	var coef sql.NullFloat64
-	var inPrice, outPrice sql.NullString
+	var inPrice, outPrice, unitPrice sql.NullString
 	err := sc.Scan(
 		&m.ID, &m.PublicModel, &m.ChannelID, &m.ChannelName, &m.ChannelStatus, &m.UpstreamModel, &m.Status,
-		&m.Weight, &m.Priority, &m.TenantID, &coef, &inPrice, &outPrice, &m.CreatedAt, &m.UpdatedAt,
+		&m.Weight, &m.Priority, &m.TenantID, &coef, &inPrice, &outPrice, &unitPrice, &m.Modality, &m.CreatedAt, &m.UpdatedAt,
 	)
 	if err != nil {
 		return ModelRoute{}, err
@@ -534,7 +546,18 @@ func scanRoute(sc scanner) (ModelRoute, error) {
 	m.CostCoef = floatPtr(coef)
 	m.CostInputPrice = stringPtr(inPrice)
 	m.CostOutputPrice = stringPtr(outPrice)
+	m.CostUnitPrice = stringPtr(unitPrice)
+	m.Modality = normalizeModality(m.Modality)
 	return m, nil
+}
+
+func normalizeModality(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "image", "video", "speech", "completion", "embedding":
+		return strings.ToLower(strings.TrimSpace(raw))
+	default:
+		return "chat"
+	}
 }
 
 func marshalHeaders(h map[string]string) ([]byte, error) {

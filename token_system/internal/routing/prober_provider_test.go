@@ -70,6 +70,25 @@ func TestProbeCustomHitsHostRootWithoutKey(t *testing.T) {
 	}
 }
 
+func TestProbeAdapterSkipsHTTP(t *testing.T) {
+	called := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called = true
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	defer srv.Close()
+	book := NewMemoryBook()
+	ch := snapshot.ChannelMeta{ID: 9, BaseURL: srv.URL, Adapter: "volc_visual", Credential: "sk-test"}
+	probeOne(context.Background(), srv.Client(), book, ch, NormalizeProbe(ProbeConfig{Timeout: time.Second, FailThreshold: 3}))
+	if called {
+		t.Fatal("adapter channel must not be probed over HTTP")
+	}
+	p, ok := book.ProbeOf(context.Background(), 9)
+	if !ok || !p.OK || p.URL != "adapter:volc_visual" || p.ConsecutiveFails != 0 {
+		t.Fatalf("%+v", p)
+	}
+}
+
 func TestProbeDecryptFailureIsUnhealthy(t *testing.T) {
 	book := NewMemoryBook()
 	ch := snapshot.ChannelMeta{

@@ -103,7 +103,8 @@
         </div>
         <div>
           <label>上游密钥{{ form.id ? '（留空则不修改）' : '' }}</label>
-          <input v-model="form.credential" :required="!form.id" :placeholder="form.id ? '••••••••' : 'sk-...'" type="password" autocomplete="new-password" />
+          <textarea v-if="form.adapter === 'volc_visual'" v-model="form.credential" rows="3" :required="!form.id" :placeholder="form.id ? '留空则不修改' : '第一行 Access Key ID\n第二行 Secret Access Key'" autocomplete="new-password"></textarea>
+          <input v-else v-model="form.credential" :required="!form.id" :placeholder="form.id ? '••••••••' : 'sk-...'" type="password" autocomplete="new-password" />
         </div>
         <div>
           <label>渠道类型</label>
@@ -116,6 +117,14 @@
         <div>
           <label>探活路径</label>
           <input v-model="form.health_path" placeholder="/healthz ，留空则探活站点根路径" />
+        </div>
+        <div>
+          <label>协议适配</label>
+          <select v-model="form.adapter">
+            <option value="">OpenAI 兼容透传</option>
+            <option value="volc_visual">即梦视觉 volc_visual</option>
+          </select>
+          <p v-if="form.adapter === 'volc_visual'" class="muted tiny">即梦走火山引擎签名，不接受单个 Bearer 密钥。密钥分两行：Access Key ID，Secret Access Key。不探测站点根路径。超时为 0 时保存为 300 秒。</p>
         </div>
         <div>
           <label>转发超时（毫秒，0 用全局默认）</label>
@@ -232,6 +241,7 @@ function emptyForm() {
     extra_headers_text: '',
     health_path: '/healthz',
     timeout_ms: 0,
+    adapter: '',
     breaker_text: '',
     models: [{ id: '', upstream: '' }],
   }
@@ -338,6 +348,7 @@ function startEdit(item) {
       : '',
     health_path: item.health_path || '',
     timeout_ms: item.timeout_ms || 0,
+    adapter: item.adapter || '',
     breaker_text: item.breaker_policy ? JSON.stringify(item.breaker_policy) : '',
   })
   editing.value = true
@@ -493,6 +504,7 @@ async function save() {
       extra_headers: parseHeaders(form.extra_headers_text),
       health_path: form.health_path,
       timeout_ms: Number(form.timeout_ms) || 0,
+      adapter: form.adapter || '',
       breaker_policy: parseBreaker(form.breaker_text),
     }
     if (form.id) {
@@ -515,6 +527,7 @@ async function save() {
             status: 'enabled',
             weight: 1,
             tenant_id: null,
+            modality: form.adapter === 'volc_visual' ? 'image' : 'chat',
           })
           made.push(route.id)
         }

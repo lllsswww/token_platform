@@ -22,7 +22,7 @@ type BillUnit struct {
 }
 
 var BillUnits = []BillUnit{
-	{UnitMillionTokens, "百万 tokens", "对话 / 补全按 token 计量，刊例按百万展示。"},
+	{UnitMillionTokens, "百万 tokens", "对话 / 补全按 token 计量，定价按百万 tokens 展示。"},
 	{UnitGPUSecond, "GPU·秒", "按占用秒数 × 卡数。"},
 	{UnitMonth, "月", "包月规格，到期再出下一期。"},
 	{UnitGB, "GB", "按存储容量计量。"},
