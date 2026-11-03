@@ -5,7 +5,6 @@ CREATE TABLE IF NOT EXISTS channel (
   credential_ref VARCHAR(2048) NOT NULL,
   status VARCHAR(16) NOT NULL DEFAULT 'enabled',
   extra_headers JSON NULL,
-  channel_type VARCHAR(32) NOT NULL DEFAULT 'openai_compat',
   health_path VARCHAR(256) NULL,
   timeout_ms INT NULL,
   breaker_policy JSON NULL,

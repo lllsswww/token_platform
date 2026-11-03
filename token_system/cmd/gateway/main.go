@@ -19,6 +19,7 @@ import (
 	"token_system/internal/gateway/holder"
 	"token_system/internal/gateway/media"
 	"token_system/internal/ha"
+	"token_system/internal/objectstore"
 	"token_system/internal/observe"
 	"token_system/internal/routing"
 	"token_system/internal/safety"
@@ -146,9 +147,13 @@ func main() {
 		defer db.Close()
 		log.Printf("media tasks: mysql ready")
 	}
+	mediaHandler := &media.Handler{HTTP: fwd.Client, Objects: openGatewayObjects(cfg)}
+	if tasks != nil {
+		mediaHandler.Tasks = tasks
+	}
 	engine := gateway.New(gateway.Deps{
 		Holder:         h,
-		Media:          &media.Handler{HTTP: fwd.Client, Tasks: tasks},
+		Media:          mediaHandler,
 		Picker:         picker,
 		Forward:        fwd,
 		Tokens:         tokens,
@@ -199,6 +204,26 @@ func main() {
 	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		log.Fatal(err)
 	}
+}
+
+func openGatewayObjects(cfg appconf.Conf) (store objectstore.Store) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			log.Printf("object store init: %v; image history disabled", rec)
+			store = nil
+		}
+	}()
+	if cfg.ObjectStore == "minio" {
+		s3 := objectstore.NewS3(cfg.MinioEndpoint, cfg.MinioAccessKey, cfg.MinioSecretKey, cfg.MinioBucket, cfg.MinioUseSSL)
+		if err := s3.EnsureBucket(context.Background()); err != nil {
+			log.Printf("minio bucket: %v; falling back to local fs", err)
+			return objectstore.NewFS(cfg.ObjectFSRoot)
+		}
+		log.Printf("object store: minio %s", cfg.MinioEndpoint)
+		return s3
+	}
+	log.Printf("object store: fs %s", cfg.ObjectFSRoot)
+	return objectstore.NewFS(cfg.ObjectFSRoot)
 }
 
 func flushMetrics(ctx context.Context, bus observe.Bus, metrics *observe.Registry) {

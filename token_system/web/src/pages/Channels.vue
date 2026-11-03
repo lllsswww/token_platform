@@ -107,14 +107,6 @@
           <input v-else v-model="form.credential" :required="!form.id" :placeholder="form.id ? '••••••••' : 'sk-...'" type="password" autocomplete="new-password" />
         </div>
         <div>
-          <label>渠道类型</label>
-          <select v-model="form.channel_type">
-            <option value="openai_compat">openai_compat</option>
-            <option value="self_hosted">self_hosted</option>
-            <option value="custom">custom</option>
-          </select>
-        </div>
-        <div>
           <label>探活路径</label>
           <input v-model="form.health_path" placeholder="/healthz ，留空则探活站点根路径" />
         </div>
@@ -237,7 +229,6 @@ function emptyForm() {
     base_url: '',
     credential: '',
     status: 'enabled',
-    channel_type: 'openai_compat',
     extra_headers_text: '',
     health_path: '/healthz',
     timeout_ms: 0,
@@ -342,7 +333,6 @@ function startEdit(item) {
     base_url: item.base_url,
     credential: '',
     status: item.status,
-    channel_type: item.channel_type || 'openai_compat',
     extra_headers_text: item.extra_headers && Object.keys(item.extra_headers).length
       ? JSON.stringify(item.extra_headers)
       : '',
@@ -500,7 +490,6 @@ async function save() {
       base_url: form.base_url,
       credential: form.credential,
       status: form.status,
-      channel_type: form.channel_type,
       extra_headers: parseHeaders(form.extra_headers_text),
       health_path: form.health_path,
       timeout_ms: Number(form.timeout_ms) || 0,

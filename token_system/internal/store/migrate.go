@@ -194,7 +194,21 @@ func (s *Store) migrateColumns() error {
 	if err := s.ensureBundleScenarios(); err != nil {
 		return err
 	}
+	if err := s.dropChannelType(); err != nil {
+		return err
+	}
 	return s.relaxKBPublicModel()
+}
+
+func (s *Store) dropChannelType() error {
+	ok, err := s.hasColumn("channel", "channel_type")
+	if err != nil || !ok {
+		return err
+	}
+	if _, err := s.DB.Exec(`ALTER TABLE channel DROP COLUMN channel_type`); err != nil {
+		return fmt.Errorf("migrate channel.channel_type: %w", err)
+	}
+	return nil
 }
 
 func (s *Store) relaxInviteEmail() error {

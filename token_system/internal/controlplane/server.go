@@ -77,6 +77,7 @@ type Server struct {
 	Codes                CodeSender
 	attempts             *loginAttemptGate
 	attemptOnce          sync.Once
+	studioDB             studioStore
 }
 
 func (s *Server) Engine() *gin.Engine {
@@ -304,6 +305,11 @@ func (s *Server) Engine() *gin.Engine {
 		priv.DELETE("/kb-documents/:docId", s.requireCap("kb.write"), s.requireTenantAudience(), s.deleteKBDocument)
 		priv.GET("/kb-documents/:docId/download", s.requireCap("kb.read"), s.presignKBDocument)
 		priv.GET("/ai-entry", s.requireAny("playground.execute", "kb.read"), s.getAIEntry)
+		priv.POST("/studio/references", s.requireCap("playground.execute"), s.requireTenantAudience(), s.uploadStudioReference)
+		priv.GET("/studio/references/:id", s.requireCap("playground.execute"), s.requireTenantAudience(), s.getStudioReference)
+		priv.DELETE("/studio/references/:id", s.requireCap("playground.execute"), s.requireTenantAudience(), s.deleteStudioReference)
+		priv.GET("/studio/images", s.requireCap("playground.execute"), s.requireTenantAudience(), s.listStudioImages)
+		priv.GET("/studio/images/:id/files/:index", s.requireCap("playground.execute"), s.requireTenantAudience(), s.getStudioImageFile)
 
 		priv.GET("/tools", s.requireCap("tool.read"), s.listTools)
 		priv.POST("/tools", s.requireCap("tool.write"), s.requirePlatformAudience(), s.createTool)
@@ -419,7 +425,6 @@ type channelDTO struct {
 	BaseURL        string                `json:"base_url"`
 	Status         string                `json:"status"`
 	ExtraHeaders   map[string]string     `json:"extra_headers,omitempty"`
-	ChannelType    string                `json:"channel_type"`
 	HealthPath     string                `json:"health_path,omitempty"`
 	TimeoutMs      int                   `json:"timeout_ms,omitempty"`
 	BreakerPolicy  json.RawMessage       `json:"breaker_policy,omitempty"`
@@ -438,7 +443,6 @@ type channelWrite struct {
 	Credential    string             `json:"credential"`
 	Status        string             `json:"status"`
 	ExtraHeaders  map[string]string  `json:"extra_headers"`
-	ChannelType   string             `json:"channel_type"`
 	HealthPath    string             `json:"health_path"`
 	TimeoutMs     int                `json:"timeout_ms"`
 	BreakerPolicy json.RawMessage    `json:"breaker_policy"`
@@ -467,7 +471,6 @@ func (s *Server) toChannelDTO(ch store.Channel) channelDTO {
 		BaseURL:        ch.BaseURL,
 		Status:         ch.Status,
 		ExtraHeaders:   ch.ExtraHeaders,
-		ChannelType:    ch.ChannelType,
 		HealthPath:     ch.HealthPath,
 		TimeoutMs:      ch.TimeoutMs,
 		BreakerPolicy:  ch.BreakerPolicy,
@@ -533,7 +536,6 @@ func (s *Server) createChannel(c *gin.Context) {
 		CredentialRef: ref,
 		Status:        normalizeStatus(in.Status),
 		ExtraHeaders:  in.ExtraHeaders,
-		ChannelType:   normalizeType(in.ChannelType),
 		HealthPath:    strings.TrimSpace(in.HealthPath),
 		TimeoutMs:     timeout,
 		BreakerPolicy: in.BreakerPolicy,
@@ -619,7 +621,6 @@ func (s *Server) updateChannel(c *gin.Context) {
 			BaseURL:       strings.TrimRight(strings.TrimSpace(in.BaseURL), "/"),
 			Status:        normalizeStatus(in.Status),
 			ExtraHeaders:  in.ExtraHeaders,
-			ChannelType:   normalizeType(in.ChannelType),
 			HealthPath:    strings.TrimSpace(in.HealthPath),
 			TimeoutMs:     timeout,
 			BreakerPolicy: in.BreakerPolicy,
@@ -855,7 +856,6 @@ func (s *Server) getSnapshot(c *gin.Context) {
 			BaseURL:       row.BaseURL,
 			CredentialRef: row.CredentialRef,
 			ExtraHeaders:  row.ExtraHeaders,
-			ChannelType:   row.ChannelType,
 			Adapter:       row.Adapter,
 			Modality:      row.Modality,
 			Weight:        row.Weight,
@@ -1024,9 +1024,6 @@ func validateChannel(in channelWrite, requireCred bool) error {
 	if in.Status != "" && in.Status != "enabled" && in.Status != "disabled" && in.Status != "offline" {
 		return errors.New("status must be enabled, disabled or offline")
 	}
-	if in.ChannelType != "" && in.ChannelType != "openai_compat" && in.ChannelType != "self_hosted" && in.ChannelType != "custom" {
-		return errors.New("channel_type must be openai_compat, self_hosted or custom")
-	}
 	hp := strings.TrimSpace(in.HealthPath)
 	if hp != "" && !strings.HasPrefix(hp, "/") && !strings.HasPrefix(hp, "http://") && !strings.HasPrefix(hp, "https://") {
 		return errors.New("health_path must start with / or http")
@@ -1152,15 +1149,6 @@ func normalizeStatus(s string) string {
 		return "disabled"
 	}
 	return "enabled"
-}
-
-func normalizeType(s string) string {
-	switch s {
-	case "self_hosted", "custom":
-		return s
-	default:
-		return "openai_compat"
-	}
 }
 
 func normalizeAdapter(adapter, base string) string {

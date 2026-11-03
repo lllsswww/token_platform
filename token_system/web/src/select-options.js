@@ -20,7 +20,7 @@ export function channelOptions(channels) {
     value: ch.id,
     label: ch.name,
     hint: ch.status && ch.status !== 'enabled' && ch.status !== 'active' ? ch.status : '',
-    search: `${ch.id} ${ch.name} ${ch.status || ''} ${ch.channel_type || ''}`,
+    search: `${ch.id} ${ch.name} ${ch.status || ''}`,
   }))
 }
 

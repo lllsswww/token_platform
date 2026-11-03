@@ -57,3 +57,31 @@ func TestFSRoundTripAndSigner(t *testing.T) {
 	}
 	_ = bytes.NewReader(nil)
 }
+
+func TestStudioObjectKeys(t *testing.T) {
+	key, err := StudioImageObjectKey(12, "task-1", 0, "png")
+	if err != nil || key != "12/studio/image/task-1/0.png" {
+		t.Fatalf("%s %v", key, err)
+	}
+	if err := AssertTenantPrefix(key, 12); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := StudioImageObjectKey(12, "../x", 0, "png"); err == nil {
+		t.Fatal("rejected id")
+	}
+	ref, err := StudioRefObjectKey(12, "ref-1")
+	if err != nil || ref != "12/studio/ref/ref-1" {
+		t.Fatalf("%s %v", ref, err)
+	}
+	ext, ct, ok := SniffImage([]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0})
+	if !ok || ext != "png" || ct != "image/png" {
+		t.Fatalf("%s %s %v", ext, ct, ok)
+	}
+	ext, ct, ok = SniffImage([]byte{0xff, 0xd8, 0xff, 0xe0})
+	if !ok || ext != "jpg" || ct != "image/jpeg" {
+		t.Fatalf("%s %s %v", ext, ct, ok)
+	}
+	if _, _, ok := SniffImage([]byte("not an image")); ok {
+		t.Fatal("text sniffed as image")
+	}
+}

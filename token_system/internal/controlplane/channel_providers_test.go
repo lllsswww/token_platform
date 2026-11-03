@@ -112,7 +112,7 @@ func TestProviderChannelUsesTemplate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ch.BaseURL != tpl.BaseURL || ch.TimeoutMs != 0 || ch.ChannelType != "openai_compat" || ch.ProviderCode != "deepseek" {
+	if ch.BaseURL != tpl.BaseURL || ch.TimeoutMs != 0 || ch.ProviderCode != "deepseek" {
 		t.Fatalf("%+v", ch)
 	}
 	if len(ch.ExtraHeaders) != 0 || len(ch.BreakerPolicy) != 0 {

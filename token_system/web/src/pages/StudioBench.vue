@@ -64,23 +64,6 @@
           </div>
         </template>
 
-        <template v-else-if="mode === 'image'">
-          <div class="param-row">
-            <label>Image Size</label>
-            <div class="ratio-row">
-              <button v-for="ratio in ratios" :key="ratio" type="button" :class="{ on: imageSize === ratio }" @click="imageSize = ratio">{{ ratio }}</button>
-            </div>
-          </div>
-          <div class="param-row">
-            <label>张数 n</label>
-            <input v-model.number="imageCount" type="number" min="1" max="15" step="1" />
-          </div>
-          <div class="param-row">
-            <label>参考图 URL</label>
-            <textarea v-model="referenceText" placeholder="每行一个 http(s) 地址，最多 10 张。不支持本地上传。"></textarea>
-          </div>
-        </template>
-
         <template v-else-if="mode === 'video'">
           <div class="param-row">
             <label>时长（秒）</label>
@@ -115,12 +98,9 @@
       <section class="studio-stage">
         <strong>{{ model || '未选择模型' }}</strong>
         <div class="studio-log">
-          <div v-if="mode === 'image' || mode === 'video'" class="media-frame">
-            <template v-if="mode === 'image' && mediaUrls.length">
-              <img v-for="url in mediaUrls" :key="url" :src="url" alt="生成结果" />
-            </template>
-            <video v-else-if="mediaUrl && mode === 'video'" :src="mediaUrl" controls></video>
-            <span v-else>{{ mode === 'video' ? '发送提示词后查询任务' : '发送提示词后显示结果' }}</span>
+          <div v-if="mode === 'video'" class="media-frame">
+            <video v-if="mediaUrl" :src="mediaUrl" controls></video>
+            <span v-else>发送提示词后查询任务</span>
           </div>
           <div v-else-if="mode === 'speech' && !messages.length" class="empty-art">
             <svg viewBox="0 0 120 80" aria-hidden="true"><rect x="18" y="28" width="84" height="36" rx="8" fill="#efeaff"/><circle cx="46" cy="46" r="6" fill="#6d4aff"/><rect x="58" y="40" width="28" height="4" rx="2" fill="#c4b6ff"/><rect x="58" y="48" width="18" height="4" rx="2" fill="#c4b6ff"/></svg>
@@ -147,12 +127,11 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
-import { loadGatewayModels, callChat, callImages, callVideo, getVideo, callSpeech, assistantText, explainGatewayError } from '../studio-call'
+import { loadGatewayModels, callChat, callVideo, getVideo, callSpeech, assistantText, explainGatewayError } from '../studio-call'
 import { loadMappedModelMeta } from '../mapped-models'
 
 const route = useRoute()
 const mode = computed(() => route.meta.studio || 'chat')
-const ratios = ['1:1', '3:2', '4:3', '16:9', '9:16', '3:4', '21:9']
 const apiKey = ref('')
 const models = ref([])
 const callable = ref(null)
@@ -171,24 +150,19 @@ const effort = ref('high')
 const compare = ref(false)
 const compareModel = ref('')
 const compareText = ref('')
-const imageSize = ref('3:2')
-const imageCount = ref(1)
 const referenceText = ref('')
 const seconds = ref(5)
 const speed = ref(1)
 const gain = ref(0)
 const voice = ref('Alex')
 const mediaUrl = ref('')
-const mediaUrls = ref([])
 const disclaimer = computed(() => {
-  if (mode.value === 'image') return '图像走 POST /v1/images/generations，按生成张数计费。需要已发布的按张价格。'
   if (mode.value === 'video') return '视频走 POST /v1/videos。当前没有厂商适配时不会转发，也不会按对话接口计费。'
   if (mode.value === 'speech') return '语音合成还没有厂商适配，本次不会转发到对话接口。'
   return '文本对话走 POST /v1/chat/completions，按已发布的 token 价格计费。'
 })
 
 const hints = computed(() => {
-  if (mode.value === 'image') return ['雨后的城市街景', '一只短毛猫坐在窗边', '暗色奇幻森林']
   if (mode.value === 'video') return ['人物缓缓转头', '树叶在风中摆动', '镜头缓慢推进']
   if (mode.value === 'speech') return ['今天天气不错，适合出门。', '请用平稳的语气读这段话。']
   return ['用三句话解释这段报错。', '为什么页面打不开？', '把下面的需求写成接口说明。']
@@ -260,18 +234,6 @@ function bodyFor(target) {
   return body
 }
 
-function imageBody(target) {
-  const body = {
-    model: target,
-    prompt: prompt.value,
-    n: Math.min(15, Math.max(1, Math.round(Number(imageCount.value) || 1))),
-    size: imageSize.value,
-  }
-  const urls = referenceList()
-  if (urls.length) body.image_urls = urls
-  return body
-}
-
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
@@ -296,17 +258,7 @@ async function send() {
   const asked = prompt.value
   messages.value = [...messages.value, { role: 'user', text: asked }]
   try {
-    if (mode.value === 'image') {
-      const res = await callImages({ apiKey: key, body: imageBody(model.value) })
-      if (!res.ok) {
-        error.value = explainGatewayError(res.data, res.raw)
-        return
-      }
-      const urls = (res.data?.data || []).map((item) => item?.url).filter(Boolean)
-      mediaUrls.value = urls
-      mediaUrl.value = urls[0] || ''
-      messages.value = [...messages.value, { role: 'assistant', text: urls.length ? `已生成 ${urls.length} 张` : '（没有图片）' }]
-    } else if (mode.value === 'video') {
+    if (mode.value === 'video') {
       const body = { model: model.value, prompt: prompt.value, seconds: Math.max(1, Math.round(Number(seconds.value) || 1)) }
       const urls = referenceList().filter((item) => /^https?:\/\//i.test(item))
       if (urls.length) body.image_urls = urls

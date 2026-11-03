@@ -176,7 +176,7 @@ func TestPendingKeyActivatesAfterUpstreamOK(t *testing.T) {
 	h.Swap(snapshot.Snapshot{
 		Version: "pending",
 		Routes: map[string][]snapshot.RouteTarget{
-			"demo-model": {{ChannelID: 1, UpstreamModel: "inner", BaseURL: up.URL + "/v1", ChannelType: "openai_compat"}},
+			"demo-model": {{ChannelID: 1, UpstreamModel: "inner", BaseURL: up.URL + "/v1"}},
 		},
 	})
 	mem := tokenstore.NewMemory()
@@ -206,8 +206,8 @@ func TestChatCompletionsTenantAllowList(t *testing.T) {
 	h.Swap(snapshot.Snapshot{
 		Version: "scope",
 		Routes: map[string][]snapshot.RouteTarget{
-			"demo-model": {{ChannelID: 1, UpstreamModel: "inner", BaseURL: "http://127.0.0.1", ChannelType: "openai_compat"}},
-			"other":      {{ChannelID: 1, UpstreamModel: "inner", BaseURL: "http://127.0.0.1", ChannelType: "openai_compat"}},
+			"demo-model": {{ChannelID: 1, UpstreamModel: "inner", BaseURL: "http://127.0.0.1"}},
+			"other":      {{ChannelID: 1, UpstreamModel: "inner", BaseURL: "http://127.0.0.1"}},
 		},
 		TenantScopes: []snapshot.TenantScope{{TenantID: 2, Models: []string{"demo-model"}}},
 	})
@@ -236,7 +236,7 @@ func TestChatCompletionsModelNotFound(t *testing.T) {
 func TestChatCompletionsInvalidJSON(t *testing.T) {
 	h := holder.New()
 	h.Swap(snapshot.Snapshot{Version: "v", Routes: map[string][]snapshot.RouteTarget{
-		"demo-model": {{ChannelID: 1, UpstreamModel: "inner", BaseURL: "http://127.0.0.1", ChannelType: "openai_compat"}},
+		"demo-model": {{ChannelID: 1, UpstreamModel: "inner", BaseURL: "http://127.0.0.1"}},
 	}})
 	r := testEngine(h)
 	w := authedPost(r, "/v1/chat/completions", `{not-json`, testKey)
@@ -248,7 +248,7 @@ func TestChatCompletionsInvalidJSON(t *testing.T) {
 func TestChatCompletionsMissingModel(t *testing.T) {
 	h := holder.New()
 	h.Swap(snapshot.Snapshot{Version: "v", Routes: map[string][]snapshot.RouteTarget{
-		"demo-model": {{ChannelID: 1, UpstreamModel: "inner", BaseURL: "http://127.0.0.1", ChannelType: "openai_compat"}},
+		"demo-model": {{ChannelID: 1, UpstreamModel: "inner", BaseURL: "http://127.0.0.1"}},
 	}})
 	r := testEngine(h)
 	w := authedPost(r, "/v1/chat/completions", `{"messages":[]}`, testKey)
@@ -281,7 +281,6 @@ func TestChatCompletionsForwardsAndRewritesModel(t *testing.T) {
 				UpstreamModel: "inner-model",
 				BaseURL:       up.URL + "/v1",
 				Credential:    "sk-up",
-				ChannelType:   "openai_compat",
 			}},
 		},
 	})
@@ -326,7 +325,6 @@ func TestChatCompletionsSSEPassthrough(t *testing.T) {
 				UpstreamModel: "sse",
 				BaseURL:       up.URL + "/v1",
 				Credential:    "x",
-				ChannelType:   "openai_compat",
 			}},
 		},
 	})
@@ -1088,7 +1086,7 @@ func TestModelOfflineNotFoundStillDistinct(t *testing.T) {
 		Version:       "off1",
 		OfflineModels: []string{"old-model"},
 		Routes: map[string][]snapshot.RouteTarget{
-			"demo-model": {{ChannelID: 1, UpstreamModel: "inner", BaseURL: "http://127.0.0.1", ChannelType: "openai_compat"}},
+			"demo-model": {{ChannelID: 1, UpstreamModel: "inner", BaseURL: "http://127.0.0.1"}},
 		},
 	})
 	r := testEngine(h)
@@ -1107,8 +1105,8 @@ func TestTokenAllowListUnauthorized(t *testing.T) {
 	h.Swap(snapshot.Snapshot{
 		Version: "tok1",
 		Routes: map[string][]snapshot.RouteTarget{
-			"demo-model": {{ChannelID: 1, UpstreamModel: "inner", BaseURL: "http://127.0.0.1", ChannelType: "openai_compat"}},
-			"other":      {{ChannelID: 1, UpstreamModel: "inner", BaseURL: "http://127.0.0.1", ChannelType: "openai_compat"}},
+			"demo-model": {{ChannelID: 1, UpstreamModel: "inner", BaseURL: "http://127.0.0.1"}},
+			"other":      {{ChannelID: 1, UpstreamModel: "inner", BaseURL: "http://127.0.0.1"}},
 		},
 		TokenScopes: []snapshot.TokenScope{{TokenID: 1, Models: []string{"demo-model"}}},
 	})

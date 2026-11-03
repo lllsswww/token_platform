@@ -118,7 +118,6 @@ type RouteTarget struct {
 	CredentialRef string            `json:"credential_ref,omitempty"`
 	Credential    string            `json:"-"`
 	ExtraHeaders  map[string]string `json:"extra_headers,omitempty"`
-	ChannelType   string            `json:"channel_type"`
 	Adapter       string            `json:"adapter,omitempty"`
 	Modality      string            `json:"modality,omitempty"`
 	Weight        int               `json:"weight"`

@@ -59,10 +59,12 @@ type volcData struct {
 }
 
 // ImageInput is the normalized image request sent to Jimeng 4.0.
+// Binary is raw base64 (no data: prefix) for local reference files.
 type ImageInput struct {
 	ReqKey    string
 	Prompt    string
 	ImageURLs []string
+	Binary    []string
 	Width     int
 	Height    int
 	N         int
@@ -85,6 +87,9 @@ func GenerateImage(ctx context.Context, httpClient *http.Client, baseURL, creden
 	}
 	if len(in.ImageURLs) > 0 {
 		body["image_urls"] = in.ImageURLs
+	}
+	if len(in.Binary) > 0 {
+		body["binary_data_base64"] = in.Binary
 	}
 	if in.Width > 0 && in.Height > 0 {
 		body["width"] = in.Width

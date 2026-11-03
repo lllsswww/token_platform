@@ -276,6 +276,33 @@ export const api = {
   putNotificationSub: (body) => request('/api/v1/notification-subscriptions', { method: 'PUT', body: JSON.stringify(body) }),
   putFeishuDestination: (body) => request('/api/v1/notification-destinations/feishu', { method: 'PUT', body: JSON.stringify(body) }),
   listNotificationDeliveries: (qs) => request(`/api/v1/notification-deliveries${qs ? '?' + qs : ''}`),
+  uploadStudioReference: async (file) => {
+    const body = new FormData()
+    body.append('file', file)
+    const res = await fetch('/api/v1/studio/references', { method: 'POST', credentials: 'include', body })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok) {
+      const err = new Error(typeof data.error === 'string' ? data.error : res.statusText)
+      err.status = res.status
+      err.code = typeof data.code === 'string' ? data.code : ''
+      if (res.status === 401 || data.code === 'ACCOUNT_DISABLED' || data.code === 'MEMBER_PENDING') {
+        window.dispatchEvent(new CustomEvent('cp:unauthorized', { detail: data.code || '' }))
+      }
+      throw err
+    }
+    return data
+  },
+  deleteStudioReference: (id) => request(`/api/v1/studio/references/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  listStudioImages: (params) => {
+    const q = new URLSearchParams()
+    if (params && params.limit) q.set('limit', String(params.limit))
+    if (params && params.before_created_at) q.set('before_created_at', params.before_created_at)
+    if (params && params.before_id) q.set('before_id', params.before_id)
+    const s = q.toString()
+    return request('/api/v1/studio/images' + (s ? `?${s}` : ''))
+  },
+  studioReferenceURL: (id) => `/api/v1/studio/references/${encodeURIComponent(id)}`,
+  studioImageFileURL: (id, index, download) => `/api/v1/studio/images/${encodeURIComponent(id)}/files/${index}${download ? '?download=1' : ''}`,
 }
 
 async function upload(path, file) {

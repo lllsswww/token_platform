@@ -83,6 +83,50 @@ func AssertTenantPrefix(key string, tenantID int64) error {
 	return nil
 }
 
+// ValidStudioID is the reference and image task id used in object keys.
+func ValidStudioID(id string) bool {
+	if id == "" || len(id) > 64 {
+		return false
+	}
+	for _, r := range id {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '_':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// StudioImageObjectKey is {tenant}/studio/image/{taskID}/{index}.jpg|png|webp.
+func StudioImageObjectKey(tenantID int64, taskID string, index int, ext string) (string, error) {
+	switch ext {
+	case "jpg", "png", "webp":
+	default:
+		return "", fmt.Errorf("invalid image ext")
+	}
+	if tenantID <= 0 || index < 0 || !ValidStudioID(taskID) {
+		return "", fmt.Errorf("invalid image key")
+	}
+	key := fmt.Sprintf("%d/studio/image/%s/%d.%s", tenantID, taskID, index, ext)
+	if err := AssertTenantPrefix(key, tenantID); err != nil {
+		return "", err
+	}
+	return key, nil
+}
+
+// StudioRefObjectKey is {tenant}/studio/ref/{id}.
+func StudioRefObjectKey(tenantID int64, id string) (string, error) {
+	if tenantID <= 0 || !ValidStudioID(id) {
+		return "", fmt.Errorf("invalid reference key")
+	}
+	key := fmt.Sprintf("%d/studio/ref/%s", tenantID, id)
+	if err := AssertTenantPrefix(key, tenantID); err != nil {
+		return "", err
+	}
+	return key, nil
+}
+
 type Signer struct {
 	Secret []byte
 }

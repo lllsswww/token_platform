@@ -13,9 +13,10 @@ export async function loadGatewayModels(apiKey) {
   return (data.data || []).map((m) => m.id).filter(Boolean)
 }
 
-async function callGateway({ apiKey, path, method, body }) {
+async function callGateway({ apiKey, path, method, body, signal }) {
   const res = await fetch(`${gatewayURL}${path}`, {
     method: method || 'POST',
+    signal,
     headers: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${apiKey}`,
@@ -39,8 +40,45 @@ export function callChat({ apiKey, body }) {
   return callGateway({ apiKey, path: '/v1/chat/completions', body })
 }
 
-export function callImages({ apiKey, body }) {
-  return callGateway({ apiKey, path: '/v1/images/generations', body })
+export function callImages({ apiKey, body, signal }) {
+  return callGateway({ apiKey, path: '/v1/images/generations', body, signal })
+}
+
+export function runeCount(text) {
+  return [...String(text ?? '')].length
+}
+
+export function imageRequestBody({ model, prompt, n, size, imageURLs, referenceIDs }) {
+  const body = { model, prompt, n, size }
+  if (imageURLs && imageURLs.length) body.image_urls = imageURLs
+  if (referenceIDs && referenceIDs.length) body.reference_ids = referenceIDs
+  return body
+}
+
+function downloadName(header, fallback) {
+  const matched = /filename="([^"]+)"/.exec(header || '')
+  return matched ? matched[1] : (fallback || 'image')
+}
+
+export async function downloadURL(url, filename) {
+  const res = await fetch(url, { credentials: 'include' })
+  if (!res.ok) throw new Error('download failed')
+  const blob = await res.blob()
+  const objectURL = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = objectURL
+  link.download = downloadName(res.headers.get('Content-Disposition'), filename)
+  document.body.appendChild(link)
+  link.click()
+  link.remove()
+  setTimeout(() => URL.revokeObjectURL(objectURL), 1500)
+}
+
+export async function downloadAllImages(items, gapMs = 400) {
+  for (let i = 0; i < items.length; i += 1) {
+    if (i > 0) await new Promise((resolve) => setTimeout(resolve, gapMs))
+    await downloadURL(items[i].url, items[i].filename)
+  }
 }
 
 export function callVideo({ apiKey, body }) {

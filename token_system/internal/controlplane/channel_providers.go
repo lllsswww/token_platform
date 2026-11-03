@@ -196,7 +196,6 @@ func providerChannelFields(tpl Provider, name, status, baseOverride string) (sto
 		Name:         name,
 		BaseURL:      base,
 		Status:       status,
-		ChannelType:  "openai_compat",
 		ExtraHeaders: map[string]string{},
 		HealthPath:   tpl.healthPath(base),
 		TimeoutMs:    0,

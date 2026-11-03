@@ -10,6 +10,7 @@ import Blacklist from './pages/Blacklist.vue'
 import Playground from './pages/Playground.vue'
 import ModelPlaza from './pages/ModelPlaza.vue'
 import StudioBench from './pages/StudioBench.vue'
+import StudioImage from './pages/StudioImage.vue'
 import BatchJobs from './pages/BatchJobs.vue'
 import BillingDetails from './pages/BillingDetails.vue'
 import CallGuide from './pages/CallGuide.vue'
@@ -73,7 +74,7 @@ const router = createRouter({
     { path: '/models', component: ModelPlaza, meta: { caps: ['route.read', 'sku.read'] } },
     { path: '/batch', component: BatchJobs, meta: { caps: ['playground.execute'] } },
     { path: '/studio/chat', component: StudioBench, meta: { caps: ['playground.execute'], studio: 'chat' } },
-    { path: '/studio/image', component: StudioBench, meta: { caps: ['playground.execute'], studio: 'image' } },
+    { path: '/studio/image', component: StudioImage, meta: { caps: ['playground.execute'] } },
     { path: '/studio/video', component: StudioBench, meta: { caps: ['playground.execute'], studio: 'video' } },
     { path: '/studio/speech', component: StudioBench, meta: { caps: ['playground.execute'], studio: 'speech' } },
     { path: '/billing-details', component: BillingDetails, meta: { caps: ['usage.read', 'invoice.read', 'order.read'] } },

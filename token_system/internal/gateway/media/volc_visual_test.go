@@ -128,6 +128,63 @@ func TestVolcMetaAuthorization(t *testing.T) {
 	}
 }
 
+func TestGenerateImageReferenceFields(t *testing.T) {
+	var submit map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if r.URL.Query().Get("Action") == volcSubmit {
+			submit = map[string]any{}
+			_ = json.Unmarshal(body, &submit)
+			_, _ = w.Write([]byte(`{"code":10000,"data":{"task_id":"t-ref"}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"code":10000,"data":{"status":"done","image_urls":["https://cdn.example/a"]}}`))
+	}))
+	defer srv.Close()
+	old := PollEvery
+	PollEvery = time.Millisecond
+	defer func() { PollEvery = old }()
+
+	run := func(in ImageInput) {
+		t.Helper()
+		submit = nil
+		if _, err := GenerateImage(context.Background(), srv.Client(), srv.URL, "AKLTtest\nsecret", in); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run(ImageInput{Prompt: "x", N: 1})
+	if _, ok := submit["image_urls"]; ok {
+		t.Fatal("image_urls without references")
+	}
+	if _, ok := submit["binary_data_base64"]; ok {
+		t.Fatal("binary_data_base64 without references")
+	}
+	run(ImageInput{Prompt: "x", N: 1, ImageURLs: []string{"https://example.com/a.jpg"}})
+	if _, ok := submit["image_urls"]; !ok {
+		t.Fatal("missing image_urls")
+	}
+	if _, ok := submit["binary_data_base64"]; ok {
+		t.Fatal("unexpected binary")
+	}
+	run(ImageInput{Prompt: "x", N: 2, Binary: []string{"aaaa"}})
+	if _, ok := submit["binary_data_base64"]; !ok {
+		t.Fatal("missing binary_data_base64")
+	}
+	if _, ok := submit["image_urls"]; ok {
+		t.Fatal("unexpected image_urls")
+	}
+	if submit["force_single"] != false {
+		t.Fatalf("force_single %#v", submit["force_single"])
+	}
+	run(ImageInput{Prompt: "x", N: 1, ImageURLs: []string{"https://example.com/a.jpg"}, Binary: []string{"bbbb"}})
+	if _, ok := submit["image_urls"]; !ok {
+		t.Fatal("missing image_urls")
+	}
+	if _, ok := submit["binary_data_base64"]; !ok {
+		t.Fatal("missing binary_data_base64")
+	}
+}
+
 func TestSignVolcStable(t *testing.T) {
 	body := []byte(`{"req_key":"jimeng_t2i_v40"}`)
 	when := time.Date(2024, 1, 2, 3, 4, 5, 0, time.UTC)

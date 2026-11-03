@@ -30,7 +30,6 @@ type Channel struct {
 	CredentialRef string            `json:"-"`
 	Status        string            `json:"status"`
 	ExtraHeaders  map[string]string `json:"extra_headers,omitempty"`
-	ChannelType   string            `json:"channel_type"`
 	HealthPath    string            `json:"health_path,omitempty"`
 	TimeoutMs     int               `json:"timeout_ms,omitempty"`
 	BreakerPolicy json.RawMessage   `json:"breaker_policy,omitempty"`
@@ -68,7 +67,6 @@ type SnapshotRow struct {
 	BaseURL       string
 	CredentialRef string
 	ExtraHeaders  map[string]string
-	ChannelType   string
 	Weight        int
 	TimeoutMs     int
 	HealthPath    string
@@ -153,7 +151,7 @@ func (s *Store) Migrate() error {
 	return s.migrateColumns()
 }
 
-const channelColumns = `id, name, base_url, credential_ref, status, extra_headers, channel_type,
+const channelColumns = `id, name, base_url, credential_ref, status, extra_headers,
 		       health_path, timeout_ms, breaker_policy, provider_code, IFNULL(adapter, ''), created_at, updated_at`
 
 const routeJoinCols = `r.id, r.public_model, r.channel_id, c.name, c.status, r.upstream_model, r.status,
@@ -201,9 +199,9 @@ func (s *Store) CreateChannel(ch Channel) (int64, error) {
 		return 0, err
 	}
 	res, err := s.DB.Exec(`
-		INSERT INTO channel (name, base_url, credential_ref, status, extra_headers, channel_type, health_path, timeout_ms, breaker_policy, provider_code, adapter)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		ch.Name, ch.BaseURL, ch.CredentialRef, ch.Status, headers, ch.ChannelType, nullString(ch.HealthPath), nullInt(ch.TimeoutMs), breaker, nullString(ch.ProviderCode), nullString(ch.Adapter))
+		INSERT INTO channel (name, base_url, credential_ref, status, extra_headers, health_path, timeout_ms, breaker_policy, provider_code, adapter)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		ch.Name, ch.BaseURL, ch.CredentialRef, ch.Status, headers, nullString(ch.HealthPath), nullInt(ch.TimeoutMs), breaker, nullString(ch.ProviderCode), nullString(ch.Adapter))
 	if err != nil {
 		return 0, mapChannelInsertErr(err, ch.ProviderCode)
 	}
@@ -222,18 +220,18 @@ func (s *Store) UpdateChannel(ch Channel, updateCredential bool) error {
 	if updateCredential {
 		_, err = s.DB.Exec(`
 			UPDATE channel
-			SET name = ?, base_url = ?, credential_ref = ?, status = ?, extra_headers = ?, channel_type = ?,
+			SET name = ?, base_url = ?, credential_ref = ?, status = ?, extra_headers = ?,
 			    health_path = ?, timeout_ms = ?, breaker_policy = ?, adapter = ?
 			WHERE id = ?`,
-			ch.Name, ch.BaseURL, ch.CredentialRef, ch.Status, headers, ch.ChannelType,
+			ch.Name, ch.BaseURL, ch.CredentialRef, ch.Status, headers,
 			nullString(ch.HealthPath), nullInt(ch.TimeoutMs), breaker, nullString(ch.Adapter), ch.ID)
 	} else {
 		_, err = s.DB.Exec(`
 			UPDATE channel
-			SET name = ?, base_url = ?, status = ?, extra_headers = ?, channel_type = ?,
+			SET name = ?, base_url = ?, status = ?, extra_headers = ?,
 			    health_path = ?, timeout_ms = ?, breaker_policy = ?, adapter = ?
 			WHERE id = ?`,
-			ch.Name, ch.BaseURL, ch.Status, headers, ch.ChannelType,
+			ch.Name, ch.BaseURL, ch.Status, headers,
 			nullString(ch.HealthPath), nullInt(ch.TimeoutMs), breaker, nullString(ch.Adapter), ch.ID)
 	}
 	return err
@@ -422,7 +420,7 @@ func (s *Store) DeleteRoute(id int64) error {
 
 func (s *Store) LoadEnabledRoutes() ([]SnapshotRow, string, error) {
 	rows, err := s.DB.Query(`
-		SELECT r.public_model, r.channel_id, c.name, r.upstream_model, c.base_url, c.credential_ref, c.extra_headers, c.channel_type,
+		SELECT r.public_model, r.channel_id, c.name, r.upstream_model, c.base_url, c.credential_ref, c.extra_headers,
 		       r.weight, IFNULL(c.timeout_ms, 0), IFNULL(c.health_path, ''), c.breaker_policy,
 		       IFNULL(r.tenant_id, 0), r.cost_coef, IFNULL(c.adapter, ''), IFNULL(r.modality, 'chat')
 		FROM model_route r
@@ -440,7 +438,7 @@ func (s *Store) LoadEnabledRoutes() ([]SnapshotRow, string, error) {
 		var breaker sql.NullString
 		var coef sql.NullFloat64
 		if err := rows.Scan(
-			&row.PublicModel, &row.ChannelID, &row.ChannelName, &row.UpstreamModel, &row.BaseURL, &row.CredentialRef, &headers, &row.ChannelType,
+			&row.PublicModel, &row.ChannelID, &row.ChannelName, &row.UpstreamModel, &row.BaseURL, &row.CredentialRef, &headers,
 			&row.Weight, &row.TimeoutMs, &row.HealthPath, &breaker, &row.TenantID, &coef, &row.Adapter, &row.Modality,
 		); err != nil {
 			return nil, "", err
@@ -501,7 +499,7 @@ func scanChannel(sc scanner) (Channel, error) {
 	var breaker sql.NullString
 	var provider sql.NullString
 	err := sc.Scan(
-		&ch.ID, &ch.Name, &ch.BaseURL, &ch.CredentialRef, &ch.Status, &headers, &ch.ChannelType,
+		&ch.ID, &ch.Name, &ch.BaseURL, &ch.CredentialRef, &ch.Status, &headers,
 		&health, &timeout, &breaker, &provider, &ch.Adapter, &ch.CreatedAt, &ch.UpdatedAt,
 	)
 	if err != nil {
