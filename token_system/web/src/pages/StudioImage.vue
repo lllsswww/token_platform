@@ -1,26 +1,38 @@
 <template>
-  <div>
-    <p class="fee-banner">在线体验会对调用产生费用。<router-link to="/models">查看模型</router-link></p>
+  <div class="image-studio-page" @paste="onPaste">
+    <p v-if="showFeeBanner" class="fee-banner image-studio-fee">
+      <span>在线体验会对调用产生费用。<router-link to="/models">查看模型</router-link></span>
+      <button type="button" class="image-studio-fee-close" aria-label="关闭费用提示" @click="dismissFeeBanner">×</button>
+    </p>
     <div v-if="error" class="alert err">{{ error }}</div>
     <div class="image-studio">
       <aside class="image-studio-side">
+        <div v-if="balanceKnown" class="image-studio-balance">
+          <span>可用约 ¥{{ formatMoney(balanceTotal) }}</span>
+          <router-link v-if="canRecharge" to="/recharges">充值</router-link>
+        </div>
         <div class="param-row">
           <label>模型</label>
-          <select v-model="model">
+          <select v-model="model" @change="onModelChange">
             <option value="" disabled>选择模型</option>
             <option v-for="id in models" :key="id" :value="id" :disabled="unusable(id)">{{ modelLabel(id) }}</option>
           </select>
           <p v-if="!models.length" class="muted tiny">模型广场里还没有已启用的映射。</p>
           <p v-else class="muted tiny">名单与模型广场相同。填入 Key 后，这把 Key 不能调用的模型会标出来。</p>
+          <p v-if="keyChip" class="image-studio-chip">{{ keyChip }}</p>
+          <p v-if="unitPrice == null && model" class="muted tiny">当前模型未找到按张定价，生成时可能返回未定价。</p>
         </div>
         <div class="param-row">
           <label>API Key</label>
-          <input v-model="apiKey" type="password" autocomplete="off" placeholder="sk-…" @change="loadModels" />
+          <div class="image-studio-key">
+            <input v-model="apiKey" :type="showKey ? 'text' : 'password'" autocomplete="off" placeholder="sk-…" @change="loadModels" />
+            <button type="button" class="pwd-toggle" :aria-label="showKey ? '隐藏 Key' : '显示 Key'" :aria-pressed="showKey" @click="showKey = !showKey">{{ showKey ? '隐' : '显' }}</button>
+          </div>
         </div>
         <div class="param-row">
           <label>比例</label>
           <div class="ratio-row image-studio-ratios">
-            <button v-for="ratio in ratios" :key="ratio" type="button" :class="{ on: imageSize === ratio }" @click="imageSize = ratio">
+            <button v-for="ratio in ratios" :key="ratio" type="button" :class="{ on: imageSize === ratio }" @click="setSize(ratio)">
               <i class="image-studio-shape" :style="ratioBox(ratio)"></i>
               <span>{{ ratio }}</span>
             </button>
@@ -28,12 +40,13 @@
         </div>
         <div class="param-row">
           <label>张数</label>
-          <input v-model.number="imageCount" type="number" min="1" max="15" step="1" />
+          <input v-model.number="imageCount" type="number" min="1" max="15" step="1" @change="persistPrefs" />
+          <button class="btn link" type="button" @click="resetParams">重置参数</button>
         </div>
         <div class="param-row">
           <label>参考图</label>
           <label class="image-studio-drop" :class="{ over: dragOver }" @dragenter.prevent="dragOver = true" @dragover.prevent="dragOver = true" @dragleave.prevent="dragOver = false" @drop.prevent="onDrop">
-            拖拽图片到这里，或点击从电脑选择
+            拖拽、点击选择，或在页面内 Ctrl+V / ⌘V 粘贴
             <input class="image-studio-file" type="file" accept="image/jpeg,image/png" multiple @change="onPick" />
           </label>
           <div v-if="localRefs.length" class="image-studio-thumbs">
@@ -43,103 +56,263 @@
               <button v-else type="button" @click="removeRef(item)">移除</button>
             </div>
           </div>
-          <label class="image-studio-url-label">添加图片 URL</label>
-          <textarea v-model="referenceText" placeholder="每行一个 http 或 https 地址"></textarea>
+          <button class="btn link image-studio-url-toggle" type="button" @click="urlPanelOpen = !urlPanelOpen">{{ urlPanelOpen ? '收起链接' : '粘贴链接' }}</button>
+          <textarea v-if="urlPanelOpen" v-model="referenceText" placeholder="每行一个 http 或 https 地址"></textarea>
           <p v-if="refCount >= 6" class="muted tiny">超过 6 张时参考效果可能下降</p>
         </div>
       </aside>
 
       <section class="image-studio-stage">
-        <div ref="logEl" class="image-studio-log">
+        <div v-if="paramSummary" class="image-studio-summary" aria-live="polite">{{ paramSummary }}</div>
+        <div ref="logEl" class="image-studio-log" @scroll="onLogScroll">
           <div v-if="!turns.length" class="image-studio-empty">
-            <p>发送提示词后显示结果</p>
+            <p class="image-studio-empty-title">试试这些灵感</p>
+            <div class="image-studio-inspire">
+              <button v-for="card in inspireCards" :key="card.title" type="button" class="image-studio-inspire-card" :style="{ '--swatch': card.color }" @click="applyInspire(card)">
+                <span class="image-studio-inspire-swatch" aria-hidden="true"></span>
+                <strong>{{ card.title }}</strong>
+                <span>{{ card.prompt }}</span>
+              </button>
+            </div>
           </div>
-          <template v-for="turn in turns" :key="turn.id">
-            <div v-if="turn.role === 'user'" class="image-studio-bubble user">{{ turn.text }}</div>
-            <div v-else-if="turn.kind === 'images'" class="image-studio-bubble bot image-studio-reply">
-              <div class="image-studio-status-row">
-                <p class="image-studio-status">{{ turn.text }}</p>
-                <button v-if="turn.images.length > 1" class="btn secondary" type="button" @click="downloadEvery(turn)">下载全部</button>
+          <template v-for="(turn, ti) in turns" :key="turn.id">
+            <div v-if="turn.role === 'user'" class="image-studio-bubble user" :style="enterDelay(ti)">{{ turn.text }}</div>
+            <div v-else-if="turn.kind === 'images'" class="image-studio-bubble bot image-studio-reply" :style="enterDelay(ti)">
+              <div class="image-studio-meta">
+                <span>{{ turnMeta(turn) }}</span>
+                <span v-if="turn.status === 'done'" class="image-studio-save-tag" :class="{ warn: turn.savedCount < (turn.images?.length || 0) }">{{ saveLabel(turn) }}</span>
               </div>
-              <div class="image-studio-grid" :class="gridClass(turn.images.length)">
-                <div v-for="item in turn.images" :key="item.key" class="image-studio-cell" @click="preview = item.src">
-                  <img :src="item.src" alt="生成结果" @error="useUpstream(item)" />
-                  <button class="btn secondary" type="button" @click.stop="downloadOne(item)">下载</button>
+
+              <div v-if="turn.status === 'pending'" class="image-studio-pending">
+                <div class="image-studio-skeleton" :style="{ aspectRatio: ratioCss(turn.size || imageSize) }"></div>
+                <div class="image-studio-pending-bar">
+                  <span>{{ pendingLabel(turn) }}</span>
+                  <button class="btn secondary" type="button" @click="stopWait">停止等待</button>
                 </div>
               </div>
+
+              <template v-else-if="turn.status === 'error'">
+                <p class="image-studio-error-text">{{ turn.errorText }}</p>
+                <button class="btn secondary" type="button" @click="retryTurn(turn)">重试</button>
+              </template>
+
+              <template v-else>
+                <div class="image-studio-status-row">
+                  <span class="muted tiny">{{ turn.images?.length || 0 }} 张结果</span>
+                  <button v-if="(turn.images?.length || 0) > 1" class="btn secondary" type="button" @click="downloadEvery(turn)">下载全部</button>
+                </div>
+                <div class="image-studio-grid" :class="gridClass(turn.images.length)">
+                  <div
+                    v-for="(item, ii) in turn.images"
+                    :key="item.key"
+                    class="image-studio-cell"
+                    :style="{ animationDelay: `${ii * 80}ms` }"
+                    @click="openPreview(turn, ii)"
+                  >
+                    <img
+                      :src="item.src"
+                      alt="生成结果"
+                      :class="{ ready: item.ready }"
+                      @load="markReady(item)"
+                      @error="useUpstream(item)"
+                    />
+                    <button class="btn secondary" type="button" aria-label="下载图片" @click.stop="downloadOne(item)">下载</button>
+                  </div>
+                </div>
+                <div class="image-studio-actions">
+                  <button class="btn secondary" type="button" @click="downloadEvery(turn)">下载</button>
+                  <button class="btn secondary" type="button" @click="openPreview(turn, 0)">放大</button>
+                  <button class="btn secondary" type="button" @click="useAsReference(turn.images[0])">作参考图</button>
+                  <button class="btn secondary" type="button" @click="replayParams(turn)">同参数再生成</button>
+                  <button class="btn secondary" type="button" @click="removeTurn(turn)">移除</button>
+                </div>
+              </template>
             </div>
-            <div v-else class="image-studio-bubble bot">{{ turn.text }}</div>
           </template>
         </div>
-        <form class="image-studio-form" @submit.prevent="send">
-          <textarea v-model="prompt" placeholder="输入提示词…"></textarea>
+        <button v-if="showJumpLatest" class="image-studio-jump" type="button" @click="jumpLatest">↓ 回到最新</button>
+
+        <div class="image-studio-styles">
+          <button v-for="style in styleChips" :key="style.label" type="button" class="chip" @click="appendStyle(style.phrase)">{{ style.label }}</button>
+        </div>
+        <form class="image-studio-form" @submit.prevent="send()">
+          <textarea ref="promptEl" v-model="prompt" placeholder="输入提示词…" @keydown="onPromptKey"></textarea>
           <p class="image-studio-count">已输入 {{ promptCount }} / 800</p>
           <p v-if="promptCount > 800" class="image-studio-hint">提示词不超过 800 个字符</p>
           <p v-if="composerNote" class="muted tiny">{{ composerNote }}</p>
+          <p v-if="balanceWarn" class="image-studio-balance-warn">{{ balanceWarn }}</p>
           <div class="image-studio-send">
+            <span v-if="estimateLabel" class="image-studio-estimate">{{ estimateLabel }}</span>
             <button class="btn" type="submit" :disabled="sendDisabled">{{ sendLabel }}</button>
             <button v-if="loading" class="btn secondary" type="button" @click="stopWait">停止等待</button>
           </div>
         </form>
-        <p class="disclaimer">图像走 POST /v1/images/generations，按生成张数计费。需要已发布的按张价格。</p>
+        <details class="image-studio-help">
+          <summary>计费说明</summary>
+          <p>图像走 POST /v1/images/generations，按生成张数计费。需要已发布的按张价格。</p>
+        </details>
       </section>
 
       <aside class="image-studio-history">
         <p class="image-studio-history-title">历史生成记录</p>
+        <input v-model="historyQuery" class="image-studio-history-search" type="search" placeholder="搜索提示词" aria-label="搜索历史提示词" />
         <p v-if="historyNote" class="muted tiny">{{ historyNote }}</p>
         <div class="image-studio-strip">
-          <button v-for="item in history" :key="item.id" type="button" class="image-studio-card" @click="openHistory(item)">
-            <img v-if="item.cover" :src="item.cover" alt="" loading="lazy" />
-            <span>{{ item.prompt || '（无提示词）' }}</span>
-          </button>
+          <div
+            v-for="item in filteredHistory"
+            :key="item.id"
+            class="image-studio-card-wrap"
+            :class="{ on: activeHistoryId === item.id, pending: item.pending }"
+          >
+            <button type="button" class="image-studio-card" :class="{ on: activeHistoryId === item.id }" @click="openHistory(item)">
+              <span v-if="item.pending" class="image-studio-card-spin" aria-hidden="true"></span>
+              <img v-else-if="item.cover" :src="item.cover" alt="" loading="lazy" />
+              <span class="image-studio-card-body">
+                <span>{{ item.prompt || '（无提示词）' }}</span>
+                <span v-if="item.created_at" class="muted tiny">{{ relativeTime(item.created_at) }}</span>
+              </span>
+            </button>
+            <div v-if="!item.pending" class="image-studio-card-actions">
+              <button type="button" aria-label="复制提示词" @click.stop="copyPrompt(item)">复制</button>
+              <button type="button" aria-label="填入再生成" @click.stop="fillFromHistory(item)">填入</button>
+              <button v-if="item.cover" type="button" aria-label="下载封面" @click.stop="downloadCover(item)">下载</button>
+            </div>
+          </div>
         </div>
+        <button v-if="historyHasMore" class="btn secondary image-studio-history-more" type="button" :disabled="historyLoading" @click="loadMoreHistory">
+          {{ historyLoading ? '加载中…' : '加载更多' }}
+        </button>
       </aside>
     </div>
-    <div v-if="preview" class="image-studio-mask" @click.self="preview = ''">
-      <img :src="preview" alt="原图" />
+
+    <div v-if="preview" class="image-studio-mask" role="dialog" aria-modal="true" aria-label="图片预览" @click.self="closePreview">
+      <button type="button" class="image-studio-mask-nav prev" aria-label="上一张" :disabled="!previewHasPrev" @click="previewStep(-1)">‹</button>
+      <img :src="preview.src" alt="原图" />
+      <button type="button" class="image-studio-mask-nav next" aria-label="下一张" :disabled="!previewHasNext" @click="previewStep(1)">›</button>
+      <button type="button" class="image-studio-mask-close" aria-label="关闭预览" @click="closePreview">×</button>
     </div>
   </div>
 </template>
 
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { api } from '../api'
-import { loadMappedModelMeta } from '../mapped-models'
+import { hasCap } from '../auth'
+import { loadMappedModelMeta, loadMappedPrices } from '../mapped-models'
 import { loadGatewayModels, callImages, explainGatewayError, runeCount, imageRequestBody, downloadURL, downloadAllImages } from '../studio-call'
 
 const ratios = ['1:1', '3:2', '4:3', '16:9', '9:16', '3:4', '21:9']
 const maxBytes = 30 * 1024 * 1024
 const oneBytes = 15 * 1024 * 1024
+const prefsKey = 'studio_image_prefs'
+const feeDismissKey = 'studio_fee_banner_dismissed'
+const inspireCards = [
+  { title: '夏日街景', prompt: '夏天午后的城市街角，阳光透过树叶，胶片感，写实', color: '#f6d9a8' },
+  { title: '水墨山水', prompt: '远山薄雾，一叶扁舟，中国水墨画风格，留白', color: '#d9e2ec' },
+  { title: '赛博夜市', prompt: '霓虹灯夜市，雨后地面反光，赛博朋克，电影构图', color: '#d4c4ff' },
+  { title: '产品静物', prompt: '极简白色背景上的陶瓷杯，柔光，商业摄影', color: '#e8e6e1' },
+  { title: '动漫角色', prompt: '少年站在天台看晚霞，日系动漫风格，高清', color: '#f5c6d0' },
+  { title: '3D 小景', prompt: '等距视角的微型书房，柔和光照，3D 渲染', color: '#c9e7d8' },
+]
+const styleChips = [
+  { label: '写实', phrase: '，写实摄影风格' },
+  { label: '动漫', phrase: '，日系动漫风格' },
+  { label: '国风水墨', phrase: '，中国水墨画风格' },
+  { label: '3D', phrase: '，精致 3D 渲染' },
+]
+
 const route = useRoute()
 const apiKey = ref('')
+const showKey = ref(false)
 const models = ref([])
 const callable = ref(null)
 const model = ref('')
 const imageSize = ref('3:2')
 const imageCount = ref(1)
 const referenceText = ref('')
+const urlPanelOpen = ref(false)
 const localRefs = ref([])
 const prompt = ref('')
+const promptEl = ref(null)
 const loading = ref(false)
 const error = ref('')
 const composerNote = ref('')
 const turns = ref([])
 const logEl = ref(null)
+const stickToBottom = ref(true)
+const showJumpLatest = ref(false)
 const history = ref([])
 const historyNote = ref('')
-const preview = ref('')
+const historyQuery = ref('')
+const historyHasMore = ref(false)
+const historyLoading = ref(false)
+const activeHistoryId = ref('')
+const preview = ref(null)
 const dragOver = ref(false)
 const replaying = ref(false)
+const showFeeBanner = ref(localStorage.getItem(feeDismissKey) !== '1')
+const priceByModel = ref({})
+const balanceTotal = ref(0)
+const balanceKnown = ref(false)
+const canRecharge = computed(() => hasCap('recharge.read'))
 let abortCtrl = null
 let waitTimer = 0
 let waitGen = 0
+let suppressModelWatch = false
 
 const promptCount = computed(() => runeCount(prompt.value))
 const uploading = computed(() => localRefs.value.some((item) => item.status === 'uploading'))
 const refCount = computed(() => readyRefs().length + urlList().length)
 const sendDisabled = computed(() => loading.value || uploading.value || !model.value || promptCount.value > 800)
-const sendLabel = computed(() => (replaying.value ? '再次生成' : '发送'))
+const sendLabel = computed(() => (replaying.value ? '再次生成' : '生成'))
+const unitPrice = computed(() => {
+  const row = priceByModel.value[model.value]
+  if (!row) return null
+  const n = Number(row.unit_price)
+  return Number.isFinite(n) && n > 0 ? n : null
+})
+const estimateAmount = computed(() => {
+  if (unitPrice.value == null) return null
+  const n = Math.min(15, Math.max(1, Math.round(Number(imageCount.value) || 1)))
+  return unitPrice.value * n
+})
+const estimateLabel = computed(() => {
+  if (!model.value) return ''
+  if (unitPrice.value == null) return '未定价'
+  return `约 ¥${formatMoney(estimateAmount.value)}`
+})
+const balanceWarn = computed(() => {
+  if (!balanceKnown.value || estimateAmount.value == null) return ''
+  if (balanceTotal.value + 1e-9 >= estimateAmount.value) return ''
+  return '可用余额可能低于预估费用，仍可尝试生成（以网关校验为准）'
+})
+const paramSummary = computed(() => {
+  if (!model.value) return ''
+  const bits = [model.value, imageSize.value, `${Math.min(15, Math.max(1, Math.round(Number(imageCount.value) || 1)))}张`]
+  if (estimateLabel.value) bits.push(estimateLabel.value)
+  return bits.join(' · ')
+})
+const keyChip = computed(() => {
+  if (!apiKey.value.trim() || !callable.value) return ''
+  return `可调用 ${[...callable.value].filter((id) => models.value.includes(id)).length} 个图像模型`
+})
+const filteredHistory = computed(() => {
+  const q = historyQuery.value.trim().toLowerCase()
+  if (!q) return history.value
+  return history.value.filter((item) => String(item.prompt || '').toLowerCase().includes(q))
+})
+const previewHasPrev = computed(() => preview.value && preview.value.index > 0)
+const previewHasNext = computed(() => {
+  if (!preview.value) return false
+  return preview.value.index < (preview.value.images?.length || 0) - 1
+})
+
+function formatMoney(v) {
+  const n = Number(v)
+  if (!Number.isFinite(n)) return '—'
+  return n.toFixed(4).replace(/\.?0+$/, '') || '0'
+}
 
 function gridClass(n) {
   if (n <= 1) return 'cols-1'
@@ -147,15 +320,45 @@ function gridClass(n) {
   return 'cols-3'
 }
 
-function scrollLog() {
+function ratioCss(ratio) {
+  const [w, h] = String(ratio || '3:2').split(':').map(Number)
+  if (!w || !h) return '3 / 2'
+  return `${w} / ${h}`
+}
+
+function enterDelay(i) {
+  return { animationDelay: `${Math.min(i, 8) * 80}ms` }
+}
+
+function onLogScroll() {
+  const el = logEl.value
+  if (!el) return
+  const gap = el.scrollHeight - el.scrollTop - el.clientHeight
+  stickToBottom.value = gap < 80
+  showJumpLatest.value = gap >= 120
+}
+
+function scrollLog(force) {
   nextTick(() => {
     const el = logEl.value
-    if (el) el.scrollTop = el.scrollHeight
+    if (!el) return
+    if (force || stickToBottom.value) {
+      el.scrollTop = el.scrollHeight
+      showJumpLatest.value = false
+      stickToBottom.value = true
+    } else {
+      showJumpLatest.value = true
+    }
   })
 }
 
+function jumpLatest() {
+  stickToBottom.value = true
+  scrollLog(true)
+}
+
 function pushTurn(turn) {
-  const row = { id: crypto.randomUUID(), images: [], ...turn }
+  const row = { id: crypto.randomUUID(), images: [], status: 'done', ...turn }
   turns.value = [...turns.value, row]
   scrollLog()
   return row.id
@@ -163,7 +366,7 @@ function pushTurn(turn) {
 
 function patchTurn(id, fields) {
   const row = turns.value.find((item) => item.id === id)
-  if (!row || Object.keys(fields).every((key) => row[key] === fields[key])) return
+  if (!row) return
   turns.value = turns.value.map((item) => (item.id === id ? { ...item, ...fields } : item))
   scrollLog()
 }
@@ -183,13 +386,65 @@ function modelLabel(id) {
   return unusable(id) ? `${id}（当前 Key 不可调用）` : id
 }
 
+function readPrefs() {
+  try {
+    return JSON.parse(localStorage.getItem(prefsKey) || '{}') || {}
+  } catch {
+    return {}
+  }
+}
+
+function persistPrefs() {
+  const cur = readPrefs()
+  const byModel = { ...(cur.byModel || {}) }
+  if (model.value) {
+    byModel[model.value] = {
+      size: imageSize.value,
+      n: Math.min(15, Math.max(1, Math.round(Number(imageCount.value) || 1))),
+    }
+  }
+  localStorage.setItem(prefsKey, JSON.stringify({ lastModel: model.value || cur.lastModel || '', byModel }))
+}
+
+function applyPrefsFor(id) {
+  const cur = readPrefs()
+  const row = cur.byModel?.[id]
+  if (!row) return
+  if (ratios.includes(row.size)) imageSize.value = row.size
+  if (row.n) imageCount.value = row.n
+}
+
+function setSize(ratio) {
+  imageSize.value = ratio
+  persistPrefs()
+}
+
+function resetParams() {
+  imageSize.value = '3:2'
+  imageCount.value = 1
+  persistPrefs()
+}
+
+function onModelChange() {
+  applyPrefsFor(model.value)
+  persistPrefs()
+}
+
 function pickModel() {
-  const prefer = String(route.query.model || model.value || '')
+  const prefs = readPrefs()
+  const prefer = String(route.query.model || model.value || prefs.lastModel || '')
   if (prefer && models.value.includes(prefer) && !unusable(prefer)) {
+    suppressModelWatch = true
     model.value = prefer
+    applyPrefsFor(prefer)
+    suppressModelWatch = false
     return
   }
-  model.value = models.value.find((id) => !unusable(id)) || ''
+  const next = models.value.find((id) => !unusable(id)) || ''
+  suppressModelWatch = true
+  model.value = next
+  if (next) applyPrefsFor(next)
+  suppressModelWatch = false
 }
 
 async function loadModels() {
@@ -214,6 +469,54 @@ async function loadModels() {
   pickModel()
 }
 
+async function loadPrices() {
+  try {
+    const rows = await loadMappedPrices()
+    const map = {}
+    for (const row of rows || []) {
+      const id = String(row.public_model || '').trim()
+      if (!id) continue
+      if (String(row.bill_unit || '') === 'image' && Number(row.unit_price) > 0) map[id] = row
+    }
+    priceByModel.value = map
+  } catch {
+    priceByModel.value = {}
+  }
+}
+
+function usableGift(row) {
+  if (!row || row.kind !== 'gift' || row.status !== 'active') return 0
+  const n = Number(row.remaining)
+  if (!Number.isFinite(n) || n <= 0) return 0
+  if (row.expire_at) {
+    const t = new Date(row.expire_at).getTime()
+    if (!Number.isNaN(t) && t <= Date.now()) return 0
+  }
+  return n
+}
+
+async function loadBalance() {
+  balanceKnown.value = false
+  let total = 0
+  let ok = false
+  if (hasCap('account.read')) {
+    try {
+      const data = await api.listAccounts()
+      total += (data.items || []).reduce((n, a) => n + (Number(a.spendable) || 0), 0)
+      ok = true
+    } catch { /* ignore */ }
+  }
+  if (hasCap('credit.read')) {
+    try {
+      const data = await api.listCredits()
+      total += (data.items || []).reduce((n, row) => n + usableGift(row), 0)
+      ok = true
+    } catch { /* ignore */ }
+  }
+  balanceTotal.value = total
+  balanceKnown.value = ok
+}
+
 function urlList() {
   return referenceText.value.split(/\n/).map((item) => item.trim()).filter(Boolean)
 }
@@ -224,6 +527,11 @@ function readyRefs() {
 
 function fail(msg) {
   error.value = msg
+}
+
+function dismissFeeBanner() {
+  showFeeBanner.value = false
+  localStorage.setItem(feeDismissKey, '1')
 }
 
 function knownUploadMessage(err) {
@@ -307,6 +615,21 @@ function onPick(ev) {
   ev.target.value = ''
 }
 
+async function onPaste(ev) {
+  const items = ev.clipboardData?.items
+  if (!items?.length) return
+  const files = []
+  for (const item of items) {
+    if (item.kind === 'file' && /^image\//.test(item.type)) {
+      const file = item.getAsFile()
+      if (file) files.push(file)
+    }
+  }
+  if (!files.length) return
+  ev.preventDefault()
+  await addFiles(files)
+}
+
 async function removeRef(item) {
   if (item.id && item.status === 'ok') {
     try {
@@ -341,17 +664,44 @@ function stopWaitClock() {
   }
 }
 
-function startWaitClock(progressID) {
+function formatElapsed(ms) {
+  const sec = Math.max(0, Math.floor(ms / 1000))
+  const m = String(Math.floor(sec / 60)).padStart(2, '0')
+  const s = String(sec % 60).padStart(2, '0')
+  return `${m}:${s}`
+}
+
+function startWaitClock(turnID, started) {
   stopWaitClock()
   const gen = waitGen
-  const started = Date.now()
-  patchTurn(progressID, { text: '图片生成中' })
+  patchTurn(turnID, { elapsedMs: 0, waitHint: '' })
   waitTimer = setInterval(() => {
     if (gen !== waitGen) return
     const elapsed = Date.now() - started
-    if (elapsed >= 90000) patchTurn(progressID, { text: '图片生成中，耗时较长，请不要关闭页面' })
-    else if (elapsed >= 20000) patchTurn(progressID, { text: '图片生成中，通常还需要一些时间，请稍候' })
+    let waitHint = ''
+    if (elapsed >= 90000) waitHint = '耗时较长，请不要关闭页面'
+    else if (elapsed >= 20000) waitHint = '通常还需要一些时间，请稍候'
+    patchTurn(turnID, { elapsedMs: elapsed, waitHint })
   }, 400)
+}
+
+function pendingLabel(turn) {
+  const clock = formatElapsed(turn.elapsedMs || 0)
+  return turn.waitHint ? `生成中 ${clock} · ${turn.waitHint}` : `生成中 ${clock}`
+}
+
+function turnMeta(turn) {
+  const bits = [turn.model, turn.size, turn.n ? `${turn.n}张` : ''].filter(Boolean)
+  if (turn.status === 'done' && turn.elapsedMs != null) bits.push(`用时 ${(turn.elapsedMs / 1000).toFixed(1)}s`)
+  return bits.join(' · ')
+}
+
+function saveLabel(turn) {
+  const n = turn.images?.length || 0
+  const m = turn.savedCount || 0
+  if (m === n && m > 0) return '已入历史'
+  if (m > 0) return `${m}/${n} 已保存，其余请先下载`
+  return '未保存请下载'
 }
 
 function resultItem(fields) {
@@ -364,11 +714,19 @@ function resultItem(fields) {
     saved: !!fields.saved,
     taskID: fields.taskID || '',
     filename: fields.filename || `image-${fields.index}`,
+    ready: false,
   }
 }
 
+function markReady(item) {
+  item.ready = true
+}
+
 function useUpstream(item) {
-  if (item.upstream && item.src !== item.upstream) item.src = item.upstream
+  if (item.upstream && item.src !== item.upstream) {
+    item.src = item.upstream
+    item.ready = false
+  }
 }
 
 async function probeSaved(taskID, index) {
@@ -380,7 +738,11 @@ async function probeSaved(taskID, index) {
   }
 }
 
-async function presentResult(data, asked, size, n) {
+function removeLocalHistory(localID) {
+  history.value = history.value.filter((item) => item.id !== localID)
+}
+
+async function presentResult(data, asked, size, n, localHistoryID) {
   const urls = (data?.data || []).map((item) => item?.url).filter(Boolean)
   const taskID = data?.task_id || ''
   const items = []
@@ -415,6 +777,7 @@ async function presentResult(data, asked, size, n) {
     }
   }
   const saved = items.filter((item) => item.saved)
+  if (localHistoryID) removeLocalHistory(localHistoryID)
   if (taskID && saved.length) {
     history.value = [{
       id: taskID,
@@ -424,18 +787,11 @@ async function presentResult(data, asked, size, n) {
       created_at: new Date().toISOString(),
       cover: api.studioImageFileURL(taskID, saved[0].index),
       files: saved.map((item) => ({ index: item.index })),
-    }, ...history.value.filter((item) => item.id !== taskID)]
+    }, ...history.value.filter((item) => item.id !== taskID && item.id !== localHistoryID)]
     historyNote.value = ''
+    activeHistoryId.value = taskID
   }
-  return { total: urls.length, saved: saved.length, items }
-}
-
-function successStatus(shown) {
-  const n = shown.total
-  const m = shown.saved
-  if (m === n && m > 0) return `已生成 ${n} 张，并已保存到历史记录`
-  if (m > 0) return `已生成 ${n} 张。其中 ${m} 张已保存到历史记录，其余请先下载`
-  return `已生成 ${n} 张。历史保存失败，请先下载`
+  return { total: urls.length, saved: saved.length, items, taskID }
 }
 
 function clearReferences() {
@@ -446,13 +802,14 @@ function clearReferences() {
   referenceText.value = ''
 }
 
-async function send() {
+async function send(opts = {}) {
   const key = apiKey.value.trim()
   if (!key) return fail('请填写 API Key')
-  if (!model.value) return fail('请选择模型。')
-  if (unusable(model.value)) return fail('当前 Key 不能调用这个模型。')
-  const asked = prompt.value
-  if (!asked.trim()) return fail('请输入提示词')
+  const askedModel = opts.model || model.value
+  if (!askedModel) return fail('请选择模型。')
+  if (unusable(askedModel)) return fail('当前 Key 不能调用这个模型。')
+  const asked = opts.prompt != null ? opts.prompt : prompt.value
+  if (!String(asked).trim()) return fail('请输入提示词')
   if (runeCount(asked) > 800) return fail('提示词不超过 800 个字符')
   if (uploading.value) return fail('参考图上传中')
   const urls = urlList()
@@ -460,25 +817,57 @@ async function send() {
   if (urlError) return fail(urlError)
   const ids = localRefs.value.filter((item) => item.status === 'ok' && item.id).map((item) => item.id)
   if (ids.length + urls.length > 10) return fail('参考图最多 10 张')
-  const n = Math.min(15, Math.max(1, Math.round(Number(imageCount.value) || 1)))
+  const askedSize = opts.size || imageSize.value
+  const n = Math.min(15, Math.max(1, Math.round(Number(opts.n ?? imageCount.value) || 1)))
   if (n + ids.length + urls.length > 15) return fail('参考图与生成张数合计不能超过 15 张')
   const total = localRefs.value.filter((item) => item.status === 'ok').reduce((sum, item) => sum + (item.size || 0), 0)
   if (total > maxBytes) return fail('参考图合计不能超过 30 MB')
 
+  if (balanceKnown.value && estimateAmount.value != null && balanceTotal.value < estimateAmount.value) {
+    const ok = window.confirm('可用余额可能低于本次预估费用，仍要继续生成吗？')
+    if (!ok) return
+  }
+
   loading.value = true
   error.value = ''
   composerNote.value = ''
-  const askedSize = imageSize.value
-  pushTurn({ role: 'user', kind: 'text', text: asked })
-  const progressID = pushTurn({ role: 'assistant', kind: 'progress', text: '图片生成中' })
+  stickToBottom.value = true
+
+  if (!opts.skipUserBubble) {
+    pushTurn({ role: 'user', kind: 'text', text: asked })
+  }
+
+  const started = Date.now()
+  const turnID = pushTurn({
+    role: 'assistant',
+    kind: 'images',
+    status: 'pending',
+    model: askedModel,
+    size: askedSize,
+    n,
+    prompt: asked,
+    startedAt: started,
+    elapsedMs: 0,
+    images: [],
+  })
+  const localHistoryID = `local-${crypto.randomUUID()}`
+  history.value = [{
+    id: localHistoryID,
+    pending: true,
+    prompt: String(asked).trim(),
+    created_at: new Date().toISOString(),
+  }, ...history.value]
+  historyNote.value = ''
+  activeHistoryId.value = localHistoryID
+
   abortCtrl = new AbortController()
-  startWaitClock(progressID)
+  startWaitClock(turnID, started)
   try {
     const res = await callImages({
       apiKey: key,
       signal: abortCtrl.signal,
       body: imageRequestBody({
-        model: model.value,
+        model: askedModel,
         prompt: asked,
         n,
         size: askedSize,
@@ -489,23 +878,33 @@ async function send() {
     if (!res.ok) {
       const msg = `生成失败：${explainGatewayError(res.data, res.raw)}`
       stopWaitClock()
-      patchTurn(progressID, { text: msg })
+      removeLocalHistory(localHistoryID)
+      patchTurn(turnID, { status: 'error', errorText: msg, elapsedMs: Date.now() - started })
       fail(msg)
       return
     }
-    const shown = await presentResult(res.data, asked, askedSize, n)
-    prompt.value = ''
+    const shown = await presentResult(res.data, asked, askedSize, n, localHistoryID)
+    if (!opts.keepPrompt) prompt.value = ''
     replaying.value = false
     clearReferences()
     error.value = ''
     stopWaitClock()
-    pushTurn({ role: 'assistant', kind: 'images', text: successStatus(shown), images: shown.items })
+    patchTurn(turnID, {
+      status: 'done',
+      images: shown.items,
+      savedCount: shown.saved,
+      taskID: shown.taskID,
+      elapsedMs: Date.now() - started,
+      waitHint: '',
+    })
+    loadBalance()
   } catch (e) {
     stopWaitClock()
+    removeLocalHistory(localHistoryID)
     const msg = e?.name === 'AbortError'
       ? '已停止等待。若上游已经受理，本次仍可能计费'
       : `生成失败：${e.message || '请求失败'}`
-    patchTurn(progressID, { text: msg })
+    patchTurn(turnID, { status: 'error', errorText: msg, elapsedMs: Date.now() - started })
     fail(msg)
   } finally {
     stopWaitClock()
@@ -516,6 +915,39 @@ async function send() {
 
 function stopWait() {
   abortCtrl?.abort()
+}
+
+function retryTurn(turn) {
+  if (loading.value) return
+  send({
+    prompt: turn.prompt,
+    model: turn.model,
+    size: turn.size,
+    n: turn.n,
+    skipUserBubble: false,
+  })
+}
+
+function replayParams(turn) {
+  prompt.value = turn.prompt || ''
+  if (turn.model && models.value.includes(turn.model)) model.value = turn.model
+  if (ratios.includes(turn.size)) imageSize.value = turn.size
+  if (turn.n) imageCount.value = turn.n
+  replaying.value = true
+  persistPrefs()
+  nextTick(() => promptEl.value?.focus())
+}
+
+function removeTurn(turn) {
+  const idx = turns.value.findIndex((item) => item.id === turn.id)
+  if (idx < 0) return
+  const next = [...turns.value]
+  next.splice(idx, 1)
+  if (idx > 0 && next[idx - 1]?.role === 'user' && next[idx - 1]?.text === turn.prompt) {
+    next.splice(idx - 1, 1)
+  }
+  turns.value = next
+  if (preview.value?.turnId === turn.id) closePreview()
 }
 
 async function downloadOne(item) {
@@ -544,11 +976,139 @@ async function downloadEvery(turn) {
   }
 }
 
-function openHistory(item) {
+async function useAsReference(item) {
+  if (!item) return
+  if (refCount.value >= 10) return fail('参考图最多 10 张')
+  const publicUrl = item.upstream && /^https?:\/\//i.test(item.upstream)
+    ? item.upstream
+    : (/^https?:\/\//i.test(item.src) ? item.src : '')
+  if (publicUrl) {
+    const rows = urlList()
+    if (!rows.includes(publicUrl)) referenceText.value = [...rows, publicUrl].join('\n')
+    urlPanelOpen.value = true
+    composerNote.value = '已加入参考图链接'
+    return
+  }
+  try {
+    composerNote.value = '参考图上传中'
+    const res = await fetch(item.src, { credentials: 'include' })
+    if (!res.ok) throw new Error('fetch failed')
+    const blob = await res.blob()
+    const ext = (blob.type || '').includes('png') ? 'png' : 'jpg'
+    const file = new File([blob], `${item.filename || 'ref'}.${ext}`, { type: blob.type || 'image/jpeg' })
+    await addFiles([file])
+  } catch {
+    fail('无法把该结果设为参考图，请改用公网 URL 或重新上传')
+  }
+}
+
+function openPreview(turn, index) {
+  if (!turn?.images?.length) return
+  const i = Math.max(0, Math.min(index, turn.images.length - 1))
+  preview.value = {
+    turnId: turn.id,
+    index: i,
+    images: turn.images,
+    src: turn.images[i].src,
+  }
+}
+
+function closePreview() {
+  preview.value = null
+}
+
+function previewStep(delta) {
+  if (!preview.value) return
+  const next = preview.value.index + delta
+  if (next < 0 || next >= preview.value.images.length) return
+  preview.value = {
+    ...preview.value,
+    index: next,
+    src: preview.value.images[next].src,
+  }
+}
+
+function onPreviewKey(ev) {
+  if (!preview.value) return
+  if (ev.key === 'Escape') {
+    ev.preventDefault()
+    closePreview()
+  } else if (ev.key === 'ArrowLeft') {
+    ev.preventDefault()
+    previewStep(-1)
+  } else if (ev.key === 'ArrowRight') {
+    ev.preventDefault()
+    previewStep(1)
+  }
+}
+
+function onPromptKey(ev) {
+  if ((ev.ctrlKey || ev.metaKey) && ev.key === 'Enter') {
+    ev.preventDefault()
+    if (!sendDisabled.value) send()
+  }
+}
+
+function applyInspire(card) {
+  prompt.value = card.prompt
+  replaying.value = false
+  nextTick(() => promptEl.value?.focus())
+}
+
+function appendStyle(phrase) {
+  const next = `${prompt.value || ''}${phrase}`
+  if (runeCount(next) > 800) {
+    fail('提示词不超过 800 个字符')
+    return
+  }
+  prompt.value = next
+  nextTick(() => promptEl.value?.focus())
+}
+
+function relativeTime(raw) {
+  const t = Date.parse(raw)
+  if (!Number.isFinite(t)) return ''
+  const diff = Math.max(0, Date.now() - t)
+  if (diff < 60000) return '刚刚'
+  if (diff < 3600000) return `${Math.floor(diff / 60000)} 分钟前`
+  if (diff < 86400000) return `${Math.floor(diff / 3600000)} 小时前`
+  if (diff < 86400000 * 7) return `${Math.floor(diff / 86400000)} 天前`
+  return new Date(t).toLocaleString()
+}
+
+function fillFromHistory(item) {
+  if (item.pending) return
   prompt.value = item.prompt || ''
   if (ratios.includes(item.size)) imageSize.value = item.size
   if (item.n) imageCount.value = item.n
   replaying.value = true
+  activeHistoryId.value = item.id
+  persistPrefs()
+  nextTick(() => promptEl.value?.focus())
+}
+
+async function copyPrompt(item) {
+  try {
+    await navigator.clipboard.writeText(item.prompt || '')
+    composerNote.value = '已复制提示词'
+  } catch {
+    fail('复制失败')
+  }
+}
+
+async function downloadCover(item) {
+  const index = item.files?.[0]?.index ?? 0
+  try {
+    await downloadURL(api.studioImageFileURL(item.id, index, true), `image-${item.id}-${index}`)
+  } catch {
+    fail('下载失败，请稍后重试')
+  }
+}
+
+function openHistory(item) {
+  if (item.pending) return
+  activeHistoryId.value = item.id
+  fillFromHistory(item)
   error.value = ''
   composerNote.value = ''
   const images = (item.files || []).map((file) => resultItem({
@@ -559,39 +1119,83 @@ function openHistory(item) {
     taskID: item.id,
     filename: `image-${item.id}-${file.index}`,
   }))
-  if (turns.value.some((turn) => turn.historyID === item.id)) return
+  if (turns.value.some((turn) => turn.historyID === item.id)) {
+    scrollLog(true)
+    return
+  }
   if (item.prompt) pushTurn({ role: 'user', kind: 'text', text: item.prompt, historyID: item.id })
   if (!images.length) return
   pushTurn({
     role: 'assistant',
     kind: 'images',
+    status: 'done',
     historyID: item.id,
-    text: `已生成 ${images.length} 张，并已保存到历史记录`,
+    model: item.public_model || model.value,
+    size: item.size,
+    n: item.n || images.length,
+    prompt: item.prompt,
+    savedCount: images.length,
+    elapsedMs: null,
     images,
   })
 }
 
-async function loadHistory() {
+async function loadHistory(append) {
   historyNote.value = ''
+  historyLoading.value = true
   try {
-    const data = await api.listStudioImages({ limit: 30 })
-    history.value = data?.data || []
-    historyNote.value = history.value.length ? '' : '还没有生成记录。生成完成后会自动出现在这里'
+    const params = { limit: 30 }
+    if (append && history.value.length) {
+      const last = [...history.value].reverse().find((item) => !item.pending)
+      if (last?.created_at && last?.id) {
+        params.before_created_at = last.created_at
+        params.before_id = last.id
+      }
+    }
+    const data = await api.listStudioImages(params)
+    const rows = data?.data || []
+    if (append) {
+      const seen = new Set(history.value.map((item) => item.id))
+      history.value = [...history.value, ...rows.filter((row) => !seen.has(row.id))]
+    } else {
+      const pending = history.value.filter((item) => item.pending)
+      history.value = [...pending, ...rows]
+    }
+    historyHasMore.value = rows.length >= 30
+    historyNote.value = history.value.filter((item) => !item.pending).length
+      ? ''
+      : '还没有生成记录。生成完成后会自动出现在这里'
   } catch {
-    historyNote.value = '历史记录暂时无法加载'
+    if (!append) historyNote.value = '历史记录暂时无法加载'
+  } finally {
+    historyLoading.value = false
   }
 }
+
+function loadMoreHistory() {
+  loadHistory(true)
+}
+
+watch(model, () => {
+  if (suppressModelWatch) return
+  applyPrefsFor(model.value)
+  persistPrefs()
+})
 
 onMounted(() => {
   apiKey.value = sessionStorage.getItem('playground_key') || ''
   if (route.query.model) model.value = String(route.query.model)
   loadModels()
-  loadHistory()
+  loadHistory(false)
+  loadPrices()
+  loadBalance()
+  window.addEventListener('keydown', onPreviewKey)
 })
 
 onBeforeUnmount(() => {
   stopWaitClock()
   abortCtrl?.abort()
+  window.removeEventListener('keydown', onPreviewKey)
   for (const item of localRefs.value) {
     if (item.preview && String(item.preview).startsWith('blob:')) URL.revokeObjectURL(item.preview)
   }
