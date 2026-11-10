@@ -310,6 +310,11 @@ func (s *Server) Engine() *gin.Engine {
 		priv.DELETE("/studio/references/:id", s.requireCap("playground.execute"), s.requireTenantAudience(), s.deleteStudioReference)
 		priv.GET("/studio/images", s.requireCap("playground.execute"), s.requireTenantAudience(), s.listStudioImages)
 		priv.GET("/studio/images/:id/files/:index", s.requireCap("playground.execute"), s.requireTenantAudience(), s.getStudioImageFile)
+		priv.GET("/studio/conversations", s.requireCap("playground.execute"), s.requireTenantAudience(), s.listStudioConversations)
+		priv.POST("/studio/conversations", s.requireCap("playground.execute"), s.requireTenantAudience(), s.createStudioConversation)
+		priv.GET("/studio/conversations/:id", s.requireCap("playground.execute"), s.requireTenantAudience(), s.getStudioConversation)
+		priv.PUT("/studio/conversations/:id", s.requireCap("playground.execute"), s.requireTenantAudience(), s.updateStudioConversation)
+		priv.DELETE("/studio/conversations/:id", s.requireCap("playground.execute"), s.requireTenantAudience(), s.deleteStudioConversation)
 
 		priv.GET("/tools", s.requireCap("tool.read"), s.listTools)
 		priv.POST("/tools", s.requireCap("tool.write"), s.requirePlatformAudience(), s.createTool)

@@ -36,8 +36,8 @@ async function callGateway({ apiKey, path, method, body, signal }) {
   }
 }
 
-export function callChat({ apiKey, body }) {
-  return callGateway({ apiKey, path: '/v1/chat/completions', body })
+export function callChat({ apiKey, body, signal }) {
+  return callGateway({ apiKey, path: '/v1/chat/completions', body, signal })
 }
 
 export function callImages({ apiKey, body, signal }) {

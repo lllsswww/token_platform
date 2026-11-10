@@ -2,16 +2,30 @@
   <section class="auth-stage">
     <div class="auth-aside">
       <p class="eyebrow">{{ portalEntry ? '客户门户' : '管理控制台' }}</p>
-      <h1>{{ portalEntry ? '个人和组织用同一个手机号入口' : '把每一次请求关进闸门' }}</h1>
-      <p class="lead">{{ portalEntry ? '已注册可用验证码或密码登录。系统发现号码未注册时，进入注册页。' : '鉴权、限流、配额、校验、审核，再转发。' }}</p>
-      <ol v-if="!portalEntry" class="auth-steps">
-        <li>鉴权</li>
-        <li>限流</li>
-        <li>配额</li>
-        <li>校验</li>
-        <li>审核</li>
-        <li>转发</li>
-      </ol>
+      <template v-if="portalEntry">
+        <h1>自助选购算力与模型服务</h1>
+        <p class="lead">个人开发者和企业客户的自助入口：选购 GPU、存储、网络资源，签发 API 密钥调用模型，充值、查用量、看账单、开发票都在这里。</p>
+        <ul class="auth-steps">
+          <li>商品选购</li>
+          <li>模型调用</li>
+          <li>API 密钥</li>
+          <li>资源管理</li>
+          <li>充值账单</li>
+          <li>发票开具</li>
+        </ul>
+      </template>
+      <template v-else>
+        <h1>管好平台的供给、规则与账目</h1>
+        <p class="lead">平台管理员、运营和运维的工作台：接入模型渠道与算力资源，定价上架商品，配置准入策略，核对计费账目，盯住健康、告警与审计。</p>
+        <ul class="auth-steps">
+          <li>渠道接入</li>
+          <li>商品定价</li>
+          <li>准入策略</li>
+          <li>算力调度</li>
+          <li>计费对账</li>
+          <li>观测审计</li>
+        </ul>
+      </template>
     </div>
     <section class="auth-card">
       <div class="brand-block auth-brand">
@@ -216,17 +230,26 @@
           <button type="button" class="auth-link" @click="goView('login')">换一个手机号</button>
         </template>
         <template v-if="view === 'login' || view === 'employee' || view === 'sms' || view === 'password'">
+          <p v-if="view === 'login' && portalEntry" class="auth-quiet">未注册的手机号会自动进入注册</p>
           <p class="auth-quiet">刷新或重新打开页面后需要重新登录</p>
-          <p v-if="!portalEntry" class="auth-quiet">忘记密码请联系平台管理员</p>
+          <p v-if="!portalEntry" class="auth-quiet">仅限平台内部账号，忘记密码请联系平台管理员</p>
           <p v-else-if="view !== 'employee'" class="auth-quiet">忘记密码时改用手机验证码登录</p>
           <button type="button" class="auth-link" @click="helpOpen = !helpOpen">{{ helpOpen ? '收起' : '登录遇到困难' }}</button>
         </template>
       </div>
       <div v-if="helpOpen && (view === 'login' || view === 'employee' || view === 'sms' || view === 'password')" class="auth-help">
-        <p>未注册的手机号会进入注册页，注册后是普通账号。企业管理员要在登录后申请，审核通过才会授予。</p>
-        <p>登录可以用验证码，也可以用密码。控制台仍使用管理员创建的账号。</p>
-        <p>企业邮箱走员工加入。员工加入后需管理员启用。</p>
-        <p>调用模型使用已签发的 sk- Key，不在这个页面登录。</p>
+        <template v-if="portalEntry">
+          <p>未注册的手机号会进入注册页，注册后是普通账号。需要企业身份时，登录后提交企业认证，审核通过即成为企业管理员。</p>
+          <p>登录可以用验证码，也可以用密码。忘记密码时改用验证码登录。</p>
+          <p>企业员工用企业邮箱走员工登录，加入后需企业管理员启用。</p>
+          <p>调用模型使用已签发的 sk- Key，不在这个页面登录。</p>
+        </template>
+        <template v-else>
+          <p>这里只接受平台管理员创建的内部账号，包括管理员、运营和运维。</p>
+          <p>客户账号请从客户门户登录，在这里会被拒绝。</p>
+          <p>密码连续输错会锁定 15 分钟。忘记密码或账号被停用，请联系平台管理员处理。</p>
+          <p>平台接入了企业身份源时，可以用上方的单点登录。</p>
+        </template>
       </div>
     </section>
   </section>
@@ -314,7 +337,7 @@ const view = computed(() => {
   if (raw === 'sms' || raw === 'password' || raw === 'employee' || raw === 'join') return raw
   return 'login'
 })
-const title = computed(() => titles[view.value] || '登录账号')
+const title = computed(() => (portalEntry.value ? titles[view.value] : '登录控制台') || '登录账号')
 const loginName = computed({
   get() {
     return view.value === 'password' ? phone.value : name.value

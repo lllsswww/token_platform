@@ -197,7 +197,35 @@ func (s *Store) migrateColumns() error {
 	if err := s.dropChannelType(); err != nil {
 		return err
 	}
+	if err := s.ensureStudioConversationTable(); err != nil {
+		return err
+	}
 	return s.relaxKBPublicModel()
+}
+
+func (s *Store) ensureStudioConversationTable() error {
+	ok, err := s.hasTable("studio_conversation")
+	if err != nil || ok {
+		return err
+	}
+	_, err = s.DB.Exec(`
+		CREATE TABLE IF NOT EXISTS studio_conversation (
+		  id VARCHAR(64) PRIMARY KEY,
+		  tenant_id BIGINT NOT NULL,
+		  user_id BIGINT NOT NULL,
+		  title VARCHAR(191) NOT NULL DEFAULT '',
+		  status VARCHAR(16) NOT NULL DEFAULT 'active',
+		  turns_json JSON NULL,
+		  settings_json JSON NULL,
+		  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+		  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+		  INDEX idx_studio_conv_tenant_user (tenant_id, user_id, updated_at),
+		  INDEX idx_studio_conv_status (status, updated_at)
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`)
+	if err != nil {
+		return fmt.Errorf("migrate studio_conversation: %w", err)
+	}
+	return nil
 }
 
 func (s *Store) dropChannelType() error {

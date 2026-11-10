@@ -588,6 +588,15 @@ func TestMixedBillingSettlementColumns(t *testing.T) {
 			t.Fatalf("media_task missing %s", col)
 		}
 	}
+	conv := tableDDL(schemaSQL, "studio_conversation")
+	if conv == "" {
+		t.Fatal("studio_conversation missing")
+	}
+	for _, col := range []string{"tenant_id", "user_id", "title", "turns_json", "settings_json", "updated_at"} {
+		if !strings.Contains(conv, col) {
+			t.Fatalf("studio_conversation missing %s", col)
+		}
+	}
 	for _, name := range []string{"billing_adjustment", "upstream_cost", "cost_bill", "invoice_profile", "invoice", "invoice_line", "recon_ticket"} {
 		if tableDDL(schemaSQL, name) == "" {
 			t.Fatalf("%s missing", name)

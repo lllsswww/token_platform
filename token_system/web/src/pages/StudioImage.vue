@@ -7,6 +7,35 @@
     <div v-if="error" class="alert err">{{ error }}</div>
     <div class="image-studio">
       <aside class="image-studio-side">
+        <div class="image-studio-chats">
+          <div class="image-studio-chats-head">
+            <strong>对话</strong>
+            <button class="btn secondary" type="button" :disabled="loading || conversationBusy" @click="createNewConversation">新对话</button>
+          </div>
+          <p v-if="conversationNote" class="muted tiny">{{ conversationNote }}</p>
+          <div class="image-studio-chat-list">
+            <div
+              v-for="item in conversations"
+              :key="item.id"
+              class="image-studio-chat-item"
+              :class="{ on: activeConversationId === item.id }"
+            >
+              <button
+                type="button"
+                class="image-studio-chat-main"
+                :disabled="loading || conversationBusy"
+                @click="selectConversation(item.id)"
+              >
+                <span>{{ item.title || '新对话' }}</span>
+                <span class="muted tiny">{{ relativeTime(item.updated_at || item.created_at) }}</span>
+              </button>
+              <div class="image-studio-chat-actions">
+                <button type="button" :disabled="conversationBusy" @click.stop="renameConversation(item)">改名</button>
+                <button type="button" :disabled="conversationBusy" @click.stop="deleteConversation(item)">删除</button>
+              </div>
+            </div>
+          </div>
+        </div>
         <div v-if="balanceKnown" class="image-studio-balance">
           <span>可用约 ¥{{ formatMoney(balanceTotal) }}</span>
           <router-link v-if="canRecharge" to="/recharges">充值</router-link>
@@ -175,6 +204,7 @@
             <div v-if="!item.pending" class="image-studio-card-actions">
               <button type="button" aria-label="复制提示词" @click.stop="copyPrompt(item)">复制</button>
               <button type="button" aria-label="填入再生成" @click.stop="fillFromHistory(item)">填入</button>
+              <button type="button" aria-label="加入当前对话" @click.stop="joinHistoryToChat(item)">加入对话</button>
               <button v-if="item.cover" type="button" aria-label="下载封面" @click.stop="downloadCover(item)">下载</button>
             </div>
           </div>
@@ -256,10 +286,15 @@ const priceByModel = ref({})
 const balanceTotal = ref(0)
 const balanceKnown = ref(false)
 const canRecharge = computed(() => hasCap('recharge.read'))
+const conversations = ref([])
+const activeConversationId = ref('')
+const conversationNote = ref('')
+const conversationBusy = ref(false)
 let abortCtrl = null
 let waitTimer = 0
 let waitGen = 0
 let suppressModelWatch = false
+let persistTimer = 0
 
 const promptCount = computed(() => runeCount(prompt.value))
 const uploading = computed(() => localRefs.value.some((item) => item.status === 'uploading'))
@@ -881,6 +916,7 @@ async function send(opts = {}) {
       removeLocalHistory(localHistoryID)
       patchTurn(turnID, { status: 'error', errorText: msg, elapsedMs: Date.now() - started })
       fail(msg)
+      schedulePersistConversation()
       return
     }
     const shown = await presentResult(res.data, asked, askedSize, n, localHistoryID)
@@ -898,6 +934,7 @@ async function send(opts = {}) {
       waitHint: '',
     })
     loadBalance()
+    schedulePersistConversation()
   } catch (e) {
     stopWaitClock()
     removeLocalHistory(localHistoryID)
@@ -906,6 +943,7 @@ async function send(opts = {}) {
       : `生成失败：${e.message || '请求失败'}`
     patchTurn(turnID, { status: 'error', errorText: msg, elapsedMs: Date.now() - started })
     fail(msg)
+    schedulePersistConversation()
   } finally {
     stopWaitClock()
     loading.value = false
@@ -948,6 +986,7 @@ function removeTurn(turn) {
   }
   turns.value = next
   if (preview.value?.turnId === turn.id) closePreview()
+  schedulePersistConversation()
 }
 
 async function downloadOne(item) {
@@ -1105,12 +1144,229 @@ async function downloadCover(item) {
   }
 }
 
+function currentSettings() {
+  return {
+    studio: 'image',
+    model: model.value || '',
+    size: imageSize.value,
+    n: Math.min(15, Math.max(1, Math.round(Number(imageCount.value) || 1))),
+  }
+}
+
+function applySettings(settings) {
+  if (!settings || typeof settings !== 'object') return
+  if (settings.model && models.value.includes(settings.model)) {
+    suppressModelWatch = true
+    model.value = settings.model
+    suppressModelWatch = false
+  }
+  if (ratios.includes(settings.size)) imageSize.value = settings.size
+  if (settings.n) imageCount.value = settings.n
+}
+
+function serializeTurns() {
+  return turns.value
+    .filter((turn) => turn.status !== 'pending')
+    .map((turn) => ({
+      id: turn.id,
+      role: turn.role,
+      kind: turn.kind,
+      text: turn.text,
+      status: turn.status || 'done',
+      model: turn.model,
+      size: turn.size,
+      n: turn.n,
+      prompt: turn.prompt,
+      errorText: turn.errorText,
+      savedCount: turn.savedCount,
+      elapsedMs: turn.elapsedMs,
+      taskID: turn.taskID,
+      historyID: turn.historyID,
+      images: (turn.images || []).map((item) => ({
+        key: item.key,
+        index: item.index,
+        src: item.src,
+        downloadUrl: item.downloadUrl,
+        upstream: item.upstream,
+        saved: item.saved,
+        taskID: item.taskID,
+        filename: item.filename,
+      })),
+    }))
+}
+
+function hydrateTurns(rows) {
+  return (Array.isArray(rows) ? rows : []).map((turn) => ({
+    ...turn,
+    images: (turn.images || []).map((item) => ({ ...item, ready: false })),
+  }))
+}
+
+function conversationTitleFromTurns(rows) {
+  const first = (rows || []).find((turn) => turn.role === 'user' && String(turn.text || '').trim())
+  const text = String(first?.text || '').trim().replace(/\s+/g, ' ')
+  if (!text) return '新对话'
+  const chars = [...text]
+  return chars.length > 20 ? `${chars.slice(0, 20).join('')}…` : text
+}
+
+function upsertConversationListItem(row) {
+  if (!row?.id) return
+  const next = {
+    id: row.id,
+    title: row.title || '新对话',
+    created_at: row.created_at,
+    updated_at: row.updated_at || row.created_at,
+  }
+  conversations.value = [next, ...conversations.value.filter((item) => item.id !== row.id)]
+}
+
+async function persistConversation(opts = {}) {
+  const id = activeConversationId.value
+  if (!id || conversationBusy.value) return
+  const turnsPayload = serializeTurns()
+  const title = opts.title || conversationTitleFromTurns(turnsPayload)
+  try {
+    const data = await api.updateStudioConversation(id, {
+      title,
+      turns: turnsPayload,
+      settings: currentSettings(),
+    })
+    upsertConversationListItem(data)
+  } catch (e) {
+    if (!opts.silent) fail(e.message || '对话保存失败')
+  }
+}
+
+function schedulePersistConversation() {
+  if (persistTimer) clearTimeout(persistTimer)
+  persistTimer = setTimeout(() => {
+    persistTimer = 0
+    persistConversation({ silent: true })
+  }, 400)
+}
+
+async function loadConversations() {
+  conversationNote.value = ''
+  try {
+    const data = await api.listStudioConversations({ studio: 'image' })
+    conversations.value = data?.data || []
+  } catch {
+    conversationNote.value = '对话列表暂时无法加载'
+    conversations.value = []
+  }
+}
+
+async function createConversationRecord(seed = {}) {
+  const data = await api.createStudioConversation({
+    title: seed.title || '新对话',
+    turns: seed.turns || [],
+    settings: seed.settings || currentSettings(),
+  })
+  upsertConversationListItem(data)
+  return data
+}
+
+async function ensureActiveConversation() {
+  if (activeConversationId.value) return
+  if (conversations.value.length) {
+    await selectConversation(conversations.value[0].id, { skipSave: true })
+    return
+  }
+  const created = await createConversationRecord()
+  activeConversationId.value = created.id
+  turns.value = hydrateTurns(created.turns || [])
+}
+
+async function createNewConversation() {
+  if (loading.value || conversationBusy.value) return
+  conversationBusy.value = true
+  try {
+    if (activeConversationId.value) await persistConversation({ silent: true })
+    const created = await createConversationRecord()
+    activeConversationId.value = created.id
+    turns.value = []
+    replaying.value = false
+    stickToBottom.value = true
+    showJumpLatest.value = false
+    error.value = ''
+    composerNote.value = ''
+  } catch (e) {
+    fail(e.message || '无法创建对话')
+  } finally {
+    conversationBusy.value = false
+  }
+}
+
+async function selectConversation(id, opts = {}) {
+  if (!id || id === activeConversationId.value) return
+  if (loading.value) return fail('生成进行中，请先停止或等待完成')
+  conversationBusy.value = true
+  try {
+    if (!opts.skipSave && activeConversationId.value) await persistConversation({ silent: true })
+    const data = await api.getStudioConversation(id, { studio: 'image' })
+    activeConversationId.value = data.id
+    turns.value = hydrateTurns(data.turns || [])
+    applySettings(data.settings)
+    replaying.value = false
+    stickToBottom.value = true
+    scrollLog(true)
+    error.value = ''
+    composerNote.value = ''
+    upsertConversationListItem(data)
+  } catch (e) {
+    fail(e.message || '无法打开对话')
+  } finally {
+    conversationBusy.value = false
+  }
+}
+
+async function renameConversation(item) {
+  if (!item?.id) return
+  const next = window.prompt('对话名称', item.title || '新对话')
+  if (next == null) return
+  const title = String(next).trim() || '新对话'
+  conversationBusy.value = true
+  try {
+    if (item.id === activeConversationId.value) {
+      await persistConversation({ title, silent: false })
+    } else {
+      const data = await api.updateStudioConversation(item.id, { title })
+      upsertConversationListItem(data)
+    }
+  } catch (e) {
+    fail(e.message || '改名失败')
+  } finally {
+    conversationBusy.value = false
+  }
+}
+
+async function deleteConversation(item) {
+  if (!item?.id) return
+  if (!window.confirm(`删除对话「${item.title || '新对话'}」？图片生成记录不会删除。`)) return
+  conversationBusy.value = true
+  try {
+    await api.deleteStudioConversation(item.id)
+    conversations.value = conversations.value.filter((row) => row.id !== item.id)
+    if (activeConversationId.value === item.id) {
+      activeConversationId.value = ''
+      turns.value = []
+      if (conversations.value.length) await selectConversation(conversations.value[0].id, { skipSave: true })
+      else await ensureActiveConversation()
+    }
+  } catch (e) {
+    fail(e.message || '删除失败')
+  } finally {
+    conversationBusy.value = false
+  }
+}
+
 function openHistory(item) {
   if (item.pending) return
   activeHistoryId.value = item.id
   fillFromHistory(item)
   error.value = ''
-  composerNote.value = ''
+  composerNote.value = '已填入历史参数，可直接再次生成；需要时用「加入对话」写入当前对话流'
   const images = (item.files || []).map((file) => resultItem({
     index: file.index,
     src: api.studioImageFileURL(item.id, file.index),
@@ -1119,25 +1375,41 @@ function openHistory(item) {
     taskID: item.id,
     filename: `image-${item.id}-${file.index}`,
   }))
-  if (turns.value.some((turn) => turn.historyID === item.id)) {
-    scrollLog(true)
-    return
+  if (images.length) {
+    openPreview({ id: `history-${item.id}`, images }, 0)
   }
+}
+
+function joinHistoryToChat(item) {
+  if (item.pending) return
+  if (!activeConversationId.value) return fail('请先创建或选择对话')
+  fillFromHistory(item)
+  const images = (item.files || []).map((file) => resultItem({
+    index: file.index,
+    src: api.studioImageFileURL(item.id, file.index),
+    downloadUrl: api.studioImageFileURL(item.id, file.index, true),
+    saved: true,
+    taskID: item.id,
+    filename: `image-${item.id}-${file.index}`,
+  }))
+  turns.value = turns.value.filter((turn) => !turn.historyID)
   if (item.prompt) pushTurn({ role: 'user', kind: 'text', text: item.prompt, historyID: item.id })
-  if (!images.length) return
-  pushTurn({
-    role: 'assistant',
-    kind: 'images',
-    status: 'done',
-    historyID: item.id,
-    model: item.public_model || model.value,
-    size: item.size,
-    n: item.n || images.length,
-    prompt: item.prompt,
-    savedCount: images.length,
-    elapsedMs: null,
-    images,
-  })
+  if (images.length) {
+    pushTurn({
+      role: 'assistant',
+      kind: 'images',
+      status: 'done',
+      historyID: item.id,
+      model: item.public_model || model.value,
+      size: item.size,
+      n: item.n || images.length,
+      prompt: item.prompt,
+      savedCount: images.length,
+      elapsedMs: null,
+      images,
+    })
+  }
+  schedulePersistConversation()
 }
 
 async function loadHistory(append) {
@@ -1182,7 +1454,7 @@ watch(model, () => {
   persistPrefs()
 })
 
-onMounted(() => {
+onMounted(async () => {
   apiKey.value = sessionStorage.getItem('playground_key') || ''
   if (route.query.model) model.value = String(route.query.model)
   loadModels()
@@ -1190,11 +1462,19 @@ onMounted(() => {
   loadPrices()
   loadBalance()
   window.addEventListener('keydown', onPreviewKey)
+  await loadConversations()
+  try {
+    await ensureActiveConversation()
+  } catch (e) {
+    conversationNote.value = e.message || '无法初始化对话'
+  }
 })
 
 onBeforeUnmount(() => {
   stopWaitClock()
   abortCtrl?.abort()
+  if (persistTimer) clearTimeout(persistTimer)
+  if (activeConversationId.value) persistConversation({ silent: true })
   window.removeEventListener('keydown', onPreviewKey)
   for (const item of localRefs.value) {
     if (item.preview && String(item.preview).startsWith('blob:')) URL.revokeObjectURL(item.preview)

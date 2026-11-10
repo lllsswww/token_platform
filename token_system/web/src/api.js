@@ -303,6 +303,21 @@ export const api = {
   },
   studioReferenceURL: (id) => `/api/v1/studio/references/${encodeURIComponent(id)}`,
   studioImageFileURL: (id, index, download) => `/api/v1/studio/images/${encodeURIComponent(id)}/files/${index}${download ? '?download=1' : ''}`,
+  listStudioConversations: (params) => {
+    const q = new URLSearchParams()
+    if (params?.studio) q.set('studio', params.studio)
+    const s = q.toString()
+    return request('/api/v1/studio/conversations' + (s ? `?${s}` : ''))
+  },
+  createStudioConversation: (body) => request('/api/v1/studio/conversations', { method: 'POST', body: JSON.stringify(body || {}) }),
+  getStudioConversation: (id, params) => {
+    const q = new URLSearchParams()
+    if (params?.studio) q.set('studio', params.studio)
+    const s = q.toString()
+    return request(`/api/v1/studio/conversations/${encodeURIComponent(id)}` + (s ? `?${s}` : ''))
+  },
+  updateStudioConversation: (id, body) => request(`/api/v1/studio/conversations/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(body || {}) }),
+  deleteStudioConversation: (id) => request(`/api/v1/studio/conversations/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 }
 
 async function upload(path, file) {
