@@ -15,6 +15,7 @@ var ErrNoSession = errors.New("no session")
 
 const sessionKeyPrefix = "admin:session:"
 const sessionUserPrefix = "admin:session:user:"
+const sessionReauthPrefix = "admin:session:reauth:"
 
 type SessionStore interface {
 	Create(ctx context.Context, userID int64) (string, error)
@@ -22,6 +23,14 @@ type SessionStore interface {
 	Delete(ctx context.Context, sid string) error
 	DeleteByUser(ctx context.Context, userID int64) error
 	TTL() time.Duration
+}
+
+// ReauthStore remembers when a session last re-entered its password.
+// MemoryStore and RedisStore both implement it; the controlplane type-asserts.
+type ReauthStore interface {
+	MarkReauth(ctx context.Context, sid string, at time.Time) error
+	// LastReauth returns the zero time when the session never re-authenticated.
+	LastReauth(ctx context.Context, sid string) (time.Time, error)
 }
 
 type MemoryStore struct {
@@ -32,8 +41,9 @@ type MemoryStore struct {
 }
 
 type memSession struct {
-	userID  int64
-	expires time.Time
+	userID   int64
+	expires  time.Time
+	reauthAt time.Time
 }
 
 func NewMemoryStore(ttl time.Duration) *MemoryStore {
@@ -93,6 +103,28 @@ func (s *MemoryStore) DeleteByUser(_ context.Context, userID int64) error {
 	delete(s.byUser, userID)
 	s.mu.Unlock()
 	return nil
+}
+
+func (s *MemoryStore) MarkReauth(_ context.Context, sid string, at time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	item, ok := s.items[sid]
+	if !ok || time.Now().After(item.expires) {
+		return ErrNoSession
+	}
+	item.reauthAt = at
+	s.items[sid] = item
+	return nil
+}
+
+func (s *MemoryStore) LastReauth(_ context.Context, sid string) (time.Time, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	item, ok := s.items[sid]
+	if !ok || time.Now().After(item.expires) {
+		return time.Time{}, ErrNoSession
+	}
+	return item.reauthAt, nil
 }
 
 func (s *MemoryStore) dropUserSID(userID int64, sid string) {
@@ -155,7 +187,40 @@ func (s *RedisStore) Delete(ctx context.Context, sid string) error {
 			_ = s.rdb.SRem(ctx, sessionUserPrefix+strconv.FormatInt(id, 10), sid).Err()
 		}
 	}
-	return s.rdb.Del(ctx, sessionKeyPrefix+sid).Err()
+	return s.rdb.Del(ctx, sessionKeyPrefix+sid, sessionReauthPrefix+sid).Err()
+}
+
+func (s *RedisStore) MarkReauth(ctx context.Context, sid string, at time.Time) error {
+	exists, err := s.rdb.Exists(ctx, sessionKeyPrefix+sid).Result()
+	if err != nil {
+		return err
+	}
+	if exists == 0 {
+		return ErrNoSession
+	}
+	return s.rdb.Set(ctx, sessionReauthPrefix+sid, strconv.FormatInt(at.UnixMilli(), 10), s.ttl).Err()
+}
+
+func (s *RedisStore) LastReauth(ctx context.Context, sid string) (time.Time, error) {
+	exists, err := s.rdb.Exists(ctx, sessionKeyPrefix+sid).Result()
+	if err != nil {
+		return time.Time{}, err
+	}
+	if exists == 0 {
+		return time.Time{}, ErrNoSession
+	}
+	raw, err := s.rdb.Get(ctx, sessionReauthPrefix+sid).Result()
+	if err != nil {
+		if errors.Is(err, redis.Nil) {
+			return time.Time{}, nil
+		}
+		return time.Time{}, err
+	}
+	ms, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || ms <= 0 {
+		return time.Time{}, nil
+	}
+	return time.UnixMilli(ms), nil
 }
 
 func (s *RedisStore) DeleteByUser(ctx context.Context, userID int64) error {
@@ -170,7 +235,7 @@ func (s *RedisStore) DeleteByUser(ctx context.Context, userID int64) error {
 	keys := make([]string, 0, len(sids)+1)
 	for _, sid := range sids {
 		if sid != "" {
-			keys = append(keys, sessionKeyPrefix+sid)
+			keys = append(keys, sessionKeyPrefix+sid, sessionReauthPrefix+sid)
 		}
 	}
 	keys = append(keys, userKey)

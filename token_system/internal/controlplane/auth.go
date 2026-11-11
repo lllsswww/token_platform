@@ -152,8 +152,8 @@ func (s *Server) ssoCallback(c *gin.Context) {
 		c.Redirect(http.StatusFound, auth.WithLoginError(failTo, "sso"))
 		return
 	}
-	setSessionCookie(c, sid, int(s.Sessions.TTL().Seconds()))
-	setLandCookie(c)
+	s.setSessionCookie(c, sid, int(s.Sessions.TTL().Seconds()))
+	s.setLandCookie(c)
 	if returnTo == "" {
 		returnTo = "/home"
 	}
@@ -235,7 +235,7 @@ func (s *Server) login(c *gin.Context) {
 		fail(c, http.StatusInternalServerError, "session failed")
 		return
 	}
-	setSessionCookie(c, sid, int(s.Sessions.TTL().Seconds()))
+	s.setSessionCookie(c, sid, int(s.Sessions.TTL().Seconds()))
 	if loginKey != "" {
 		s.loginAttempts().reset(c.Request.Context(), loginKey)
 	}
@@ -249,7 +249,7 @@ func (s *Server) logout(c *gin.Context) {
 		userID, _ = s.Sessions.Get(c.Request.Context(), sid)
 		_ = s.Sessions.Delete(c.Request.Context(), sid)
 	}
-	clearSessionCookie(c)
+	s.clearSessionCookie(c)
 	if userID > 0 {
 		if sso := s.asSSO(); sso != nil {
 			dest := s.publicOrigin(c) + "/login"
@@ -284,7 +284,7 @@ func (s *Server) changePassword(c *gin.Context) {
 		return
 	}
 	if s.Store == nil {
-		fail(c, http.StatusServiceUnavailable, "password change unavailable")
+		failCode(c, http.StatusServiceUnavailable, "password change unavailable", "PASSWORD_CHANGE_UNAVAILABLE")
 		return
 	}
 	var in passwordChangeBody
@@ -336,7 +336,7 @@ func (s *Server) changePassword(c *gin.Context) {
 		Result:      "ok",
 	})
 	if must {
-		clearSessionCookie(c)
+		s.clearSessionCookie(c)
 		c.JSON(http.StatusOK, gin.H{"logged_out": true})
 		return
 	}
@@ -356,25 +356,25 @@ func entryFromLoginFail(failTo string) string {
 	return "console"
 }
 
-func setSessionCookie(c *gin.Context, sid string, maxAge int) {
+func (s *Server) setSessionCookie(c *gin.Context, sid string, maxAge int) {
 	if maxAge <= 0 {
 		maxAge = 12 * 3600
 	}
 	c.SetSameSite(http.SameSiteLaxMode)
-	c.SetCookie(sessionCookie, sid, maxAge, "/", "", false, true)
+	c.SetCookie(sessionCookie, sid, maxAge, "/", "", s.cookieSecure(c), true)
 }
 
 // setLandCookie lets the next full page load restore a session that was just
 // created by a browser redirect. Password login stays inside the page and does
 // not set it, so a refresh cannot keep that session.
-func setLandCookie(c *gin.Context) {
+func (s *Server) setLandCookie(c *gin.Context) {
 	c.SetSameSite(http.SameSiteLaxMode)
-	c.SetCookie(landCookie, "1", 120, "/", "", false, false)
+	c.SetCookie(landCookie, "1", 120, "/", "", s.cookieSecure(c), false)
 }
 
-func clearSessionCookie(c *gin.Context) {
+func (s *Server) clearSessionCookie(c *gin.Context) {
 	c.SetSameSite(http.SameSiteLaxMode)
-	c.SetCookie(sessionCookie, "", -1, "/", "", false, true)
+	c.SetCookie(sessionCookie, "", -1, "/", "", s.cookieSecure(c), true)
 }
 
 func hasRole(ident auth.Identity, code string) bool {
@@ -418,13 +418,13 @@ func (s *Server) requireLogin() gin.HandlerFunc {
 		ident, err := s.Auth.CurrentUser(c.Request.Context(), userID)
 		if err != nil {
 			_ = s.Sessions.Delete(c.Request.Context(), sid)
-			clearSessionCookie(c)
+			s.clearSessionCookie(c)
 			if errors.Is(err, auth.ErrMemberPending) {
-				c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "member pending", "code": "MEMBER_PENDING"})
+				abortCode(c, http.StatusForbidden, "member pending", "MEMBER_PENDING")
 				return
 			}
 			if errors.Is(err, auth.ErrAccountDisabled) {
-				c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "account disabled", "code": "ACCOUNT_DISABLED"})
+				abortCode(c, http.StatusForbidden, "account disabled", "ACCOUNT_DISABLED")
 				return
 			}
 			abortJSON(c, http.StatusUnauthorized, "unauthorized")
@@ -442,10 +442,7 @@ func (s *Server) blockUntilPasswordChanged() gin.HandlerFunc {
 			c.Next()
 			return
 		}
-		c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
-			"error": "password change required",
-			"code":  "PASSWORD_CHANGE_REQUIRED",
-		})
+		abortCode(c, http.StatusForbidden, "password change required", "PASSWORD_CHANGE_REQUIRED")
 	}
 }
 
@@ -480,10 +477,6 @@ func (s *Server) requireAny(codes ...string) gin.HandlerFunc {
 		}
 		abortJSON(c, http.StatusForbidden, "missing capability "+strings.Join(codes, "|"))
 	}
-}
-
-func abortJSON(c *gin.Context, status int, msg string) {
-	c.AbortWithStatusJSON(status, gin.H{"error": msg})
 }
 
 const ctxIdentity = "cpIdentity"

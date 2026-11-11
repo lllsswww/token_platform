@@ -137,9 +137,10 @@
 </template>
 
 <script setup>
-import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { api } from '../api'
 import { hasCap, session } from '../auth'
+import { failWhen, usePolling } from '../composables/usePolling'
 import Can from '../components/Can.vue'
 import TenantSelect from '../components/TenantSelect.vue'
 
@@ -159,8 +160,6 @@ const canPickTenant = computed(() => hasCap('tenant.read') && session.data_scope
 const readyCount = computed(() => items.value.filter((x) => x.index_status === 'ready').length)
 const docCount = computed(() => items.value.reduce((n, x) => n + (x.doc_count || 0), 0))
 const chunkCount = computed(() => items.value.reduce((n, x) => n + (x.chunk_count || 0), 0))
-
-let timer = null
 
 function emptyForm() {
   return { id: 0, tenant_id: '', name: '', status: 'active', system_prompt: '' }
@@ -299,9 +298,6 @@ function prettySize(n) {
   return `${(n / 1024 / 1024).toFixed(1)} MB`
 }
 
-onMounted(() => {
-  load()
-  timer = setInterval(load, 8000)
-})
-onUnmounted(() => { if (timer) clearInterval(timer) })
+onMounted(load)
+usePolling(failWhen(load, () => !!error.value), { interval: 8000 })
 </script>

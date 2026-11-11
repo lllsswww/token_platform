@@ -24,13 +24,13 @@
 </template>
 
 <script setup>
-import { onMounted, onUnmounted, ref } from 'vue'
+import { onMounted, ref } from 'vue'
 import { api } from '../api'
+import { failWhen, usePolling } from '../composables/usePolling'
 
 const items = ref([])
 const error = ref('')
 const loading = ref(false)
-let timer = null
 
 function formatTime(iso) {
   if (!iso) return '—'
@@ -53,11 +53,6 @@ async function refresh() {
   }
 }
 
-onMounted(async () => {
-  await refresh()
-  timer = setInterval(refresh, 8000)
-})
-onUnmounted(() => {
-  if (timer) clearInterval(timer)
-})
+onMounted(refresh)
+usePolling(failWhen(refresh, () => !!error.value), { interval: 8000 })
 </script>

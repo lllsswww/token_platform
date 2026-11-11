@@ -71,13 +71,13 @@
 </template>
 
 <script setup>
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { api } from '../api'
+import { failWhen, usePolling } from '../composables/usePolling'
 
 const data = ref(null)
 const error = ref('')
 const loading = ref(false)
-let timer = null
 
 const qpsLabel = computed(() => {
   if (!data.value) return '—'
@@ -140,11 +140,6 @@ async function refresh() {
   }
 }
 
-onMounted(async () => {
-  await refresh()
-  timer = setInterval(refresh, 8000)
-})
-onUnmounted(() => {
-  if (timer) clearInterval(timer)
-})
+onMounted(refresh)
+usePolling(failWhen(refresh, () => !!error.value), { interval: 8000 })
 </script>

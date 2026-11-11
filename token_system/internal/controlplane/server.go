@@ -41,6 +41,10 @@ type Server struct {
 	Auth                 auth.Provider
 	Sessions             auth.SessionStore
 	PublicBase           string
+	// AllowedOrigins is the CORS and write-request origin whitelist
+	// (CP_ALLOWED_ORIGINS). nil means DefaultAllowedOrigins (local Vite dev);
+	// an empty non-nil slice allows no cross-origin caller at all.
+	AllowedOrigins []string
 	TestIdP              *auth.TestIdP
 	Redis                *redis.Client
 	LimitCombine         string
@@ -78,16 +82,34 @@ type Server struct {
 	attempts             *loginAttemptGate
 	attemptOnce          sync.Once
 	studioDB             studioStore
+
+	// ReauthEnforce is the startup default of the switch that turns on the
+	// second-factor password check (requireReauth) and the mandatory written
+	// reason (requireReason) for high-risk routes. An operator changes the live
+	// value through PUT /settings/security (stored in system_setting), which
+	// takes precedence over this default. Off by default: the routes then
+	// behave exactly as before.
+	ReauthEnforce bool
+	// ReauthTTL is how long a successful POST /auth/reauth stays valid. Default 5m.
+	ReauthTTL time.Duration
+
+	reauthSwitch reauthSwitch
+
+	clock     func() time.Time         // tests only; nil means time.Now
+	auditHook func(row store.AuditRow) // tests only; replaces the database write
 }
 
 func (s *Server) Engine() *gin.Engine {
 	r := gin.New()
 	r.MaxMultipartMemory = 8 << 20
-	r.Use(gin.Recovery())
-	r.Use(cors)
+	r.Use(requestIDMiddleware())
+	r.Use(gin.CustomRecovery(recoverJSON))
+	r.Use(s.corsMiddleware())
+	r.Use(s.sameOriginWrites())
 
 	r.GET("/healthz", func(c *gin.Context) {
-		c.JSON(http.StatusOK, gin.H{"ok": true})
+		kind := s.sessionStoreKind()
+		c.JSON(http.StatusOK, gin.H{"ok": true, "session_store": kind, "sessions_shared": kind == "redis"})
 	})
 	r.GET("/readyz", func(c *gin.Context) {
 		if err := s.Store.DB.Ping(); err != nil {
@@ -114,6 +136,9 @@ func (s *Server) Engine() *gin.Engine {
 	{
 		priv.GET("/auth/me", s.me)
 		priv.POST("/auth/password", s.changePassword)
+		priv.POST("/auth/reauth", s.reauth)
+		priv.GET("/settings/security", s.requireAny("iam.read", "iam.write"), s.requirePlatformAudience(), s.getSecuritySettings)
+		priv.PUT("/settings/security", s.requireCap("iam.write"), s.requirePlatformAudience(), s.requireReauthAlways(0), s.requireReasonAlways(0), s.putSecuritySettings)
 		priv.POST("/auth/verify-email/resend", s.resendVerify)
 
 		priv.GET("/channel-providers", s.requireCap("channel.read"), s.listChannelProviders)
@@ -164,7 +189,7 @@ func (s *Server) Engine() *gin.Engine {
 		priv.DELETE("/iam/roles/:id", s.requireCap("iam.write"), s.requirePlatformAudience(), s.deleteRole)
 		priv.GET("/iam/capabilities", s.requireAny("iam.read", "iam.write"), s.listCapabilities)
 		priv.GET("/iam/roles/:id/capabilities", s.requireAny("iam.read", "iam.write"), s.getRoleCapabilities)
-		priv.PUT("/iam/roles/:id/capabilities", s.requireCap("iam.write"), s.requirePlatformAudience(), s.putRoleCapabilities)
+		priv.PUT("/iam/roles/:id/capabilities", s.requireCap("iam.write"), s.requirePlatformAudience(), s.requireReauth(0), s.requireReason(0), s.putRoleCapabilities)
 
 		priv.GET("/iam/idps", s.requireCap("iam.idp.read"), s.listIdPs)
 		priv.POST("/iam/idps", s.requireCap("iam.idp.write"), s.requirePlatformAudience(), s.createIdP)
@@ -221,31 +246,31 @@ func (s *Server) Engine() *gin.Engine {
 
 		priv.GET("/accounts", s.requireCap("account.read"), s.listAccounts)
 		priv.GET("/accounts/:id", s.requireCap("account.read"), s.getAccount)
-		priv.PUT("/accounts/:id", s.requireCap("tenant.billing.write"), s.requirePlatformAudience(), s.updateAccountCredit)
+		priv.PUT("/accounts/:id", s.requireCap("tenant.billing.write"), s.requirePlatformAudience(), s.requireReauth(0), s.requireReason(0), s.updateAccountCredit)
 		priv.POST("/accounts/:id/test-topup", s.requireCap("billing.test_topup"), s.testTopup)
 		priv.GET("/ledger", s.requireCap("ledger.read"), s.listLedger)
 		priv.GET("/holds", s.requireCap("hold.read"), s.listHolds)
 		priv.GET("/billing/anomalies", s.requireCap("ledger.read"), s.listAnomalies)
 		priv.GET("/billing/topups", s.requireCap("account.read"), s.listTopups)
 		priv.GET("/credits", s.requireCap("credit.read"), s.listCredits)
-		priv.POST("/credits", s.requireCap("credit.grant"), s.requirePlatformAudience(), s.grantCredit)
+		priv.POST("/credits", s.requireCap("credit.grant"), s.requirePlatformAudience(), s.requireReauth(0), s.requireReason(0), s.grantCredit)
 		priv.GET("/billing-guide", s.requireCap("bill.read"), s.billingGuide)
 		priv.GET("/price-plans", s.requireCap("price.read"), s.listPrices)
 		priv.GET("/price-plans/effective", s.requireAny("price.read", "sku.read"), s.effectivePrices)
 		priv.POST("/price-plans/quote", s.requireCap("price.read"), s.quotePrice)
 		priv.POST("/price-plans", s.requireCap("price.publish"), s.requirePlatformAudience(), s.createPrice)
 		priv.PUT("/price-plans/:id", s.requireCap("price.publish"), s.requirePlatformAudience(), s.updatePrice)
-		priv.POST("/price-plans/:id/publish", s.requireCap("price.publish"), s.requirePlatformAudience(), s.publishPrice)
-		priv.POST("/price-plans/:id/retire", s.requireCap("price.publish"), s.requirePlatformAudience(), s.retirePrice)
-		priv.POST("/price-plans/:id/restore", s.requireCap("price.publish"), s.requirePlatformAudience(), s.restorePrice)
-		priv.DELETE("/price-plans/:id", s.requireCap("price.publish"), s.requirePlatformAudience(), s.deletePrice)
+		priv.POST("/price-plans/:id/publish", s.requireCap("price.publish"), s.requirePlatformAudience(), s.requireReauth(0), s.requireReason(0), s.publishPrice)
+		priv.POST("/price-plans/:id/retire", s.requireCap("price.publish"), s.requirePlatformAudience(), s.requireReauth(0), s.requireReason(0), s.retirePrice)
+		priv.POST("/price-plans/:id/restore", s.requireCap("price.publish"), s.requirePlatformAudience(), s.requireReauth(0), s.requireReason(0), s.restorePrice)
+		priv.DELETE("/price-plans/:id", s.requireCap("price.publish"), s.requirePlatformAudience(), s.requireReauth(0), s.requireReason(0), s.deletePrice)
 		priv.GET("/exchange-rates", s.requireCap("price.read"), s.listFX)
-		priv.POST("/exchange-rates", s.requireCap("price.publish"), s.requirePlatformAudience(), s.createFX)
+		priv.POST("/exchange-rates", s.requireCap("price.publish"), s.requirePlatformAudience(), s.requireReauth(0), s.requireReason(0), s.createFX)
 
 		priv.GET("/recharges", s.requireCap("recharge.read"), s.listRecharges)
 		priv.POST("/recharges", s.requireCap("recharge.write"), s.requireTenantAudience(), s.createRecharge)
 		priv.GET("/recharges/:no", s.requireCap("recharge.read"), s.getRecharge)
-		priv.POST("/recharges/:no/confirm", s.requireCap("payment.settle"), s.requirePlatformAudience(), s.confirmRecharge)
+		priv.POST("/recharges/:no/confirm", s.requireCap("payment.settle"), s.requirePlatformAudience(), s.requireReauth(0), s.requireReason(0), s.confirmRecharge)
 
 		priv.GET("/payments", s.requireCap("recharge.read"), s.listPayments)
 		priv.GET("/payments/:no", s.requireCap("recharge.read"), s.getPayment)
@@ -258,7 +283,7 @@ func (s *Server) Engine() *gin.Engine {
 		priv.POST("/orders", s.requireCap("order.write"), s.requireTenantAudience(), s.createOrder)
 		priv.GET("/orders/:no", s.requireCap("order.read"), s.getOrder)
 		priv.POST("/orders/:no/pay", s.requireCap("order.write"), s.requireTenantAudience(), s.payOrder)
-		priv.POST("/orders/:no/confirm", s.requireCap("payment.settle"), s.requirePlatformAudience(), s.confirmOrder)
+		priv.POST("/orders/:no/confirm", s.requireCap("payment.settle"), s.requirePlatformAudience(), s.requireReauth(0), s.requireReason(0), s.confirmOrder)
 		priv.POST("/orders/:no/complete", s.requireCap("order.write"), s.completeOrder)
 		priv.POST("/orders/:no/close", s.requireCap("order.write"), s.requireTenantAudience(), s.closeOrder)
 		priv.POST("/orders/:no/refund", s.requireCap("payment.refund"), s.requirePlatformAudience(), s.refundOrder)
@@ -267,16 +292,16 @@ func (s *Server) Engine() *gin.Engine {
 		priv.POST("/bills", s.requireCap("bill.write"), s.requirePlatformAudience(), s.generateBill)
 		priv.GET("/bills/:no", s.requireCap("bill.read"), s.getBill)
 		priv.POST("/bills/:no/collect", s.requireCap("bill.write"), s.requirePlatformAudience(), s.collectBill)
-		priv.POST("/bills/:no/pay", s.requireCap("bill.write"), s.requirePlatformAudience(), s.markBillPaid)
+		priv.POST("/bills/:no/pay", s.requireCap("bill.write"), s.requirePlatformAudience(), s.requireReauth(0), s.requireReason(0), s.markBillPaid)
 		priv.POST("/bills/:no/settle", s.requireAny("order.write", "recharge.write", "payment.settle"), s.settleBill)
 		priv.POST("/bills/:no/reconcile", s.requireCap("bill.write"), s.requirePlatformAudience(), s.reconcileBill)
-		priv.POST("/bills/:no/adjust", s.requireCap("bill.write"), s.requirePlatformAudience(), s.adjustBill)
+		priv.POST("/bills/:no/adjust", s.requireCap("bill.write"), s.requirePlatformAudience(), s.requireReauth(0), s.requireReason(0), s.adjustBill)
 
 		priv.GET("/invoices", s.requireCap("invoice.read"), s.listInvoices)
 		priv.POST("/invoices", s.requireCap("invoice.write"), s.requireTenantAudience(), s.requestInvoice)
 		priv.GET("/invoices/:no", s.requireCap("invoice.read"), s.getInvoice)
 		priv.POST("/invoices/:no/issue", s.requireCap("invoice.issue"), s.requirePlatformAudience(), s.issueInvoice)
-		priv.POST("/invoices/:no/credit", s.requireCap("invoice.issue"), s.requirePlatformAudience(), s.creditInvoice)
+		priv.POST("/invoices/:no/credit", s.requireCap("invoice.issue"), s.requirePlatformAudience(), s.requireReauth(0), s.requireReason(0), s.creditInvoice)
 		priv.GET("/invoice-profile", s.requireCap("invoice.read"), s.getInvoiceProfile)
 		priv.PUT("/invoice-profile", s.requireCap("invoice.write"), s.requireTenantAudience(), s.updateInvoiceProfile)
 		priv.POST("/invoice-profile/sync", s.requireCap("invoice.write"), s.requireTenantAudience(), s.syncInvoiceProfile)
@@ -396,32 +421,13 @@ func (s *Server) Engine() *gin.Engine {
 		r.NoRoute(func(c *gin.Context) {
 			p := c.Request.URL.Path
 			if strings.HasPrefix(p, "/api") || strings.HasPrefix(p, "/internal") {
-				c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
+				fail(c, http.StatusNotFound, "not found")
 				return
 			}
 			c.File(filepath.Join(s.WebDist, "index.html"))
 		})
 	}
 	return r
-}
-
-func cors(c *gin.Context) {
-	origin := c.GetHeader("Origin")
-	switch origin {
-	case "http://127.0.0.1:5173", "http://localhost:5173":
-		c.Header("Access-Control-Allow-Origin", origin)
-		c.Header("Access-Control-Allow-Credentials", "true")
-	default:
-		c.Header("Access-Control-Allow-Origin", "*")
-	}
-	c.Header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Request-Id")
-	c.Header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-	c.Header("Access-Control-Expose-Headers", "X-Request-Id, X-Target-Channel")
-	if c.Request.Method == http.MethodOptions {
-		c.AbortWithStatus(http.StatusNoContent)
-		return
-	}
-	c.Next()
 }
 
 type channelDTO struct {
@@ -998,10 +1004,6 @@ func pathID(c *gin.Context) (int64, bool) {
 		return 0, false
 	}
 	return id, true
-}
-
-func fail(c *gin.Context, status int, msg string) {
-	c.JSON(status, gin.H{"error": msg})
 }
 
 func notFoundOr500(c *gin.Context, err error) {

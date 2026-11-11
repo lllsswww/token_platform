@@ -366,6 +366,9 @@ func (s *Server) putRoleCapabilities(c *gin.Context) {
 		fail(c, http.StatusBadRequest, "invalid json")
 		return
 	}
+	if old, err := s.Store.ListRoleCapabilityCodes(id); err == nil {
+		auditCapture(c, gin.H{"role_id": id, "codes": old}, nil)
+	}
 	if err := s.Store.ReplaceRoleCapabilities(id, in.Codes); err != nil {
 		if strings.HasPrefix(err.Error(), "unknown capability") {
 			fail(c, http.StatusBadRequest, err.Error())
@@ -379,6 +382,7 @@ func (s *Server) putRoleCapabilities(c *gin.Context) {
 		fail(c, http.StatusInternalServerError, err.Error())
 		return
 	}
+	auditCapture(c, nil, gin.H{"role_id": id, "codes": codes})
 	c.JSON(http.StatusOK, gin.H{"codes": codes})
 }
 

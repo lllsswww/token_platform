@@ -38,7 +38,7 @@ func (s *Server) listStudioConversations(c *gin.Context) {
 		return
 	}
 	if s.Store == nil {
-		fail(c, http.StatusServiceUnavailable, "studio unavailable")
+		failCode(c, http.StatusServiceUnavailable, "studio unavailable", "STUDIO_UNAVAILABLE")
 		return
 	}
 	studio := strings.TrimSpace(c.Query("studio"))
@@ -65,7 +65,7 @@ func (s *Server) createStudioConversation(c *gin.Context) {
 		return
 	}
 	if s.Store == nil {
-		fail(c, http.StatusServiceUnavailable, "studio unavailable")
+		failCode(c, http.StatusServiceUnavailable, "studio unavailable", "STUDIO_UNAVAILABLE")
 		return
 	}
 	var body struct {
@@ -227,7 +227,7 @@ func (s *Server) deleteStudioConversation(c *gin.Context) {
 		return
 	}
 	if s.Store == nil {
-		fail(c, http.StatusServiceUnavailable, "studio unavailable")
+		failCode(c, http.StatusServiceUnavailable, "studio unavailable", "STUDIO_UNAVAILABLE")
 		return
 	}
 	if err := s.Store.SoftDeleteStudioConversation(id, tenantID, userID); err != nil {
@@ -261,7 +261,7 @@ func (s *Server) loadOwnedStudioConversation(c *gin.Context, tenantID, userID in
 		return store.StudioConversation{}, false
 	}
 	if s.Store == nil {
-		fail(c, http.StatusServiceUnavailable, "studio unavailable")
+		failCode(c, http.StatusServiceUnavailable, "studio unavailable", "STUDIO_UNAVAILABLE")
 		return store.StudioConversation{}, false
 	}
 	row, err := s.Store.GetStudioConversation(id)

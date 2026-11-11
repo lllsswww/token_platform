@@ -96,7 +96,7 @@ func (s *Server) uploadKYCDocument(c *gin.Context) {
 		return
 	}
 	if s.Objects == nil {
-		fail(c, http.StatusServiceUnavailable, "object store not configured")
+		failCode(c, http.StatusServiceUnavailable, "object store not configured", "OBJECT_STORE_NOT_CONFIGURED")
 		return
 	}
 	kind := strings.ToLower(strings.TrimSpace(c.PostForm("kind")))
@@ -157,7 +157,7 @@ func (s *Server) downloadKYCDocument(c *gin.Context) {
 		return
 	}
 	if s.Objects == nil {
-		fail(c, http.StatusServiceUnavailable, "object store not configured")
+		failCode(c, http.StatusServiceUnavailable, "object store not configured", "OBJECT_STORE_NOT_CONFIGURED")
 		return
 	}
 	rc, obj, err := s.Objects.Get(c.Request.Context(), key)
@@ -263,7 +263,7 @@ func (s *Server) startFaceKYC(c *gin.Context) {
 func (s *Server) faceKYCCallback(c *gin.Context) {
 	token := strings.TrimSpace(s.FaceCallbackToken)
 	if token == "" {
-		fail(c, http.StatusNotImplemented, "face provider not configured")
+		failCode(c, http.StatusNotImplemented, "face provider not configured", "FACE_PROVIDER_NOT_CONFIGURED")
 		return
 	}
 	got := strings.TrimSpace(c.GetHeader("X-Face-Callback-Token"))
@@ -272,7 +272,7 @@ func (s *Server) faceKYCCallback(c *gin.Context) {
 		return
 	}
 	if s.Store == nil {
-		fail(c, http.StatusServiceUnavailable, "portal unavailable")
+		failCode(c, http.StatusServiceUnavailable, "portal unavailable", "PORTAL_UNAVAILABLE")
 		return
 	}
 	var in struct {
@@ -363,7 +363,7 @@ func (s *Server) ownKYCObject(c *gin.Context, tenantID int64, key string) bool {
 		return false
 	}
 	if s.Objects == nil {
-		fail(c, http.StatusServiceUnavailable, "object store not configured")
+		failCode(c, http.StatusServiceUnavailable, "object store not configured", "OBJECT_STORE_NOT_CONFIGURED")
 		return false
 	}
 	rc, _, err := s.Objects.Get(c.Request.Context(), key)

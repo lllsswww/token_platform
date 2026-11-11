@@ -182,7 +182,7 @@ func (s *Server) prepareRegister(c *gin.Context, in registerBody) (string, strin
 		return "", "", false
 	}
 	if s.Store == nil || s.Auth == nil || s.Sessions == nil {
-		fail(c, http.StatusServiceUnavailable, "portal unavailable")
+		failCode(c, http.StatusServiceUnavailable, "portal unavailable", "PORTAL_UNAVAILABLE")
 		return "", "", false
 	}
 	hash, err := auth.HashPassword(in.Password)
@@ -248,7 +248,7 @@ func (s *Server) finishRegister(c *gin.Context, userID, tenantID int64, email st
 		fail(c, http.StatusInternalServerError, "session failed")
 		return
 	}
-	setSessionCookie(c, sid, int(s.Sessions.TTL().Seconds()))
+	s.setSessionCookie(c, sid, int(s.Sessions.TTL().Seconds()))
 	token := ""
 	if ident.User.EmailStatus != "verified" {
 		token = s.issueVerify(userID, email)
@@ -351,10 +351,6 @@ func (s *Server) rejectUnverifiedEmail(c *gin.Context) bool {
 	}
 	failCode(c, http.StatusForbidden, "email not verified", "EMAIL_UNVERIFIED")
 	return true
-}
-
-func failCode(c *gin.Context, status int, msg, code string) {
-	c.JSON(status, gin.H{"error": msg, "code": code})
 }
 
 func newVerifyToken() (string, error) {

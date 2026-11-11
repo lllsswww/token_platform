@@ -66,7 +66,7 @@ func (s *Server) phoneStatus(c *gin.Context) {
 	}
 	gate := s.phones()
 	if gate == nil {
-		fail(c, http.StatusServiceUnavailable, "portal unavailable")
+		failCode(c, http.StatusServiceUnavailable, "portal unavailable", "PORTAL_UNAVAILABLE")
 		return
 	}
 	_, err = gate.LookupPhone(phone)
@@ -98,7 +98,7 @@ func (s *Server) sendLoginCode(c *gin.Context) {
 	}
 	gate := s.phones()
 	if gate == nil {
-		fail(c, http.StatusServiceUnavailable, "portal unavailable")
+		failCode(c, http.StatusServiceUnavailable, "portal unavailable", "PORTAL_UNAVAILABLE")
 		return
 	}
 	if _, err := gate.LookupPhone(phone); err != nil {
@@ -115,7 +115,7 @@ func (s *Server) sendLoginCode(c *gin.Context) {
 func (s *Server) sendRegisterCode(c *gin.Context, phone string) {
 	gate := s.phones()
 	if gate == nil {
-		fail(c, http.StatusServiceUnavailable, "portal unavailable")
+		failCode(c, http.StatusServiceUnavailable, "portal unavailable", "PORTAL_UNAVAILABLE")
 		return
 	}
 	_, err := gate.LookupPhone(phone)
@@ -132,7 +132,7 @@ func (s *Server) sendRegisterCode(c *gin.Context, phone string) {
 
 func (s *Server) issuePhoneCode(c *gin.Context, gate PhoneGate, phone string) {
 	if s.Codes == nil && !s.ExposeVerifyToken {
-		fail(c, http.StatusServiceUnavailable, "sms unavailable")
+		failCode(c, http.StatusServiceUnavailable, "sms unavailable", "SMS_UNAVAILABLE")
 		return
 	}
 	plain, err := newSMSCode()
@@ -150,7 +150,7 @@ func (s *Server) issuePhoneCode(c *gin.Context, gate PhoneGate, phone string) {
 	}
 	if s.Codes != nil {
 		if err := s.Codes.SendLoginCode(phone, plain); err != nil {
-			fail(c, http.StatusBadGateway, "sms failed")
+			failCode(c, http.StatusBadGateway, "sms failed", "SMS_FAILED")
 			return
 		}
 	}
@@ -174,7 +174,7 @@ func (s *Server) loginBySMS(c *gin.Context, in loginBody) (int64, bool) {
 	}
 	gate := s.phones()
 	if gate == nil {
-		fail(c, http.StatusServiceUnavailable, "portal unavailable")
+		failCode(c, http.StatusServiceUnavailable, "portal unavailable", "PORTAL_UNAVAILABLE")
 		return 0, false
 	}
 	if err := gate.TakePhoneCode(phone, hashVerifyToken(code)); err != nil {
@@ -218,7 +218,7 @@ func (s *Server) registerByPhone(c *gin.Context, in registerBody) {
 	}
 	gate := s.phones()
 	if s.Store == nil || s.Auth == nil || s.Sessions == nil || gate == nil {
-		fail(c, http.StatusServiceUnavailable, "portal unavailable")
+		failCode(c, http.StatusServiceUnavailable, "portal unavailable", "PORTAL_UNAVAILABLE")
 		return
 	}
 	if err := gate.TakePhoneCode(phone, hashVerifyToken(code)); err != nil {

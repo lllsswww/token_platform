@@ -219,7 +219,7 @@ func (s *Server) sampleCompute(c *gin.Context) {
 
 func (s *Server) requireCompute(c *gin.Context) *compute.Client {
 	if s == nil || s.Compute == nil || strings.TrimSpace(s.Compute.Base) == "" {
-		fail(c, http.StatusServiceUnavailable, "compute service is not configured")
+		failCode(c, http.StatusServiceUnavailable, "compute service is not configured", "COMPUTE_NOT_CONFIGURED")
 		return nil
 	}
 	return s.Compute
@@ -306,7 +306,7 @@ func (s *Server) inventoryBook() *inventory.DB {
 func (s *Server) getComputeInventory(c *gin.Context) {
 	book := s.inventoryBook()
 	if book == nil {
-		fail(c, http.StatusServiceUnavailable, "inventory is not configured")
+		failCode(c, http.StatusServiceUnavailable, "inventory is not configured", "INVENTORY_NOT_CONFIGURED")
 		return
 	}
 	snap, err := book.Snapshot(c.Request.Context())
@@ -320,7 +320,7 @@ func (s *Server) getComputeInventory(c *gin.Context) {
 func (s *Server) applyComputeInventory(c *gin.Context) {
 	book := s.inventoryBook()
 	if book == nil {
-		fail(c, http.StatusServiceUnavailable, "inventory is not configured")
+		failCode(c, http.StatusServiceUnavailable, "inventory is not configured", "INVENTORY_NOT_CONFIGURED")
 		return
 	}
 	var report inventory.Report
@@ -351,7 +351,8 @@ func failCompute(c *gin.Context, err error) {
 	case strings.Contains(msg, "capacity"), strings.Contains(msg, "maintenance"), strings.Contains(msg, "already released"):
 		status = http.StatusConflict
 	case strings.Contains(msg, "not configured"):
-		status = http.StatusServiceUnavailable
+		failCode(c, http.StatusServiceUnavailable, msg, "COMPUTE_NOT_CONFIGURED")
+		return
 	}
 	fail(c, status, msg)
 }

@@ -1,0 +1,37 @@
+# Simulated cluster for cmd/invsim (inventory collector stage A).
+#
+#   go run ./cmd/invsim --config configs/invsim.example.yaml
+#
+# A section that is missing or empty is sent as null ("not collected"), never as
+# an empty list, so the platform keeps what it already knows about that class.
+cluster_ref: local          # must match compute_pool.cluster_ref ("local" for the seeded pools)
+url: http://127.0.0.1:8084/v1/inventory
+interval: 15s               # keep well below the 1 minute freshness window
+
+gpus:
+  - node: gpu-node-01
+    model: sim-A100          # matched case-insensitively against compute_pool.gpu_type (the seeded pool uses sim-A100)
+    memory_gb: 80
+    count: 8
+    allocated: 2            # cards in use; unhealthy / draining default to 0, the rest are idle
+  - node: gpu-node-02
+    model: sim-A100
+    memory_gb: 80
+    count: 8
+
+storage:
+  - storage_class: nvme-parallel
+    protocol: nfs
+    fabric: ib-a
+    network_id: ib-part-1
+    endpoint: 10.0.0.10:/export
+    capacity_total_gb: 102400
+    capacity_free_gb: 81920
+    throughput_mbps: 80000
+    replication: 1
+    encrypted: true
+
+network:
+  - fabric: ib-a
+    network_id: ib-part-1
+    bandwidth_mbps: 400000

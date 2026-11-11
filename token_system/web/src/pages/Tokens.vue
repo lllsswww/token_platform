@@ -125,6 +125,11 @@ import { api } from '../api'
 import { hasCap, session } from '../auth'
 import Can from '../components/Can.vue'
 import TenantSelect from '../components/TenantSelect.vue'
+import { useConfirm } from '../composables/useConfirm'
+import { useToast } from '../composables/useToast'
+
+const { ask } = useConfirm()
+const toast = useToast()
 
 const items = ref([])
 const tenants = ref([])
@@ -358,7 +363,15 @@ async function copyPrefix(item) {
 }
 
 async function revoke(item) {
-  if (!confirm(`吊销 API Key「${item.name}」(sk-${item.token_prefix}…) 后立即失效，确定？`)) return
+  const ok = await ask({
+    level: 'danger',
+    title: '吊销 API Key',
+    message: `吊销「${item.name}」(sk-${item.token_prefix}…)？`,
+    impact: ['吊销后立即失效，无法恢复。', '使用这个 Key 的调用方会马上收到错误。'],
+    expect: item.name || item.token_prefix,
+    confirmText: '吊销',
+  })
+  if (!ok) return
   error.value = ''
   notice.value = ''
   try {
@@ -366,12 +379,19 @@ async function revoke(item) {
     notice.value = '已吊销，已从列表隐藏。可在状态下拉选择「已吊销」查看。'
     await load()
   } catch (e) {
-    error.value = e.message
+    toast.error(e)
   }
 }
 
 async function freeze(item) {
-  if (!confirm(`冻结「${item.name}」后新请求立即 401 TOKEN_FROZEN，确定？`)) return
+  const ok = await ask({
+    level: 'caution',
+    title: '冻结 API Key',
+    message: `冻结「${item.name}」？`,
+    impact: ['新请求立即返回 401 TOKEN_FROZEN。', '可以随时解冻。'],
+    confirmText: '冻结',
+  })
+  if (!ok) return
   error.value = ''
   notice.value = ''
   try {
@@ -379,7 +399,7 @@ async function freeze(item) {
     notice.value = '已冻结，新请求立即拒绝'
     await load()
   } catch (e) {
-    error.value = e.message
+    toast.error(e)
   }
 }
 
@@ -396,7 +416,14 @@ async function unfreeze(item) {
 }
 
 async function rotate(item) {
-  if (!confirm(`轮换「${item.name}」会签发新明文，旧 Key 在宽限期内仍可用。确定？`)) return
+  const ok = await ask({
+    level: 'caution',
+    title: '轮换 API Key',
+    message: `轮换「${item.name}」？`,
+    impact: ['会签发新的明文 Key，只展示一次。', '旧 Key 在宽限期内仍可用，宽限结束自动作废。'],
+    confirmText: '轮换',
+  })
+  if (!ok) return
   error.value = ''
   notice.value = ''
   issued.value = ''
@@ -406,12 +433,20 @@ async function rotate(item) {
     notice.value = '已轮换。新明文只展示这一次；旧 Key 宽限结束自动作废'
     await load()
   } catch (e) {
-    error.value = e.message
+    toast.error(e)
   }
 }
 
 async function blacklist(item) {
-  if (!confirm(`把 sk-${item.token_prefix}… 写入平台黑名单，新请求立即 403 BLACKLISTED。确定？`)) return
+  const ok = await ask({
+    level: 'danger',
+    title: '写入平台黑名单',
+    message: `把 sk-${item.token_prefix}… 写入平台黑名单？`,
+    impact: ['新请求立即返回 403 BLACKLISTED。', '可以在黑名单页解除。'],
+    expect: item.name || item.token_prefix,
+    confirmText: '拉黑',
+  })
+  if (!ok) return
   error.value = ''
   notice.value = ''
   try {
@@ -419,7 +454,7 @@ async function blacklist(item) {
     notice.value = '已拉黑。可在黑名单页解除'
     await load()
   } catch (e) {
-    error.value = e.message
+    toast.error(e)
   }
 }
 

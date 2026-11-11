@@ -3,6 +3,7 @@ package controlplane
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"log"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"token_system/internal/auth"
 	"token_system/internal/observe"
 	"token_system/internal/routing"
 	"token_system/internal/store"
@@ -199,7 +201,7 @@ func (s *Server) listAudit(c *gin.Context) {
 	}
 	out := make([]gin.H, 0, len(items))
 	for _, row := range items {
-		out = append(out, gin.H{
+		item := gin.H{
 			"id":            row.ID,
 			"actor_user_id": row.ActorUserID,
 			"actor_name":    row.ActorName,
@@ -207,8 +209,19 @@ func (s *Server) listAudit(c *gin.Context) {
 			"target_type":   row.TargetType,
 			"target_id":     row.TargetID,
 			"result":        row.Result,
+			"ip":            row.IP,
+			"request_id":    row.RequestID,
+			"tenant_id":     row.TenantID,
+			"reason":        row.Reason,
 			"created_at":    row.CreatedAt.Format("2006-01-02 15:04:05"),
-		})
+		}
+		if row.BeforeJSON != "" {
+			item["before"] = json.RawMessage(row.BeforeJSON)
+		}
+		if row.AfterJSON != "" {
+			item["after"] = json.RawMessage(row.AfterJSON)
+		}
+		out = append(out, item)
 	}
 	c.JSON(http.StatusOK, gin.H{"items": out, "total": total, "page": q.Page, "page_size": q.PageSize})
 }
@@ -223,27 +236,65 @@ func (s *Server) auditWrites() gin.HandlerFunc {
 		}
 		c.Next()
 		ident, ok := identityFrom(c)
-		if !ok || ident.User.ID <= 0 || s.Store == nil {
+		if !ok || ident.User.ID <= 0 || (s.Store == nil && s.auditHook == nil) {
 			return
 		}
-		action, targetType, targetID := auditMeta(c)
-		if action == "" {
+		if c.GetBool(ctxAuditSkip) {
+			return
+		}
+		action, targetType, targetID, skip := auditResolve(c)
+		if skip || action == "" {
 			return
 		}
 		result := "ok"
 		if c.Writer.Status() >= 400 {
 			result = "error"
 		}
-		if err := s.Store.AppendAudit(store.AuditRow{
+		row := store.AuditRow{
 			ActorUserID: ident.User.ID,
 			Action:      action,
 			TargetType:  targetType,
 			TargetID:    targetID,
 			Result:      result,
-		}); err != nil {
+			IP:          c.ClientIP(),
+			RequestID:   requestID(c),
+			TenantID:    auditTenantID(c, ident),
+			Reason:      auditReason(c),
+			BeforeJSON:  auditCtxString(c, ctxAuditBefore),
+			AfterJSON:   auditCtxString(c, ctxAuditAfter),
+		}
+		if s.auditHook != nil {
+			s.auditHook(row)
+			return
+		}
+		if err := s.Store.AppendAudit(row); err != nil {
 			log.Printf("admin_audit: %v", err)
 		}
 	}
+}
+
+// auditTenantID is the tenant an action touched: what the handler recorded,
+// else the caller's own tenant, else the tenant named in the route or query.
+func auditTenantID(c *gin.Context, ident auth.Identity) int64 {
+	if v, ok := c.Get(ctxAuditTenant); ok {
+		if id, ok := v.(int64); ok && id > 0 {
+			return id
+		}
+	}
+	if id, scoped := ident.TenantScoped(); scoped && id > 0 {
+		return id
+	}
+	if strings.HasPrefix(c.FullPath(), "/api/v1/tenants/:id") {
+		if id, err := strconv.ParseInt(c.Param("id"), 10, 64); err == nil && id > 0 {
+			return id
+		}
+	}
+	for _, raw := range []string{c.Param("tenant_id"), c.Query("tenant_id")} {
+		if id, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64); err == nil && id > 0 {
+			return id
+		}
+	}
+	return 0
 }
 
 func auditMeta(c *gin.Context) (action, targetType, targetID string) {

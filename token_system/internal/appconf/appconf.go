@@ -96,6 +96,9 @@ type Conf struct {
 	KYCPayeeName               string
 	KYCPayeeBank               string
 	KYCPayeeAccount            string
+	ReauthTTL                  time.Duration
+	ReauthEnforce              bool
+	CPAllowedOrigins           string
 }
 
 func Load() Conf {
@@ -187,6 +190,9 @@ func Load() Conf {
 		KYCPayeeName:               env("KYC_PAYEE_NAME", ""),
 		KYCPayeeBank:               env("KYC_PAYEE_BANK", ""),
 		KYCPayeeAccount:            env("KYC_PAYEE_ACCOUNT", ""),
+		ReauthTTL:                  duration("REAUTH_TTL", 5*time.Minute),
+		ReauthEnforce:              boolEnv("REAUTH_ENFORCE", false),
+		CPAllowedOrigins:           env("CP_ALLOWED_ORIGINS", "http://127.0.0.1:5173,http://localhost:5173"),
 	}
 }
 

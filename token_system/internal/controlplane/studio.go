@@ -50,11 +50,11 @@ func (s *Server) uploadStudioReference(c *gin.Context) {
 	}
 	tasks := s.studioTasks()
 	if tasks == nil {
-		fail(c, http.StatusServiceUnavailable, "studio unavailable")
+		failCode(c, http.StatusServiceUnavailable, "studio unavailable", "STUDIO_UNAVAILABLE")
 		return
 	}
 	if s.Objects == nil {
-		fail(c, http.StatusServiceUnavailable, "object store not configured")
+		failCode(c, http.StatusServiceUnavailable, "object store not configured", "OBJECT_STORE_NOT_CONFIGURED")
 		return
 	}
 	pending, err := tasks.CountPendingReferences(tenantID)
@@ -172,7 +172,7 @@ func (s *Server) listStudioImages(c *gin.Context) {
 	}
 	tasks := s.studioTasks()
 	if tasks == nil {
-		fail(c, http.StatusServiceUnavailable, "studio unavailable")
+		failCode(c, http.StatusServiceUnavailable, "studio unavailable", "STUDIO_UNAVAILABLE")
 		return
 	}
 	limit, _ := strconv.Atoi(c.Query("limit"))
@@ -206,7 +206,7 @@ func (s *Server) getStudioImageFile(c *gin.Context) {
 	}
 	tasks := s.studioTasks()
 	if tasks == nil {
-		fail(c, http.StatusServiceUnavailable, "studio unavailable")
+		failCode(c, http.StatusServiceUnavailable, "studio unavailable", "STUDIO_UNAVAILABLE")
 		return
 	}
 	task, err := tasks.GetMediaTask(id)
@@ -241,7 +241,7 @@ func (s *Server) ownReference(c *gin.Context, tenantID int64, id string) (store.
 	}
 	tasks := s.studioTasks()
 	if tasks == nil {
-		fail(c, http.StatusServiceUnavailable, "studio unavailable")
+		failCode(c, http.StatusServiceUnavailable, "studio unavailable", "STUDIO_UNAVAILABLE")
 		return store.MediaTask{}, "", false
 	}
 	task, err := tasks.GetMediaTask(id)
@@ -264,7 +264,7 @@ func (s *Server) ownReference(c *gin.Context, tenantID int64, id string) (store.
 
 func (s *Server) writeStudioObject(c *gin.Context, key, id string, index int, attachment bool) {
 	if s.Objects == nil {
-		fail(c, http.StatusServiceUnavailable, "object store not configured")
+		failCode(c, http.StatusServiceUnavailable, "object store not configured", "OBJECT_STORE_NOT_CONFIGURED")
 		return
 	}
 	rc, _, err := s.Objects.Get(c.Request.Context(), key)

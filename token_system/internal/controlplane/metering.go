@@ -169,7 +169,7 @@ func (s *Server) replayDeadLetter(c *gin.Context) {
 		return
 	}
 	if s.Producer == nil {
-		fail(c, http.StatusServiceUnavailable, "kafka producer unavailable")
+		failCode(c, http.StatusServiceUnavailable, "kafka producer unavailable", "KAFKA_UNAVAILABLE")
 		return
 	}
 	ev, err := metering.DecodeEvent(row.Payload)

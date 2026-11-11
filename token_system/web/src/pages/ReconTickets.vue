@@ -16,6 +16,7 @@
         <input v-model="billNo" placeholder="BILL-…" @keyup.enter="reload" />
       </label>
       <button class="btn secondary btn-sm" type="button" @click="reload">查询</button>
+      <CsvExportButton filename="对账工单" :columns="exportColumns" :rows="items" />
     </div>
     <p class="muted tiny">对账差异只开单，不自动关单；关单前会重新对账，勾稽一致才可关闭。</p>
     <div class="table-wrap">
@@ -73,6 +74,17 @@ import { onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { api } from '../api'
 import Can from '../components/Can.vue'
+import CsvExportButton from '../components/CsvExportButton.vue'
+
+const exportColumns = [
+  { title: '工单', key: 'ticket_no' },
+  { title: '账单', key: 'bill_no' },
+  { title: '租户', get: (r) => r.tenant_name || `#${r.tenant_id}` },
+  { title: '金额差', key: 'amount_gap' },
+  { title: 'token 差', key: 'token_gap' },
+  { title: '资金差', key: 'funds_gap' },
+  { title: '状态', get: (r) => (r.status === 'open' ? '未关闭' : '已关闭') },
+]
 
 const route = useRoute()
 const items = ref([])

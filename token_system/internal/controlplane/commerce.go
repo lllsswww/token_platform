@@ -45,6 +45,7 @@ func (s *Server) getRecharge(c *gin.Context) {
 }
 
 func (s *Server) confirmRecharge(c *gin.Context) {
+	s.auditBeforeBilling(c, "/internal/v1/recharges/"+url.PathEscape(c.Param("no")))
 	s.proxyBillingPost(c, "/internal/v1/recharges/"+c.Param("no")+"/confirm", nil)
 }
 
@@ -158,6 +159,7 @@ func (s *Server) payOrder(c *gin.Context) {
 }
 
 func (s *Server) confirmOrder(c *gin.Context) {
+	s.auditBeforeBilling(c, "/internal/v1/orders/"+url.PathEscape(c.Param("no")))
 	s.proxyBillingPost(c, "/internal/v1/orders/"+c.Param("no")+"/confirm", map[string]any{})
 }
 
@@ -212,6 +214,7 @@ func (s *Server) collectBill(c *gin.Context) {
 }
 
 func (s *Server) markBillPaid(c *gin.Context) {
+	s.auditBeforeBilling(c, "/internal/v1/bills/"+url.PathEscape(c.Param("no")))
 	s.proxyBillingPost(c, "/internal/v1/bills/"+c.Param("no")+"/pay", map[string]any{})
 }
 
@@ -243,6 +246,7 @@ func (s *Server) adjustBill(c *gin.Context) {
 		fail(c, http.StatusBadRequest, "invalid json")
 		return
 	}
+	s.auditBeforeBilling(c, "/internal/v1/bills/"+url.PathEscape(c.Param("no")))
 	s.proxyBillingPost(c, "/internal/v1/bills/"+c.Param("no")+"/adjust", in)
 }
 
@@ -283,6 +287,7 @@ func (s *Server) issueInvoice(c *gin.Context) {
 }
 
 func (s *Server) creditInvoice(c *gin.Context) {
+	s.auditBeforeBilling(c, "/internal/v1/invoices/"+url.PathEscape(c.Param("no")))
 	s.proxyBillingPost(c, "/internal/v1/invoices/"+c.Param("no")+"/credit", map[string]any{})
 }
 
@@ -403,10 +408,31 @@ func (s *Server) proxyBillingPost(c *gin.Context, path string, body any) {
 		failBilling(c, err)
 		return
 	}
-	if id := jsonTenantID(out); id > 0 && s.denyIfOutsideScope(c, id) {
+	id := jsonTenantID(out)
+	auditTenant(c, id)
+	if c.GetBool(ctxAuditWantAfter) {
+		auditCapture(c, nil, out)
+	}
+	if id > 0 && s.denyIfOutsideScope(c, id) {
 		return
 	}
 	c.JSON(http.StatusOK, out)
+}
+
+// auditBeforeBilling records the billing object a high-risk action is about to
+// change, and asks proxyBillingPost to record the response as the "after" state.
+// A failed read only means the audit row has no "before"; it never blocks the action.
+func (s *Server) auditBeforeBilling(c *gin.Context, path string) {
+	cli := s.billingClient()
+	if cli == nil {
+		return
+	}
+	var cur gin.H
+	if err := cli.Get(c.Request.Context(), path, nil, &cur); err != nil {
+		return
+	}
+	auditCapture(c, cur, nil)
+	c.Set(ctxAuditWantAfter, true)
 }
 
 func (s *Server) denyCommerceTenant(c *gin.Context, raw any) bool {

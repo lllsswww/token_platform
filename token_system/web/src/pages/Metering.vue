@@ -38,6 +38,7 @@
       <div class="filter-actions">
         <button class="btn" type="submit" :disabled="loading">筛选</button>
         <button class="btn secondary" type="button" :disabled="loading" @click="resetFilters">重置</button>
+        <CsvExportButton filename="计量" :columns="exportColumns" :rows="items" />
       </div>
     </form>
 
@@ -153,7 +154,18 @@ import { api } from '../api'
 import { hasCap, session } from '../auth'
 import TenantSelect from '../components/TenantSelect.vue'
 import SearchSelect from '../components/SearchSelect.vue'
+import CsvExportButton from '../components/CsvExportButton.vue'
 import { channelOptions } from '../select-options'
+
+const exportColumns = [
+  { title: '窗口开始', key: 'period_start' },
+  { title: '窗口结束', key: 'period_end' },
+  { title: '租户', get: (r) => r.tenant_name || `#${r.tenant_id}` },
+  { title: '模型', key: 'model' },
+  { title: '渠道', get: (r) => r.channel_name || (r.channel_id ? `#${r.channel_id}` : '未标注') },
+  { title: '请求数', key: 'request_count' },
+  { title: 'tokens', key: 'total_tokens' },
+]
 
 const items = ref([])
 const total = ref(0)

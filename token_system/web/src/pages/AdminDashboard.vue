@@ -136,6 +136,7 @@
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { api } from '../api'
 import { session, hasCap, scopeLabel } from '../auth'
+import { failWhen, usePolling } from '../composables/usePolling'
 import BarChart from '../components/BarChart.vue'
 import HBarList from '../components/HBarList.vue'
 import DonutChart from '../components/DonutChart.vue'
@@ -176,7 +177,6 @@ const seen = reactive({
   tasks: false,
   pools: false,
 })
-let timer = 0
 let alive = true
 
 const canUsage = computed(() => hasCap('usage.read'))
@@ -397,15 +397,12 @@ async function load(liveOnly = false) {
   }
 }
 
-onMounted(() => {
-  load(false)
-  timer = window.setInterval(() => {
-    if (document.hidden || loading.value) return
-    load(true)
-  }, 30000)
-})
+onMounted(() => load(false))
+// Only the live panels (health, alerts) are refreshed; a failed panel backs off.
+usePolling(failWhen(async () => {
+  if (!loading.value) await load(true)
+}, () => misses.value.includes('健康') || misses.value.includes('告警')), { interval: 30000 })
 onUnmounted(() => {
   alive = false
-  if (timer) window.clearInterval(timer)
 })
 </script>

@@ -25,7 +25,7 @@ func (s *Server) billingClient() *billing.Client {
 func (s *Server) requireBilling(c *gin.Context) *billing.Client {
 	cli := s.billingClient()
 	if cli == nil {
-		fail(c, http.StatusServiceUnavailable, "billing service is not configured")
+		failCode(c, http.StatusServiceUnavailable, "billing service is not configured", "BILLING_NOT_CONFIGURED")
 		return nil
 	}
 	return cli
@@ -104,6 +104,8 @@ func (s *Server) updateAccountCredit(c *gin.Context) {
 		failBilling(c, err)
 		return
 	}
+	auditCapture(c, prev, out)
+	auditTenant(c, prev.TenantID)
 	c.JSON(http.StatusOK, out)
 }
 
@@ -172,6 +174,8 @@ func (s *Server) grantCredit(c *gin.Context) {
 		failBilling(c, err)
 		return
 	}
+	auditCapture(c, nil, out)
+	auditTenant(c, tid)
 	c.JSON(http.StatusCreated, out)
 }
 
@@ -272,11 +276,13 @@ func (s *Server) publishPrice(c *gin.Context) {
 	}
 	var in map[string]any
 	_ = c.ShouldBindJSON(&in)
+	s.auditBeforeBilling(c, "/internal/v1/price-plans/"+strconv.FormatInt(id, 10))
 	var out billing.PricePlanDTO
 	if err := cli.Post(c.Request.Context(), "/internal/v1/price-plans/"+strconv.FormatInt(id, 10)+"/publish", in, &out); err != nil {
 		failBilling(c, err)
 		return
 	}
+	auditCapture(c, nil, out)
 	c.JSON(http.StatusOK, out)
 }
 
@@ -297,11 +303,13 @@ func (s *Server) postPriceAction(c *gin.Context, action string) {
 	if !ok {
 		return
 	}
+	s.auditBeforeBilling(c, "/internal/v1/price-plans/"+strconv.FormatInt(id, 10))
 	var out billing.PricePlanDTO
 	if err := cli.Post(c.Request.Context(), "/internal/v1/price-plans/"+strconv.FormatInt(id, 10)+"/"+action, map[string]any{}, &out); err != nil {
 		failBilling(c, err)
 		return
 	}
+	auditCapture(c, nil, out)
 	c.JSON(http.StatusOK, out)
 }
 
@@ -314,11 +322,13 @@ func (s *Server) deletePrice(c *gin.Context) {
 	if !ok {
 		return
 	}
+	s.auditBeforeBilling(c, "/internal/v1/price-plans/"+strconv.FormatInt(id, 10))
 	var out gin.H
 	if err := cli.Delete(c.Request.Context(), "/internal/v1/price-plans/"+strconv.FormatInt(id, 10), &out); err != nil {
 		failBilling(c, err)
 		return
 	}
+	auditCapture(c, nil, gin.H{"deleted": true, "id": id})
 	c.JSON(http.StatusOK, out)
 }
 
@@ -366,6 +376,7 @@ func (s *Server) createFX(c *gin.Context) {
 		failBilling(c, err)
 		return
 	}
+	auditCapture(c, nil, out)
 	c.JSON(http.StatusCreated, out)
 }
 
@@ -401,18 +412,14 @@ func failBilling(c *gin.Context, err error) {
 	}
 	var rpc billing.RPCError
 	if errors.As(err, &rpc) {
-		payload := gin.H{"error": rpc.Message}
-		if rpc.Code != "" {
-			payload["code"] = rpc.Code
-		}
-		c.JSON(rpc.Status, payload)
+		failErrCode(c, rpc.Status, rpc.Message, rpc.Code)
 		return
 	}
 	switch {
 	case errors.Is(err, billing.ErrInsufficientBalance):
 		fail(c, http.StatusPaymentRequired, err.Error())
 	case errors.Is(err, billing.ErrCreditLimitExceeded):
-		c.JSON(http.StatusForbidden, gin.H{"error": err.Error(), "code": "CREDIT_LIMIT_EXCEEDED"})
+		failCode(c, http.StatusForbidden, err.Error(), "CREDIT_LIMIT_EXCEEDED")
 	case errors.Is(err, billing.ErrInvalidAmount), errors.Is(err, billing.ErrInvalidModel), errors.Is(err, billing.ErrInvalidRules), errors.Is(err, billing.ErrInvalidFX), errors.Is(err, billing.ErrNotDraft), errors.Is(err, billing.ErrAlreadyPublished), errors.Is(err, billing.ErrNotPublished), errors.Is(err, billing.ErrNotRetired):
 		fail(c, http.StatusBadRequest, err.Error())
 	case errors.Is(err, billing.ErrTestTopupDisabled):

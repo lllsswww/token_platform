@@ -102,6 +102,11 @@ import { hasCap } from '../auth'
 import Can from '../components/Can.vue'
 import SearchSelect from '../components/SearchSelect.vue'
 import { namedOptions } from '../select-options'
+import { useConfirm } from '../composables/useConfirm'
+import { useToast } from '../composables/useToast'
+
+const { ask } = useConfirm()
+const toast = useToast()
 
 const items = ref([])
 const pools = ref([])
@@ -194,7 +199,14 @@ async function allocate() {
 }
 
 async function release(item) {
-  if (!confirm(`释放实例 ${item.instance_id} ？卡会退回计算池。`)) return
+  const ok = await ask({
+    level: 'caution',
+    title: '释放实例',
+    message: `释放实例 ${item.instance_id}？`,
+    impact: ['卡会退回计算池。'],
+    confirmText: '释放',
+  })
+  if (!ok) return
   error.value = ''
   notice.value = ''
   try {
@@ -202,7 +214,7 @@ async function release(item) {
     notice.value = '已释放'
     await load()
   } catch (e) {
-    error.value = e.message
+    toast.error(e)
   }
 }
 

@@ -1041,10 +1041,25 @@ CREATE TABLE IF NOT EXISTS admin_audit (
   target_type VARCHAR(64) NOT NULL,
   target_id VARCHAR(128) NOT NULL DEFAULT '',
   result VARCHAR(16) NOT NULL,
+  ip VARCHAR(64) NOT NULL DEFAULT '',
+  request_id VARCHAR(64) NOT NULL DEFAULT '',
+  tenant_id BIGINT NOT NULL DEFAULT 0,
+  reason VARCHAR(255) NOT NULL DEFAULT '',
+  before_json JSON NULL,
+  after_json JSON NULL,
   created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   INDEX idx_audit_created (created_at),
   INDEX idx_audit_actor (actor_user_id, created_at),
-  INDEX idx_audit_action (action, created_at)
+  INDEX idx_audit_action (action, created_at),
+  INDEX idx_audit_request (request_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- Platform-wide switches that operators change at run time (see store/setting.go).
+CREATE TABLE IF NOT EXISTS system_setting (
+  setting_key VARCHAR(64) PRIMARY KEY,
+  setting_value VARCHAR(255) NOT NULL,
+  updated_by BIGINT NOT NULL DEFAULT 0,
+  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- Phase 07: consumer dead letters. Payload is the original usage-event JSON.

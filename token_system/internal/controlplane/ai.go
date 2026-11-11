@@ -224,7 +224,7 @@ func (s *Server) uploadKBDocument(c *gin.Context) {
 		return
 	}
 	if s.Objects == nil {
-		fail(c, http.StatusServiceUnavailable, "object store not configured")
+		failCode(c, http.StatusServiceUnavailable, "object store not configured", "OBJECT_STORE_NOT_CONFIGURED")
 		return
 	}
 	fh, err := c.FormFile("file")
@@ -289,7 +289,7 @@ func (s *Server) reindexKBDocument(c *gin.Context) {
 		return
 	}
 	if s.AI == nil {
-		fail(c, http.StatusServiceUnavailable, "ai platform not configured")
+		failCode(c, http.StatusServiceUnavailable, "ai platform not configured", "AI_NOT_CONFIGURED")
 		return
 	}
 	if err := s.AI.Index(c.Request.Context(), doc.ID); err != nil {
@@ -323,7 +323,7 @@ func (s *Server) presignKBDocument(c *gin.Context) {
 		return
 	}
 	if s.Signer.Secret == nil {
-		fail(c, http.StatusServiceUnavailable, "download signer not configured")
+		failCode(c, http.StatusServiceUnavailable, "download signer not configured", "SIGNER_NOT_CONFIGURED")
 		return
 	}
 	url := s.Signer.URL(publicOrigin(c), doc.ObjectKey, 15*time.Minute)
@@ -343,7 +343,7 @@ func (s *Server) downloadKBObject(c *gin.Context) {
 		return
 	}
 	if s.Objects == nil {
-		fail(c, http.StatusServiceUnavailable, "object store not configured")
+		failCode(c, http.StatusServiceUnavailable, "object store not configured", "OBJECT_STORE_NOT_CONFIGURED")
 		return
 	}
 	rc, obj, err := s.Objects.Get(c.Request.Context(), key)

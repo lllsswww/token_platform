@@ -5,6 +5,7 @@
 
     <div class="toolbar">
       <button v-if="canCreate" class="btn" type="button" @click="startCreate">新建租户</button>
+      <CsvExportButton filename="租户" :columns="exportColumns" :rows="items" />
     </div>
 
     <form v-if="editing" class="inset-form" @submit.prevent="save">
@@ -118,6 +119,7 @@ import { api } from '../api'
 import { hasCap, session } from '../auth'
 import SearchSelect from '../components/SearchSelect.vue'
 import FlagMark from '../components/FlagMark.vue'
+import CsvExportButton from '../components/CsvExportButton.vue'
 import { CURRENCY_OPTIONS, currencyMeta } from '../currency-options'
 import { BILLING_CYCLES, METERING_WINDOWS, cycleHint, cycleLabel, windowHint, windowLabel } from '../billing-cycle'
 
@@ -163,6 +165,19 @@ function modeLabel(m) {
 function failLabel(policy) {
   return policy === 'input_only' ? '失败只收输入' : '失败免计费'
 }
+
+const exportColumns = [
+  { title: 'ID', key: 'id' },
+  { title: '名称', key: 'name' },
+  { title: '状态', get: (r) => statusLabel(r) },
+  { title: '宽限截止', get: (r) => (r.grace_until ? formatUntil(r.grace_until) : '') },
+  { title: '计费模式', get: (r) => modeLabel(r.billing_mode) },
+  { title: '宽限天数', key: 'grace_days' },
+  { title: '失败调用', get: (r) => failLabel(r.fail_charge_policy) },
+  { title: '出账周期', get: (r) => cycleLabel(r.billing_cycle) },
+  { title: '计量窗口', get: (r) => windowLabel(r.metering_window) },
+  { title: '币种', get: (r) => currencyMeta(r.settlement_currency).value },
+]
 
 function formatUntil(v) {
   if (!v) return '—'

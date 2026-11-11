@@ -1,59 +1,62 @@
 import { createApp } from 'vue'
 import { createRouter, createWebHistory } from 'vue-router'
 import App from './App.vue'
-import Channels from './pages/Channels.vue'
-import Routes from './pages/Routes.vue'
-import RouteObserve from './pages/RouteObserve.vue'
-import Tenants from './pages/Tenants.vue'
-import Tokens from './pages/Tokens.vue'
-import Blacklist from './pages/Blacklist.vue'
-import Playground from './pages/Playground.vue'
-import ModelPlaza from './pages/ModelPlaza.vue'
-import StudioBench from './pages/StudioBench.vue'
-import StudioImage from './pages/StudioImage.vue'
-import BatchJobs from './pages/BatchJobs.vue'
-import BillingDetails from './pages/BillingDetails.vue'
-import CallGuide from './pages/CallGuide.vue'
-import Metering from './pages/Metering.vue'
-import Pipeline from './pages/Pipeline.vue'
-import Login from './pages/Login.vue'
-import PasswordChange from './pages/PasswordChange.vue'
-import Invites from './pages/Invites.vue'
-import EnterpriseEmail from './pages/EnterpriseEmail.vue'
-import Home from './pages/Home.vue'
-import Forbidden from './pages/Forbidden.vue'
-import Users from './pages/Users.vue'
-import IdPs from './pages/IdPs.vue'
-import Roles from './pages/Roles.vue'
-import CapabilityMap from './pages/CapabilityMap.vue'
-import RateLimits from './pages/RateLimits.vue'
-import AccountCenter from './pages/AccountCenter.vue'
-import Validate from './pages/Validate.vue'
-import Safety from './pages/Safety.vue'
-import Counters from './pages/Counters.vue'
-import Holds from './pages/Holds.vue'
-import Recharges from './pages/Recharges.vue'
-import ReconTickets from './pages/ReconTickets.vue'
-import BillingGuide from './pages/BillingGuide.vue'
-import ComputePools from './pages/ComputePools.vue'
-import ComputeInstances from './pages/ComputeInstances.vue'
-import KnowledgeBases from './pages/KnowledgeBases.vue'
-import Tools from './pages/Tools.vue'
-import Agents from './pages/Agents.vue'
-import Catalog from './pages/Catalog.vue'
-import Provisioning from './pages/Provisioning.vue'
-import Resources from './pages/Resources.vue'
-import Kyc from './pages/Kyc.vue'
-import KycReview from './pages/KycReview.vue'
-import Health from './pages/Health.vue'
-import Trace from './pages/Trace.vue'
-import Alerts from './pages/Alerts.vue'
-import Audit from './pages/Audit.vue'
-import Inbox from './pages/Inbox.vue'
-import NotifySubscriptions from './pages/NotifySubscriptions.vue'
-import NotifyDeliveries from './pages/NotifyDeliveries.vue'
-import { api } from './api'
-import { session, applyIdentity, clearSession, hasAny, loginPath, setLoginSurface, takeLandCookie, entryMatchesSession } from './auth'
+const Channels = () => import('./pages/Channels.vue')
+const Routes = () => import('./pages/Routes.vue')
+const RouteObserve = () => import('./pages/RouteObserve.vue')
+const Tenants = () => import('./pages/Tenants.vue')
+const Tokens = () => import('./pages/Tokens.vue')
+const Blacklist = () => import('./pages/Blacklist.vue')
+const Playground = () => import('./pages/Playground.vue')
+const ModelPlaza = () => import('./pages/ModelPlaza.vue')
+const StudioBench = () => import('./pages/StudioBench.vue')
+const StudioImage = () => import('./pages/StudioImage.vue')
+const BatchJobs = () => import('./pages/BatchJobs.vue')
+const BillingDetails = () => import('./pages/BillingDetails.vue')
+const CallGuide = () => import('./pages/CallGuide.vue')
+const Metering = () => import('./pages/Metering.vue')
+const Pipeline = () => import('./pages/Pipeline.vue')
+const Login = () => import('./pages/Login.vue')
+const PasswordChange = () => import('./pages/PasswordChange.vue')
+const Invites = () => import('./pages/Invites.vue')
+const EnterpriseEmail = () => import('./pages/EnterpriseEmail.vue')
+const Home = () => import('./pages/Home.vue')
+const Forbidden = () => import('./pages/Forbidden.vue')
+const Users = () => import('./pages/Users.vue')
+const IdPs = () => import('./pages/IdPs.vue')
+const Roles = () => import('./pages/Roles.vue')
+const CapabilityMap = () => import('./pages/CapabilityMap.vue')
+const RateLimits = () => import('./pages/RateLimits.vue')
+const AccountCenter = () => import('./pages/AccountCenter.vue')
+const Validate = () => import('./pages/Validate.vue')
+const Safety = () => import('./pages/Safety.vue')
+const Counters = () => import('./pages/Counters.vue')
+const Holds = () => import('./pages/Holds.vue')
+const Recharges = () => import('./pages/Recharges.vue')
+const ReconTickets = () => import('./pages/ReconTickets.vue')
+const BillingGuide = () => import('./pages/BillingGuide.vue')
+const ComputePools = () => import('./pages/ComputePools.vue')
+const ComputeInstances = () => import('./pages/ComputeInstances.vue')
+const KnowledgeBases = () => import('./pages/KnowledgeBases.vue')
+const Tools = () => import('./pages/Tools.vue')
+const Agents = () => import('./pages/Agents.vue')
+const Catalog = () => import('./pages/Catalog.vue')
+const Provisioning = () => import('./pages/Provisioning.vue')
+const Resources = () => import('./pages/Resources.vue')
+const Kyc = () => import('./pages/Kyc.vue')
+const KycReview = () => import('./pages/KycReview.vue')
+const Health = () => import('./pages/Health.vue')
+const Trace = () => import('./pages/Trace.vue')
+const Alerts = () => import('./pages/Alerts.vue')
+const Audit = () => import('./pages/Audit.vue')
+const Inbox = () => import('./pages/Inbox.vue')
+const NotifySubscriptions = () => import('./pages/NotifySubscriptions.vue')
+const NotifyDeliveries = () => import('./pages/NotifyDeliveries.vue')
+import { api, abortRouteRequests } from './api'
+import { useToast } from './composables/useToast'
+import { session, clearSession, hasAny, loginPath, setLoginSurface, entryMatchesSession } from './auth'
+import { ensureSession } from './boot'
+import { installReauthHooks } from './composables/useReauth'
 import { firstAllowedPath, menuVisible, pageByPath } from './ui-registry'
 import './styles.css'
 
@@ -133,34 +136,10 @@ const router = createRouter({
   ],
 })
 
-let bootPromise = null
-
-async function ensureSession() {
-  if (session.loaded) return
-  if (!bootPromise) bootPromise = bootSession()
-  await bootPromise
-}
-
-async function bootSession() {
-  const landed = takeLandCookie()
-  if (landed) {
-    try {
-      applyIdentity(await api.me())
-    } catch {
-      clearSession()
-    }
-  } else {
-    try {
-      await api.logout()
-    } catch {
-      /* drop any cookie the browser still holds */
-    }
-    clearSession()
-  }
-  session.loaded = true
-}
-
-router.beforeEach(async (to) => {
+router.beforeEach(async (to, from) => {
+  // Leaving a page: drop the GETs it still has in flight (a query-only change
+  // such as ?section= stays on the same page and keeps them).
+  if (from.path !== to.path) abortRouteRequests()
   await ensureSession()
   if (to.meta.login) setLoginSurface(to.meta.login)
   if (to.meta.public) {
@@ -203,6 +182,16 @@ router.beforeEach(async (to) => {
   return true
 })
 
+// A page is its own chunk now. If one cannot be fetched (network, or a new
+// build replaced the files), say so; reloading the page is up to the user
+// because a reload ends the session.
+router.onError((err) => {
+  const msg = String(err?.message || '')
+  if (/dynamically imported module|Importing a module script failed|Loading chunk|Failed to fetch/i.test(msg)) {
+    useToast().error('页面资源加载失败，可能是网络问题或系统刚升级。请刷新页面后重试（刷新后需要重新登录）。')
+  }
+})
+
 window.addEventListener('cp:password-required', () => {
   if (router.currentRoute.value.path !== '/account/password') {
     router.replace('/account/password')
@@ -219,4 +208,5 @@ window.addEventListener('cp:unauthorized', (ev) => {
   }
 })
 
+installReauthHooks()
 createApp(App).use(router).mount('#app')

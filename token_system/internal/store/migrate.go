@@ -101,6 +101,12 @@ func (s *Store) migrateColumns() error {
 		{"model_route", "cost_unit_price", "ALTER TABLE model_route ADD COLUMN cost_unit_price DECIMAL(20,8) NULL"},
 		{"model_route", "modality", "ALTER TABLE model_route ADD COLUMN modality VARCHAR(16) NOT NULL DEFAULT 'chat'"},
 		{"price_plan", "bill_unit", "ALTER TABLE price_plan ADD COLUMN bill_unit VARCHAR(32) NULL"},
+		{"admin_audit", "ip", "ALTER TABLE admin_audit ADD COLUMN ip VARCHAR(64) NOT NULL DEFAULT ''"},
+		{"admin_audit", "request_id", "ALTER TABLE admin_audit ADD COLUMN request_id VARCHAR(64) NOT NULL DEFAULT ''"},
+		{"admin_audit", "tenant_id", "ALTER TABLE admin_audit ADD COLUMN tenant_id BIGINT NOT NULL DEFAULT 0"},
+		{"admin_audit", "reason", "ALTER TABLE admin_audit ADD COLUMN reason VARCHAR(255) NOT NULL DEFAULT ''"},
+		{"admin_audit", "before_json", "ALTER TABLE admin_audit ADD COLUMN before_json JSON NULL"},
+		{"admin_audit", "after_json", "ALTER TABLE admin_audit ADD COLUMN after_json JSON NULL"},
 	}
 	for _, a := range adds {
 		ok, err := s.hasColumn(a.table, a.column)
@@ -200,7 +206,21 @@ func (s *Store) migrateColumns() error {
 	if err := s.ensureStudioConversationTable(); err != nil {
 		return err
 	}
+	if err := s.ensureAuditRequestIndex(); err != nil {
+		return err
+	}
 	return s.relaxKBPublicModel()
+}
+
+func (s *Store) ensureAuditRequestIndex() error {
+	has, err := s.hasIndex("admin_audit", "idx_audit_request")
+	if err != nil || has {
+		return err
+	}
+	if _, err := s.DB.Exec(`ALTER TABLE admin_audit ADD INDEX idx_audit_request (request_id)`); err != nil {
+		return fmt.Errorf("migrate admin_audit.idx_audit_request: %w", err)
+	}
+	return nil
 }
 
 func (s *Store) ensureStudioConversationTable() error {

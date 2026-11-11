@@ -553,7 +553,10 @@ func TestPhase13AdminAuditTable(t *testing.T) {
 	if body == "" {
 		t.Fatal("admin_audit missing")
 	}
-	for _, col := range []string{"actor_user_id", "action", "target_type", "target_id", "result", "created_at"} {
+	for _, col := range []string{
+		"actor_user_id", "action", "target_type", "target_id", "result", "created_at",
+		"ip", "request_id", "tenant_id", "reason", "before_json", "after_json", "idx_audit_request",
+	} {
 		if !strings.Contains(body, col) {
 			t.Fatalf("admin_audit missing %s", col)
 		}

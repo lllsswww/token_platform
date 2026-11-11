@@ -29,6 +29,7 @@
       <div class="filter-actions">
         <button class="btn" type="submit" :disabled="loading">筛选</button>
         <button class="btn secondary" type="button" @click="reset">重置</button>
+        <CsvExportButton filename="审计" :columns="exportColumns" :rows="items" />
       </div>
     </form>
     <div v-if="error" class="alert err">{{ error }}</div>
@@ -75,7 +76,20 @@ import { computed, onMounted, ref } from 'vue'
 import { api } from '../api'
 import { hasCap } from '../auth'
 import SearchSelect from '../components/SearchSelect.vue'
+import CsvExportButton from '../components/CsvExportButton.vue'
 import { namedOptions, stringOptions } from '../select-options'
+
+const exportColumns = [
+  { title: '时间', key: 'created_at' },
+  { title: '操作者', get: (r) => r.actor_name || r.actor_user_id },
+  { title: '动作', key: 'action' },
+  { title: '对象类型', key: 'target_type' },
+  { title: '对象', key: 'target_id' },
+  { title: '结果', key: 'result' },
+  { title: '原因', key: 'reason' },
+  { title: 'IP', key: 'ip' },
+  { title: '请求编号', key: 'request_id' },
+]
 
 const filters = ref({ actor_user_id: '', action: '' })
 const items = ref([])

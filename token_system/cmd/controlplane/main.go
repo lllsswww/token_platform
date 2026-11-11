@@ -174,6 +174,7 @@ func main() {
 		Auth:                 authSvc,
 		Sessions:             sessions,
 		PublicBase:           cfg.AuthPublicBase,
+		AllowedOrigins:       controlplane.ParseAllowedOrigins(cfg.CPAllowedOrigins),
 		TestIdP:              testIdP,
 		Redis:                rdb,
 		LimitCombine:         cfg.LimitCombine,
@@ -206,6 +207,8 @@ func main() {
 		KYCPayeeAccount:      cfg.KYCPayeeAccount,
 		Mailer:               mailer,
 		Notes:                notes,
+		ReauthTTL:            cfg.ReauthTTL,
+		ReauthEnforce:        cfg.ReauthEnforce,
 	}
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()

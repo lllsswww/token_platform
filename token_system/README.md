@@ -66,6 +66,7 @@ token_system/
 │   ├── compute/                     # 算力 :8084：GPU Allocate/Release、时长计量
 │   ├── inference/                   # 推理入口 :18090：OpenAI 兼容 GPU 服务
 │   ├── aiplatform/                  # AI 平台 :8085：RAG / Agent / 知识库
+│   ├── invsim/                      # 库存上报模拟器：读 YAML，周期向算力 :8084 推送 GPU/存储/网络库存
 │   └── fakeupstream/                # 开发假模型 :18080：OpenAI 兼容联调后端
 ├── internal/                        # 业务实现包（仅本模块可引用）
 │   ├── gateway/                     # 网关：中间件链、鉴权、转发、校验、内容安全闸、配置加载
@@ -84,6 +85,7 @@ token_system/
 │   ├── controlplane/                # 控制面 API 实现（/api/v1、/internal/v1、支付回调）
 │   ├── compute/                     # 算力分配、实例上报、空闲回收
 │   ├── inventory/                   # 算力库存与资源选择
+│   ├── invsim/                      # 库存上报模拟器的配置解析、报文构造与推送
 │   ├── inference/                   # 推理入口服务实现
 │   ├── ai/                          # AI 平台：RAG、Agent、知识库、试炼场
 │   ├── notify/                      # 站内通知、订阅投递、飞书 webhook
@@ -222,6 +224,7 @@ go run ./cmd/billing        # :8083
 go run ./cmd/metering       # :8082
 go run ./cmd/compute        # :8084
 go run ./cmd/fakeupstream   # :18080 开发假模型（可选）
+go run ./cmd/invsim --config configs/invsim.example.yaml   # 库存上报模拟器（可选，需 compute 已启动；--omit storage|network|gpus 模拟某类数据缺失）
 go run ./cmd/inference      # :18090
 go run ./cmd/gateway        # :8080
 go run ./cmd/aiplatform     # :8085
@@ -268,6 +271,12 @@ docker compose -f deploy/docker-compose.lb.yml up -d
 
 `/readyz` 失败的网关实例自动摘除；试调用统一打 `:8088`（或带 `Host: client.api.xxx.com`），该入口只认 `Authorization: Bearer sk-...`，无登录页、不接充值下单。支付回调仍打控制面 `/api/v1/payments/callback`，不要挂到 `client.api` 域名。
 
+### 6.5 控制面会话存储与浏览器安全
+
+- 会话存储：Redis 可用时控制台会话存 Redis（多副本共享）；Redis 连不上时回退为**进程内存**，此时多个控制面实例的会话互不共享，进程重启后全部登录失效。部署多副本控制面必须配置 Redis。当前使用哪一种可看 `GET /healthz`：`session_store`（`redis` / `memory`）和 `sessions_shared`。
+- HTTPS 部署：把 `AUTH_PUBLIC_BASE` 设成 `https://` 公网地址，会话 Cookie 才会带 `Secure`；反向代理如果改写了 `Host`，把前端来源写进 `CP_ALLOWED_ORIGINS`，否则带 `Origin` 的写请求会被 403 `CSRF_ORIGIN_DENIED` 拒绝。
+- 本地开发（Vite 5173）无需任何配置，默认白名单已包含 `127.0.0.1:5173` 与 `localhost:5173`。
+
 ## 7. 配置说明
 
 配置加载优先级：进程环境变量 > `TOKEN_ENV_FILE` > `./.env` > `configs/local.env`。样例见 `configs/example.env`，★为必填项。
@@ -275,7 +284,7 @@ docker compose -f deploy/docker-compose.lb.yml up -d
 | 分组 | 关键变量 | 说明 |
 |------|----------|------|
 | 基础 | `MYSQL_DSN` ★、`LOCAL_SECRET_KEY` ★、`WEB_DIST` | DSN 指向 `token_gw` 库；`LOCAL_SECRET_KEY` 生产必换（session/凭据加密） |
-| 控制面 | `CP_HTTP_ADDR`、`ADMIN_BOOTSTRAP_PASSWORD`、`SESSION_TTL` | 引导密码仅在库中无用户时创建 admin，默认 `admin123` |
+| 控制面 | `CP_HTTP_ADDR`、`ADMIN_BOOTSTRAP_PASSWORD`、`SESSION_TTL`、`CP_ALLOWED_ORIGINS`、`REAUTH_TTL=5m`、`REAUTH_ENFORCE=false` | `CP_ALLOWED_ORIGINS`（逗号分隔，默认 `http://127.0.0.1:5173,http://localhost:5173`）是控制面 CORS 白名单：只有名单内（以及 `AUTH_PUBLIC_BASE` 的来源）才回显 `Access-Control-Allow-Origin` 并允许带凭据，名单外不再回 `*`；写请求（POST/PUT/PATCH/DELETE）若带 `Origin`/`Referer`，须在名单内、等于 `AUTH_PUBLIC_BASE` 的来源或与请求 `Host` 同源，否则 403 `CSRF_ORIGIN_DENIED`（无这两个头的非浏览器调用放行；SSO/支付/人脸回调豁免）。会话 Cookie 的 `Secure` 由 `AUTH_PUBLIC_BASE` 的 scheme 决定：`https://` 开启，`http://` 关闭，**生产必须把 `AUTH_PUBLIC_BASE` 配成 `https://` 公网地址**，否则 Cookie 不带 Secure。引导密码仅在库中无用户时创建 admin，默认 `admin123`；`REAUTH_ENFORCE` 只是开关的启动默认值，运行时可由平台管理员通过 `PUT /api/v1/settings/security`（须二次验证并填原因）改成开或关，库里的选择优先；开启后价格发布、红字、确认收款、授信/赠送、能力映射须先 `POST /auth/reauth` 并带 `X-Audit-Reason` |
 | 网关 | `GW_HTTP_ADDR`、`SNAPSHOT_URL`、`SNAPSHOT_POLL=2s`、`UPSTREAM_TIMEOUT=120s`、`CP_INTERNAL_URL`、`REDIS_ADDR`、`TOKEN_CACHE_TTL/REVOKED_TTL=24h` | 网关环境变量只指向配置源，禁止写上游 URL |
 | 限流/路由 | `REDIS_FAIL_POLICY=allow`、`LIMIT_COMBINE`、`TPM_FALLBACK_TOKENS=256`、`ROUTE_SELECTOR`、`HEALTH_PROBE_*`、`BREAKER_*` | `allow`=Redis 故障放行告警，`deny`=拒绝 |
 | Kafka | `KAFKA_BROKERS` ★（Metering 缺失拒绝启动）、`KAFKA_TOPIC=usage-event`、`KAFKA_DLT_TOPIC`、`KAFKA_GROUP`、`KAFKA_SETTLED_TOPIC`、`KAFKA_BILLING_GROUP` | 可 `KAFKA_BROKERS=off` 显式关闭（投递失败不改客户端成功语义） |

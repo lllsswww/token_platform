@@ -113,9 +113,10 @@
 </template>
 
 <script setup>
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { api } from '../api'
 import { hasCap } from '../auth'
+import { failWhen, usePolling } from '../composables/usePolling'
 import Can from '../components/Can.vue'
 
 const data = ref(null)
@@ -125,7 +126,6 @@ const loading = ref(false)
 const replaying = ref('')
 const replayNotice = ref('')
 const replayError = ref('')
-let timer = null
 
 const canReplay = computed(() => hasCap('metering.replay'))
 const recent = computed(() => data.value?.recent || [])
@@ -204,11 +204,6 @@ function formatRelative(iso) {
   return `${Math.round(hr / 24)} 天前`
 }
 
-onMounted(async () => {
-  await refresh()
-  timer = setInterval(refresh, 8000)
-})
-onUnmounted(() => {
-  if (timer) clearInterval(timer)
-})
+onMounted(refresh)
+usePolling(failWhen(refresh, () => !!error.value), { interval: 8000 })
 </script>

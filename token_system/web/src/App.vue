@@ -33,7 +33,6 @@
       </nav>
       <div class="side-foot">
         <router-link v-if="hasCap('token.read') || hasCap('playground.execute')" to="/api-guide">文档中心</router-link>
-        <span>商务合作待补充</span>
       </div>
     </aside>
     <div class="portal-main">
@@ -134,6 +133,9 @@
       <router-view />
     </main>
   </div>
+  <Toast />
+  <ConfirmDialog />
+  <ReauthDialog />
   </div>
 </template>
 
@@ -144,6 +146,10 @@ import { api } from './api'
 import { session, hasAny, hasCap, clearSession, scopeLabel, loginPath } from './auth'
 import { sessionRoleLabel } from './role-hints'
 import { registry, pageByPath, menuVisible } from './ui-registry'
+import Toast from './components/Toast.vue'
+import ConfirmDialog from './components/ConfirmDialog.vue'
+import ReauthDialog from './components/ReauthDialog.vue'
+import { usePolling } from './composables/usePolling'
 
 const NAV_OPEN_KEY = 'nav-open-groups'
 const route = useRoute()
@@ -153,22 +159,19 @@ const ambientEl = ref(null)
 const menuOpen = ref(false)
 const unread = ref(0)
 const unreadLabel = computed(() => (unread.value > 99 ? '99+' : String(unread.value)))
-let unreadTimer = 0
 
 function onUnreadEvent(ev) {
   const n = Number(ev.detail)
   if (Number.isFinite(n) && n >= 0) unread.value = n
 }
 
-async function pullUnread() {
-  if (!portal.value || !hasCap('notify.read') || document.hidden) return
-  try {
-    const data = await api.listNotifications('unread=1')
-    unread.value = data.unread || 0
-  } catch {
-    /* badge stays at the last known count */
-  }
-}
+// A failed pull leaves the badge at the last known count; the poller sees the
+// failure and backs off (60 s -> 60 s cap), and pauses while the tab is hidden.
+const unreadPoll = usePolling(async () => {
+  if (!portal.value || !hasCap('notify.read')) return
+  const data = await api.listNotifications('unread=1')
+  unread.value = data.unread || 0
+}, { interval: 60000, immediate: true, autoStart: false })
 
 function startUnread() {
   stopUnread()
@@ -176,20 +179,11 @@ function startUnread() {
     unread.value = 0
     return
   }
-  pullUnread()
-  unreadTimer = window.setInterval(pullUnread, 60000)
+  unreadPoll.start()
 }
 
 function stopUnread() {
-  if (unreadTimer) {
-    window.clearInterval(unreadTimer)
-    unreadTimer = 0
-  }
-}
-
-function onVisibility() {
-  if (document.hidden) return
-  pullUnread()
+  unreadPoll.stop()
 }
 
 const pointer = {
@@ -245,7 +239,6 @@ function onPointerLeave() {
 
 onMounted(() => {
   window.addEventListener('cp:unread', onUnreadEvent)
-  document.addEventListener('visibilitychange', onVisibility)
   startUnread()
   if (prefersReducedMotion()) return
   window.addEventListener('pointermove', onPointerMove, { passive: true })
@@ -256,7 +249,6 @@ onMounted(() => {
 onUnmounted(() => {
   stopUnread()
   window.removeEventListener('cp:unread', onUnreadEvent)
-  document.removeEventListener('visibilitychange', onVisibility)
   window.removeEventListener('pointermove', onPointerMove)
   document.documentElement.removeEventListener('mouseleave', onPointerLeave)
   if (pointer.raf) cancelAnimationFrame(pointer.raf)

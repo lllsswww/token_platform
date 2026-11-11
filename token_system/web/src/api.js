@@ -1,19 +1,140 @@
-async function request(path, opts = {}) {
-  const res = await fetch(path, {
-    ...opts,
-    credentials: 'include',
-    headers: {
-      'Content-Type': 'application/json',
-      ...(opts.headers || {}),
-    },
-  })
+// Hooks that let the UI answer a step-up challenge from the server. Both return
+// a promise: reauth() -> boolean (password confirmed), reason() -> string or ''
+// (cancelled). Without hooks, the original error is thrown unchanged.
+const hooks = { reauth: null, reason: null }
+
+export function setApiHooks(next) {
+  hooks.reauth = next?.reauth || null
+  hooks.reason = next?.reason || null
+}
+
+// Timeouts: a read that takes longer than 15 s is almost always a stuck
+// connection; a write may legitimately be slower (provisioning, payment), so it
+// gets 60 s. Override per call with `{ timeout: ms }` (0 = no limit).
+export const READ_TIMEOUT_MS = 15000
+export const WRITE_TIMEOUT_MS = 60000
+const RETRY_DELAY_MS = 300
+const RETRYABLE_STATUS = [502, 503, 504]
+
+// GET requests that belong to the page on screen. They are cancelled when the
+// route changes (abortRouteRequests, called by the router). Writes are never
+// cancelled: the server may already have done the work.
+const routeRequests = new Map()
+
+export function abortRouteRequests() {
+  for (const [ctrl, state] of routeRequests) {
+    state.routed = true
+    ctrl.abort()
+  }
+  routeRequests.clear()
+}
+
+function failure(message, code, extra) {
+  const err = new Error(message)
+  err.status = 0
+  err.code = code
+  err.request_id = ''
+  return Object.assign(err, extra)
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+// One round trip: timeout, cancellation and the JSON body. Returns { res, data }
+// for any HTTP answer; throws a tagged Error when there was no answer at all.
+async function attempt(path, opts, method) {
+  // eslint-disable-next-line no-unused-vars -- noRetry is read by request(), not sent to fetch
+  const { timeout, persist, noRetry, signal: outer, ...init } = opts
+  const ctrl = new AbortController()
+  const state = { timedOut: false, routed: false }
+  const limit = timeout ?? (method === 'GET' ? READ_TIMEOUT_MS : WRITE_TIMEOUT_MS)
+  let timer = null
+  if (method === 'GET' && !persist) routeRequests.set(ctrl, state)
+  if (limit > 0) {
+    timer = setTimeout(() => {
+      state.timedOut = true
+      ctrl.abort()
+    }, limit)
+  }
+  if (outer) {
+    if (outer.aborted) ctrl.abort()
+    else outer.addEventListener('abort', () => ctrl.abort(), { once: true })
+  }
+  try {
+    const res = await fetch(path, {
+      ...init,
+      signal: ctrl.signal,
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(opts.headers || {}),
+      },
+    })
+    if (res.status === 204) return { res, data: null }
+    const data = await res.json().catch(() => ({}))
+    if (ctrl.signal.aborted) throw new DOMException('aborted', 'AbortError')
+    return { res, data }
+  } catch (e) {
+    if (ctrl.signal.aborted || e?.name === 'AbortError') {
+      if (state.timedOut) {
+        const msg = method === 'GET' ? '请求超时，请稍后重试' : '请求超时，操作可能已经生效，请刷新确认后再重试'
+        throw failure(msg, 'REQUEST_TIMEOUT', { timeout: true })
+      }
+      throw failure('请求已取消', 'REQUEST_ABORTED', { aborted: true, cancelled: true })
+    }
+    if (e instanceof TypeError) throw failure('网络连接失败，请检查网络后重试', 'NETWORK_ERROR', { network: true })
+    throw e
+  } finally {
+    if (timer) clearTimeout(timer)
+    routeRequests.delete(ctrl)
+  }
+}
+
+export async function request(path, opts = {}, replayed = {}) {
+  const method = String(opts.method || 'GET').toUpperCase()
+  // Only an idempotent read is tried a second time, and only when there was no
+  // answer (timeout, network) or a gateway-class answer.
+  const canRetry = method === 'GET' && !opts.noRetry
+  let out
+  for (let tries = 1; ; tries++) {
+    const again = canRetry && tries < 2
+    try {
+      out = await attempt(path, opts, method)
+    } catch (e) {
+      if (again && !e.aborted && (e.timeout || e.network)) {
+        await sleep(RETRY_DELAY_MS)
+        continue
+      }
+      throw e
+    }
+    if (again && RETRYABLE_STATUS.includes(out.res.status)) {
+      await sleep(RETRY_DELAY_MS)
+      continue
+    }
+    break
+  }
+  const { res, data } = out
   if (res.status === 204) return null
-  const data = await res.json().catch(() => ({}))
   if (!res.ok) {
     const msg = typeof data.error === 'string' ? data.error : data.error?.message || res.statusText
     const err = new Error(msg)
     err.status = res.status
     err.code = typeof data.code === 'string' ? data.code : ''
+    err.request_id = typeof data.request_id === 'string' && data.request_id ? data.request_id : res.headers?.get?.('X-Request-Id') || ''
+    // 403 (never 401): the session is fine, the user only has to prove who they are again.
+    if (err.code === 'REAUTH_REQUIRED' && hooks.reauth && !replayed.reauth) {
+      if (await hooks.reauth()) return request(path, opts, { ...replayed, reauth: true })
+      err.cancelled = true
+      throw err
+    }
+    if (err.code === 'REASON_REQUIRED' && hooks.reason && !replayed.reason) {
+      const reason = await hooks.reason(msg)
+      if (reason) {
+        const headers = { ...(opts.headers || {}), 'X-Audit-Reason': encodeURIComponent(reason) }
+        return request(path, { ...opts, headers }, { ...replayed, reason: true })
+      }
+      err.cancelled = true
+      throw err
+    }
     const publicAuth = ['/api/v1/auth/login', '/api/v1/auth/register', '/api/v1/auth/phone/status', '/api/v1/auth/sms/send', '/api/v1/auth/verify-email', '/api/v1/auth/me', '/api/v1/auth/methods']
     if (data.code === 'PASSWORD_CHANGE_REQUIRED') {
       window.dispatchEvent(new CustomEvent('cp:password-required'))
@@ -35,6 +156,7 @@ export const api = {
   verifyEmail: (token) => request('/api/v1/auth/verify-email', { method: 'POST', body: JSON.stringify({ token }) }),
   resendVerify: () => request('/api/v1/auth/verify-email/resend', { method: 'POST', body: '{}' }),
   logout: () => request('/api/v1/auth/logout', { method: 'POST' }),
+  reauth: (password) => request('/api/v1/auth/reauth', { method: 'POST', body: JSON.stringify({ password }) }),
   me: () => request('/api/v1/auth/me'),
   changePassword: (body) => request('/api/v1/auth/password', { method: 'POST', body: JSON.stringify(body) }),
   authMethods: (entry) => request('/api/v1/auth/methods' + (entry ? `?entry=${encodeURIComponent(entry)}` : '')),

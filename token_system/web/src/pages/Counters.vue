@@ -63,9 +63,10 @@
 </template>
 
 <script setup>
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { api } from '../api'
 import { hasCap, session } from '../auth'
+import { failWhen, usePolling } from '../composables/usePolling'
 import TenantSelect from '../components/TenantSelect.vue'
 import SearchSelect from '../components/SearchSelect.vue'
 import { tokenOptions } from '../select-options'
@@ -80,8 +81,6 @@ const apiPath = ref('')
 const data = ref(null)
 const error = ref('')
 const loading = ref(false)
-let timer = null
-
 const tokensForTenant = computed(() => {
   if (!tenantId.value) return tokens.value
   return tokens.value.filter((t) => t.tenant_id === tenantId.value)
@@ -170,10 +169,6 @@ onMounted(async () => {
   } catch (e) {
     error.value = e.message
   }
-  timer = setInterval(refresh, 5000)
 })
-
-onUnmounted(() => {
-  if (timer) clearInterval(timer)
-})
+usePolling(failWhen(refresh, () => !!error.value), { interval: 5000 })
 </script>

@@ -14,7 +14,7 @@ import (
 
 func (s *Server) listNotifications(c *gin.Context) {
 	if s.Notes == nil {
-		fail(c, http.StatusServiceUnavailable, "notifications unavailable")
+		failCode(c, http.StatusServiceUnavailable, "notifications unavailable", "NOTIFICATIONS_UNAVAILABLE")
 		return
 	}
 	ident, ok := identityFrom(c)
@@ -112,7 +112,7 @@ func (s *Server) readAllNotifications(c *gin.Context) {
 
 func (s *Server) markNotification(c *gin.Context, all bool) {
 	if s.Notes == nil {
-		fail(c, http.StatusServiceUnavailable, "notifications unavailable")
+		failCode(c, http.StatusServiceUnavailable, "notifications unavailable", "NOTIFICATIONS_UNAVAILABLE")
 		return
 	}
 	ident, ok := identityFrom(c)
@@ -144,7 +144,7 @@ func (s *Server) markNotification(c *gin.Context, all bool) {
 
 func (s *Server) listNotificationSubs(c *gin.Context) {
 	if s.Notes == nil {
-		fail(c, http.StatusServiceUnavailable, "notifications unavailable")
+		failCode(c, http.StatusServiceUnavailable, "notifications unavailable", "NOTIFICATIONS_UNAVAILABLE")
 		return
 	}
 	tenantID, ok := s.subscriptionTenant(c, 0)
@@ -171,7 +171,7 @@ type feishuDestBody struct {
 
 func (s *Server) putFeishuDestination(c *gin.Context) {
 	if s.Notes == nil {
-		fail(c, http.StatusServiceUnavailable, "notifications unavailable")
+		failCode(c, http.StatusServiceUnavailable, "notifications unavailable", "NOTIFICATIONS_UNAVAILABLE")
 		return
 	}
 	var in feishuDestBody
@@ -213,7 +213,7 @@ type subscriptionBody struct {
 
 func (s *Server) putNotificationSub(c *gin.Context) {
 	if s.Notes == nil {
-		fail(c, http.StatusServiceUnavailable, "notifications unavailable")
+		failCode(c, http.StatusServiceUnavailable, "notifications unavailable", "NOTIFICATIONS_UNAVAILABLE")
 		return
 	}
 	var in subscriptionBody
@@ -246,7 +246,7 @@ func (s *Server) putNotificationSub(c *gin.Context) {
 
 func (s *Server) listNotificationDeliveries(c *gin.Context) {
 	if s.Notes == nil {
-		fail(c, http.StatusServiceUnavailable, "notifications unavailable")
+		failCode(c, http.StatusServiceUnavailable, "notifications unavailable", "NOTIFICATIONS_UNAVAILABLE")
 		return
 	}
 	status := strings.TrimSpace(c.Query("status"))

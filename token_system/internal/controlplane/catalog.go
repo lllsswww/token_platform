@@ -12,7 +12,7 @@ import (
 
 func (s *Server) requireCatalog(c *gin.Context) *catalog.Service {
 	if s == nil || s.Catalog == nil {
-		fail(c, http.StatusServiceUnavailable, "catalog is not configured")
+		failCode(c, http.StatusServiceUnavailable, "catalog is not configured", "CATALOG_NOT_CONFIGURED")
 		return nil
 	}
 	return s.Catalog
@@ -564,7 +564,7 @@ func (s *Server) releaseResource(c *gin.Context) {
 
 func failCatalog(c *gin.Context, err error) {
 	status, code, msg := catalog.MapError(err)
-	c.JSON(status, gin.H{"error": msg, "code": code})
+	failErrCode(c, status, msg, code)
 }
 
 func splitCSV(s string) []string {

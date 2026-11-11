@@ -1,10 +1,15 @@
 package store
 
 import (
+	"database/sql"
+	"encoding/json"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
+// AuditRow is one append-only admin_audit row.
+// BeforeJSON and AfterJSON hold already-redacted JSON text; empty means NULL.
 type AuditRow struct {
 	ID          int64     `json:"id"`
 	ActorUserID int64     `json:"actor_user_id"`
@@ -13,7 +18,28 @@ type AuditRow struct {
 	TargetType  string    `json:"target_type"`
 	TargetID    string    `json:"target_id"`
 	Result      string    `json:"result"`
+	IP          string    `json:"ip,omitempty"`
+	RequestID   string    `json:"request_id,omitempty"`
+	TenantID    int64     `json:"tenant_id,omitempty"`
+	Reason      string    `json:"reason,omitempty"`
+	BeforeJSON  string    `json:"before_json,omitempty"`
+	AfterJSON   string    `json:"after_json,omitempty"`
 	CreatedAt   time.Time `json:"created_at"`
+}
+
+func cutRunes(s string, max int) string {
+	if utf8.RuneCountInString(s) <= max {
+		return s
+	}
+	return string([]rune(s)[:max])
+}
+
+func auditJSONArg(raw string) any {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || !json.Valid([]byte(raw)) {
+		return nil
+	}
+	return raw
 }
 
 func (s *Store) AppendAudit(row AuditRow) error {
@@ -35,10 +61,15 @@ func (s *Store) AppendAudit(row AuditRow) error {
 	if len(row.Result) > 16 {
 		row.Result = row.Result[:16]
 	}
+	row.IP = cutRunes(row.IP, 64)
+	row.RequestID = cutRunes(row.RequestID, 64)
+	row.Reason = cutRunes(row.Reason, 255)
 	_, err := s.DB.Exec(`
-		INSERT INTO admin_audit (actor_user_id, action, target_type, target_id, result)
-		VALUES (?, ?, ?, ?, ?)`,
-		row.ActorUserID, row.Action, row.TargetType, row.TargetID, row.Result)
+		INSERT INTO admin_audit
+		  (actor_user_id, action, target_type, target_id, result, ip, request_id, tenant_id, reason, before_json, after_json)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		row.ActorUserID, row.Action, row.TargetType, row.TargetID, row.Result,
+		row.IP, row.RequestID, row.TenantID, row.Reason, auditJSONArg(row.BeforeJSON), auditJSONArg(row.AfterJSON))
 	return err
 }
 
@@ -73,7 +104,9 @@ func (s *Store) ListAudit(q AuditQuery) ([]AuditRow, int, error) {
 	}
 	args = append(args, q.PageSize, (q.Page-1)*q.PageSize)
 	rows, err := s.DB.Query(`
-		SELECT a.id, a.actor_user_id, IFNULL(u.name, ''), a.action, a.target_type, a.target_id, a.result, a.created_at
+		SELECT a.id, a.actor_user_id, IFNULL(u.name, ''), a.action, a.target_type, a.target_id, a.result,
+		       a.ip, a.request_id, a.tenant_id, a.reason,
+		       CAST(a.before_json AS CHAR), CAST(a.after_json AS CHAR), a.created_at
 		FROM admin_audit a
 		LEFT JOIN admin_user u ON u.id = a.actor_user_id
 		WHERE `+clause+`
@@ -86,9 +119,13 @@ func (s *Store) ListAudit(q AuditQuery) ([]AuditRow, int, error) {
 	out := make([]AuditRow, 0)
 	for rows.Next() {
 		var row AuditRow
-		if err := rows.Scan(&row.ID, &row.ActorUserID, &row.ActorName, &row.Action, &row.TargetType, &row.TargetID, &row.Result, &row.CreatedAt); err != nil {
+		var before, after sql.NullString
+		if err := rows.Scan(&row.ID, &row.ActorUserID, &row.ActorName, &row.Action, &row.TargetType, &row.TargetID, &row.Result,
+			&row.IP, &row.RequestID, &row.TenantID, &row.Reason, &before, &after, &row.CreatedAt); err != nil {
 			return nil, 0, err
 		}
+		row.BeforeJSON = before.String
+		row.AfterJSON = after.String
 		out = append(out, row)
 	}
 	return out, total, rows.Err()

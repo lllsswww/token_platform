@@ -20,6 +20,9 @@
   <section class="card">
     <div v-if="error" class="alert err">{{ error }}</div>
     <div v-if="notice" class="alert ok">{{ notice }}</div>
+    <div class="toolbar">
+      <CsvExportButton filename="开通任务" :columns="exportColumns" :rows="items" />
+    </div>
     <div v-if="!items.length" class="empty-board" style="padding:28px 8px;">
       <p class="lead">还没有开通任务。从商品广场下单并确认支付后会出现在这里。</p>
     </div>
@@ -64,17 +67,23 @@
 </template>
 
 <script setup>
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { api } from '../api'
 import { session } from '../auth'
+import { failWhen, usePolling } from '../composables/usePolling'
 import Can from '../components/Can.vue'
+import CsvExportButton from '../components/CsvExportButton.vue'
+import { useConfirm } from '../composables/useConfirm'
+import { useToast } from '../composables/useToast'
+
+const { ask } = useConfirm()
+const toast = useToast()
 
 const items = ref([])
 const error = ref('')
 const notice = ref('')
 const busy = ref('')
 const portal = computed(() => session.data_scope?.type === 'tenant')
-let timer = null
 const running = computed(() => items.value.filter((x) => x.status === 'PENDING' || x.status === 'PROVISIONING').length)
 const active = computed(() => items.value.filter((x) => x.status === 'ACTIVE').length)
 const failed = computed(() => items.value.filter((x) => x.status === 'FAILED' || x.status === 'ROLLED_BACK' || x.status === 'PARTIAL').length)
@@ -87,6 +96,16 @@ function jobClass(s) {
   if (s === 'FAILED' || s === 'ROLLED_BACK' || s === 'PARTIAL') return 'danger-badge'
   return 'warn'
 }
+const exportColumns = [
+  { title: '开通任务', key: 'provisioning_id' },
+  { title: '订单', key: 'order_id' },
+  { title: '状态', get: (r) => jobLabel(r.status) },
+  { title: '重试次数', key: 'retry_count' },
+  { title: '失败原因', key: 'rollback_reason' },
+  { title: '实例', get: (r) => (r.instances || []).map((i) => `${i.sku_code}:${i.status}`).join('; ') },
+  { title: '开始', key: 'started_at' },
+  { title: '结束', key: 'finished_at' },
+]
 function hasRunning(row) {
   return (row.instances || []).some((x) => x.status && x.status !== 'RELEASED')
 }
@@ -123,7 +142,14 @@ async function retry(row) {
 }
 
 async function release(row) {
-  if (!window.confirm(`释放订单 ${row.order_id} 开通的全部实例？GPU 卡退回计算池，订单不退款。`)) return
+  const ok = await ask({
+    level: 'caution',
+    title: '释放开通的资源',
+    message: `释放订单 ${row.order_id} 开通的全部实例？`,
+    impact: ['GPU 卡退回计算池。', '订单不退款。'],
+    confirmText: '释放',
+  })
+  if (!ok) return
   busy.value = row.provisioning_id
   error.value = ''
   notice.value = ''
@@ -132,15 +158,12 @@ async function release(row) {
     notice.value = '已释放本次开通的资源'
     await reload()
   } catch (e) {
-    error.value = e.message
+    toast.error(e)
   } finally {
     busy.value = ''
   }
 }
 
-onMounted(() => {
-  reload()
-  timer = setInterval(reload, 8000)
-})
-onUnmounted(() => { if (timer) clearInterval(timer) })
+onMounted(reload)
+usePolling(failWhen(reload, () => !!error.value), { interval: 8000 })
 </script>
