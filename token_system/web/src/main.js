@@ -37,11 +37,13 @@ const ReconTickets = () => import('./pages/ReconTickets.vue')
 const BillingGuide = () => import('./pages/BillingGuide.vue')
 const ComputePools = () => import('./pages/ComputePools.vue')
 const ComputeInstances = () => import('./pages/ComputeInstances.vue')
+const Inventory = () => import('./pages/Inventory.vue')
 const KnowledgeBases = () => import('./pages/KnowledgeBases.vue')
 const Tools = () => import('./pages/Tools.vue')
 const Agents = () => import('./pages/Agents.vue')
 const Catalog = () => import('./pages/Catalog.vue')
 const Provisioning = () => import('./pages/Provisioning.vue')
+const Prices = () => import('./pages/Prices.vue')
 const Resources = () => import('./pages/Resources.vue')
 const Kyc = () => import('./pages/Kyc.vue')
 const KycReview = () => import('./pages/KycReview.vue')
@@ -54,8 +56,9 @@ const NotifySubscriptions = () => import('./pages/NotifySubscriptions.vue')
 const NotifyDeliveries = () => import('./pages/NotifyDeliveries.vue')
 import { api, abortRouteRequests } from './api'
 import { useToast } from './composables/useToast'
-import { session, clearSession, hasAny, loginPath, setLoginSurface, entryMatchesSession } from './auth'
+import { session, clearSession, hasAny, setLoginSurface, entryMatchesSession } from './auth'
 import { ensureSession } from './boot'
+import { guardLoginRedirect, installSessionFlow } from './session-flow'
 import { installReauthHooks } from './composables/useReauth'
 import { firstAllowedPath, menuVisible, pageByPath } from './ui-registry'
 import './styles.css'
@@ -101,7 +104,7 @@ const router = createRouter({
     { path: '/ledger', redirect: (to) => ({ path: '/billing-details', query: { ...to.query, section: 'ledger' } }) },
     { path: '/holds', component: Holds, meta: { caps: ['hold.read'] } },
     { path: '/credits', redirect: '/recharges' },
-    { path: '/prices', redirect: '/home' },
+    { path: '/prices', component: Prices, meta: { caps: ['price.read'] } },
     { path: '/recharges', component: Recharges, meta: { caps: ['recharge.read'] } },
     { path: '/payments', redirect: '/orders' },
     { path: '/cashier/order/:orderNo', redirect: '/orders' },
@@ -112,6 +115,7 @@ const router = createRouter({
     { path: '/recon-tickets', component: ReconTickets, meta: { caps: ['bill.read'] } },
     { path: '/billing-guide', component: BillingGuide, meta: { caps: ['bill.read'] } },
     { path: '/compute/pools', component: ComputePools, meta: { caps: ['compute.pool.read'] } },
+    { path: '/compute/inventory', component: Inventory, meta: { caps: ['compute.pool.read'] } },
     { path: '/compute/instances', component: ComputeInstances, meta: { caps: ['compute.instance.read'] } },
     { path: '/knowledge-bases', component: KnowledgeBases, meta: { caps: ['kb.read'] } },
     { path: '/tools', component: Tools, meta: { caps: ['tool.read'] } },
@@ -163,7 +167,7 @@ router.beforeEach(async (to, from) => {
     return true
   }
   if (!session.user) {
-    return { path: loginPath(), query: { redirect: to.fullPath } }
+    return guardLoginRedirect(to, from)
   }
   if (session.mustChangePassword && to.path !== '/account/password') {
     return { path: '/account/password' }
@@ -198,15 +202,9 @@ window.addEventListener('cp:password-required', () => {
   }
 })
 
-window.addEventListener('cp:unauthorized', (ev) => {
-  clearSession()
-  session.loaded = true
-  const dest = loginPath()
-  if (router.currentRoute.value.path !== dest) {
-    const query = ev.detail === 'ACCOUNT_DISABLED' ? { error: 'account_disabled' } : {}
-    router.replace({ path: dest, query })
-  }
-})
+// 401 from the server, or another tab ended the shared session: back to the
+// login page with the current path as `redirect` and a `reason` to show.
+installSessionFlow(router)
 
 installReauthHooks()
 createApp(App).use(router).mount('#app')

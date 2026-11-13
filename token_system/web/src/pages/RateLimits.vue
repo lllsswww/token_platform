@@ -6,7 +6,6 @@
       当前合并方式：<strong>{{ combineLabel }}</strong>。
     </p>
     <div v-if="error" class="alert err">{{ error }}</div>
-    <div v-if="notice" class="alert ok">{{ notice }}</div>
 
     <div class="toolbar">
       <Can cap="ratelimit.write">
@@ -165,6 +164,11 @@ import Can from '../components/Can.vue'
 import TenantSelect from '../components/TenantSelect.vue'
 import SearchSelect from '../components/SearchSelect.vue'
 import { tokenOptions } from '../select-options'
+import { useConfirm } from '../composables/useConfirm'
+import { useToast } from '../composables/useToast'
+
+const { ask: askConfirm } = useConfirm()
+const toast = useToast()
 
 const items = ref([])
 const tenants = ref([])
@@ -173,7 +177,6 @@ const members = ref([])
 const users = ref([])
 const modelNames = ref([])
 const error = ref('')
-const notice = ref('')
 const editing = ref(false)
 const saving = ref(false)
 const combine = ref('inherit')
@@ -309,14 +312,12 @@ function onMetricChange() {
 }
 
 function startCreate() {
-  notice.value = ''
   Object.assign(form, emptyForm())
   onScopeChange()
   editing.value = true
 }
 
 function startEdit(item) {
-  notice.value = ''
   Object.assign(form, {
     id: item.id,
     scope: item.scope,
@@ -342,8 +343,6 @@ function scopeNeedsID(scope) {
 
 async function save() {
   saving.value = true
-  error.value = ''
-  notice.value = ''
   try {
     const body = {
       scope: form.scope,
@@ -362,24 +361,32 @@ async function save() {
     if (form.id) await api.updateRateLimit(form.id, body)
     else await api.createRateLimit(body)
     editing.value = false
-    notice.value = '已保存，约 2 秒内对新请求生效'
+    toast.success('已保存，约 2 秒内对新请求生效')
     await load()
   } catch (e) {
-    error.value = e.message
+    toast.error(e)
   } finally {
     saving.value = false
   }
 }
 
 async function remove(item) {
-  if (!confirm(`删除「${item.scope_name || scopeLabel(item)}」的 ${metricLabel(item.metric)} 规则？`)) return
-  error.value = ''
+  const label = String(item.scope_name || scopeLabel(item))
+  const ok = await askConfirm({
+    level: 'danger',
+    title: '删除限流规则',
+    message: `删除「${label}」的 ${metricLabel(item.metric)} 规则。`,
+    impact: ['该范围不再受这条限流规则约束', '不能撤销，需要时只能重新创建'],
+    expect: label,
+    confirmText: '确认删除',
+  })
+  if (!ok) return
   try {
     await api.deleteRateLimit(item.id)
-    notice.value = '已删除'
+    toast.success('已删除')
     await load()
   } catch (e) {
-    error.value = e.message
+    toast.error(e)
   }
 }
 

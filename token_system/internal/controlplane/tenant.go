@@ -26,6 +26,10 @@ type tenantBillingWrite struct {
 }
 
 func (s *Server) listTenants(c *gin.Context) {
+	if p, paged := pageRequest(c); paged {
+		s.listTenantsPaged(c, p)
+		return
+	}
 	items, err := s.Store.ListTenants()
 	if err != nil {
 		fail(c, http.StatusInternalServerError, err.Error())

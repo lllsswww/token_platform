@@ -194,6 +194,13 @@ func main() {
 		Alerts:               alerts,
 		Tracer:               tracer,
 		KafkaLagAlert:        cfg.KafkaLagAlert,
+		AlertRules: controlplane.AlertThresholds{
+			ProvisioningStuck: cfg.AlertProvisioningStuck,
+			CapacityPct:       cfg.CapacityAlertPct,
+			InventoryStale:    cfg.InventoryStaleAlert,
+			LowSellablePct:    cfg.InventoryLowSellable,
+			KYCBacklog:        cfg.KYCBacklogAlert,
+		},
 		FailPolicy:           cfg.RedisFailPolicy,
 		RotateGrace:          cfg.TokenRotateGrace,
 		PendingAllowed:       cfg.TokenPendingAllowed,

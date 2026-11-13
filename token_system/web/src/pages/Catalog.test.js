@@ -129,10 +129,12 @@ describe('ConsoleCatalog', () => {
     await w.find('form').trigger('submit')
     await flushPromises()
     const create = calls.find((c) => c[0] === 'createSKU')
-    expect(create[1][0]).toMatchObject({ sku_code: 'sto-2', name: 'Disk 2', resource_type: 'storage', billing_mode: 'subscription', delivery_ready: false })
+    // batch 1A: a new subscription SKU has no price yet, so it starts off the shelf
+    expect(create[1][0]).toMatchObject({ sku_code: 'sto-2', name: 'Disk 2', resource_type: 'storage', billing_mode: 'subscription', delivery_ready: false, status: 'off_sale' })
     expect(create[1][0].spec).toEqual({ capacity_gb: 100, stock: 50 })
     expect(w.find('form.inset-form').exists()).toBe(false)
-    expect(w.text()).toContain('单品已上架')
+    expect(w.text()).toContain('单品已保存')
+    expect(w.text()).toContain('定价')
     expect(names()).toContain('listSKUs') // reloaded after saving
     w.unmount()
   })

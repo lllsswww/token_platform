@@ -28,6 +28,7 @@ const CODES = {
   INSUFFICIENT_RESOURCE_INVENTORY: { message: '资源库存不足', hint: '到“库存”确认可售量，或换一个集群、规格。' },
   SKU_OFF_SHELF: { message: '商品已下架', hint: '重新上架后再试。' },
   DELIVERY_NOT_READY: { message: '商品还不能交付', hint: '先到商品里补齐交付配置并标记可交付。' },
+  SKU_PRICE_MISSING: { message: null, hint: '包月商品要先有生效中的价格才能上架。到商品卡片的「定价」发布价格后再上架。' },
   ALREADY_RELEASED: { message: '资源已经释放过了', hint: '刷新列表查看最新状态。' },
   SKU_IN_USE: { message: '商品仍被订单或资源引用', hint: '先释放关联的资源，再删除商品。' },
 

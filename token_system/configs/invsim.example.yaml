@@ -5,6 +5,8 @@
 # A section that is missing or empty is sent as null ("not collected"), never as
 # an empty list, so the platform keeps what it already knows about that class.
 cluster_ref: local          # must match compute_pool.cluster_ref ("local" for the seeded pools)
+# The endpoint needs the bearer token compute was started with (INVENTORY_TOKEN
+# in the environment or configs/local.env; or pass --token).
 url: http://127.0.0.1:8084/v1/inventory
 interval: 15s               # keep well below the 1 minute freshness window
 

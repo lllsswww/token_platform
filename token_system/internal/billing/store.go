@@ -630,9 +630,10 @@ func (s *Store) latestList(ctx context.Context, col, value string, at time.Time)
 	q := priceSelect + `
 		WHERE ` + col + ` = ? AND status = ? AND tenant_id IS NULL
 		  AND effective_from IS NOT NULL AND effective_from <= ?
+		  AND (effective_to IS NULL OR effective_to > ?)
 		ORDER BY effective_from DESC, version DESC
 		LIMIT 1`
-	return scanPrice(s.DB.QueryRowContext(ctx, q, value, PricePublished, at))
+	return scanPrice(s.DB.QueryRowContext(ctx, q, value, PricePublished, at, at))
 }
 
 func (s *Store) latestScoped(ctx context.Context, col, value string, tenantID int64, at time.Time) (PricePlan, error) {
@@ -642,9 +643,10 @@ func (s *Store) latestScoped(ctx context.Context, col, value string, tenantID in
 	q := priceSelect + `
 		WHERE ` + col + ` = ? AND tenant_id = ? AND status = ?
 		  AND effective_from IS NOT NULL AND effective_from <= ?
+		  AND (effective_to IS NULL OR effective_to > ?)
 		ORDER BY effective_from DESC, version DESC
 		LIMIT 1`
-	return scanPrice(s.DB.QueryRowContext(ctx, q, value, tenantID, PricePublished, at))
+	return scanPrice(s.DB.QueryRowContext(ctx, q, value, tenantID, PricePublished, at, at))
 }
 
 func (s *Store) latestPrice(ctx context.Context, col, value string, at time.Time) (PricePlan, error) {
@@ -652,17 +654,38 @@ func (s *Store) latestPrice(ctx context.Context, col, value string, at time.Time
 }
 
 func (s *Store) ListPrices(ctx context.Context, model, status string) ([]PricePlan, error) {
+	return s.ListPricesFiltered(ctx, PriceFilter{Model: model, Status: status})
+}
+
+// PriceFilter narrows ListPricesFiltered. Empty fields do not filter.
+type PriceFilter struct {
+	Model   string
+	SKUCode string
+	Status  string
+}
+
+// priceListQuery builds the SQL and args for a price_plan listing.
+func priceListQuery(f PriceFilter) (string, []any) {
 	q := priceSelect + ` WHERE 1=1`
 	args := []any{}
-	if model != "" {
+	if f.Model != "" {
 		q += ` AND public_model = ?`
-		args = append(args, model)
+		args = append(args, f.Model)
 	}
-	if status != "" {
+	if f.SKUCode != "" {
+		q += ` AND sku_code = ?`
+		args = append(args, f.SKUCode)
+	}
+	if f.Status != "" {
 		q += ` AND status = ?`
-		args = append(args, status)
+		args = append(args, f.Status)
 	}
 	q += ` ORDER BY public_model ASC, version DESC`
+	return q, args
+}
+
+func (s *Store) ListPricesFiltered(ctx context.Context, f PriceFilter) ([]PricePlan, error) {
+	q, args := priceListQuery(f)
 	rows, err := s.DB.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
@@ -726,10 +749,14 @@ func (s *Store) UpdateDraft(ctx context.Context, p PricePlan) error {
 	return nil
 }
 
-func (s *Store) PublishPrice(ctx context.Context, id int64, at time.Time) error {
+func (s *Store) PublishPrice(ctx context.Context, id int64, at, to time.Time) error {
+	var end any
+	if !to.IsZero() {
+		end = to
+	}
 	res, err := s.DB.ExecContext(ctx, `
-		UPDATE price_plan SET status = ?, effective_from = ?
-		WHERE id = ? AND status = ?`, PricePublished, at, id, PriceDraft)
+		UPDATE price_plan SET status = ?, effective_from = ?, effective_to = ?
+		WHERE id = ? AND status = ?`, PricePublished, at, end, id, PriceDraft)
 	if err != nil {
 		return err
 	}
@@ -788,7 +815,8 @@ const ledgerSelect = `
 
 const priceSelect = `
 	SELECT id, public_model, IFNULL(sku_code, ''), currency, input_price, output_price, unit_price,
-	       version, status, effective_from, created_at, updated_at, IFNULL(tenant_id, 0), rules, IFNULL(bill_unit, '')
+	       version, status, effective_from, created_at, updated_at, IFNULL(tenant_id, 0), rules, IFNULL(bill_unit, ''),
+	       effective_to
 	FROM price_plan`
 
 type scanner interface {
@@ -849,13 +877,17 @@ func scanLedger(sc scanner) (Ledger, error) {
 func scanPrice(sc scanner) (PricePlan, error) {
 	var p PricePlan
 	var unit sql.NullString
-	var eff sql.NullTime
+	var eff, to sql.NullTime
 	var rules sql.NullString
 	err := sc.Scan(&p.ID, &p.PublicModel, &p.SKUCode, &p.Currency,
 		decimalScan(&p.InputPrice), decimalScan(&p.OutputPrice), &unit,
-		&p.Version, &p.Status, &eff, &p.CreatedAt, &p.UpdatedAt, &p.TenantID, &rules, &p.BillUnit)
+		&p.Version, &p.Status, &eff, &p.CreatedAt, &p.UpdatedAt, &p.TenantID, &rules, &p.BillUnit, &to)
 	if err != nil {
 		return PricePlan{}, err
+	}
+	if to.Valid {
+		p.EffectiveTo = to.Time
+		p.HasEffectiveTo = true
 	}
 	if unit.Valid && strings.TrimSpace(unit.String) != "" {
 		p.UnitPrice = dec(unit.String)

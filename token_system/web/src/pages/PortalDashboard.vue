@@ -50,14 +50,16 @@
     </section>
 
     <div class="dash-grid">
-      <section v-if="canUsage" class="dash-panel" :class="showWallet ? 'span-8' : 'span-12'">
+      <section v-if="canUsage" class="dash-panel" :class="showWallet ? 'span-8' : 'span-12'" data-panel="usage-day">
         <header class="dash-panel-head">
-          <h2>近 7 日消耗</h2>
-          <span class="muted tiny">{{ usageCapped ? '柱状图 · 最近返回的请求' : '柱状图 · Token' }}</span>
+          <h2>{{ rangeTitle }}消耗</h2>
+          <div class="dash-panel-tools">
+            <span class="muted tiny">柱状图 · Token</span>
+            <RangeSwitch v-model="range" />
+          </div>
         </header>
-        <p v-if="!seen.usage" class="muted tiny">{{ settled ? '用量没有加载。' : '正在汇总…' }}</p>
-        <template v-else>
-          <BarChart :series="dailyTokens" aria="近七日 Token 柱状图" />
+        <PanelState :panel="usageDay" label="消耗统计">
+          <BarChart :series="dailyTokens" :aria="`${rangeTitle} Token 柱状图`" />
           <div class="stack-row">
             <span>输入 / 输出</span>
             <div class="stack" role="img" :aria-label="`输入 ${promptTokens}，输出 ${completionTokens}`">
@@ -66,8 +68,8 @@
             </div>
             <span class="muted tiny">输入 {{ intFmt(promptTokens) }} · 输出 {{ intFmt(completionTokens) }}</span>
           </div>
-          <p class="muted tiny">{{ usageNote }}</p>
-        </template>
+          <p class="muted tiny" data-usage-note>{{ note }}账户中心能看到每一次明细。</p>
+        </PanelState>
       </section>
 
       <section v-if="showWallet" class="dash-panel" :class="canUsage ? 'span-4' : 'span-6'">
@@ -80,13 +82,14 @@
         <p class="muted tiny">账户余额是可花的现金。扣费顺序：赠送余额 → 账户余额。</p>
       </section>
 
-      <section v-if="canUsage" class="dash-panel span-6">
+      <section v-if="canUsage" class="dash-panel span-6" data-panel="usage-model">
         <header class="dash-panel-head">
           <h2>模型分布</h2>
-          <span class="muted tiny">环形图 · Token</span>
+          <span class="muted tiny">环形图 · Token · {{ rangeInfo(range).label }}</span>
         </header>
-        <p v-if="!seen.usage" class="muted tiny">{{ settled ? '用量没有加载。' : '正在汇总…' }}</p>
-        <DonutChart v-else :slices="modelSlices" center="Token" aria="模型 Token 占比" />
+        <PanelState :panel="usageModel" label="模型分布" :lines="3">
+          <DonutChart :slices="modelSlices" center="Token" aria="模型 Token 占比" />
+        </PanelState>
       </section>
 
       <section class="dash-panel" :class="canUsage ? 'span-6' : 'span-12'">
@@ -116,25 +119,35 @@
 </template>
 
 <script setup>
-import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { api } from '../api'
 import { session, hasCap, applyIdentity, scopeLabel } from '../auth'
+import { usePanel } from '../composables/usePanel'
 import BarChart from '../components/BarChart.vue'
 import HBarList from '../components/HBarList.vue'
 import DonutChart from '../components/DonutChart.vue'
 import DashCatalog from '../components/DashCatalog.vue'
+import PanelState from '../components/PanelState.vue'
+import RangeSwitch from '../components/RangeSwitch.vue'
 import {
-  hello, clock, money, intFmt, fillDays, topGroups, usageQuery, monthUsageQuery, pickCurrentBill, payableBill,
+  hello, clock, money, intFmt, monthUsageQuery, pickCurrentBill, payableBill,
   collectStatus, isReceivable, payableStatuses, receivableAmount,
 } from '../dashboard-util'
+import {
+  DEFAULT_USAGE_RANGE, rangeInfo, usageSummaryQuery, seriesFromBuckets, barsFromGroups, usageNote,
+} from '../usage-summary'
 
 const VERIFY_KEY = 'portal_verify_token'
 const accounts = ref([])
 const credits = ref([])
 const bills = ref([])
 const tokens = ref([])
-const usage = ref([])
-const usageTotal = ref(0)
+// The usage panels read the server's SQL aggregate for the whole range
+// (GET /usage/summary, limited to this tenant by the server), and load, fail
+// and retry on their own.
+const range = ref(DEFAULT_USAGE_RANGE)
+const usageDay = usePanel(() => api.usageSummary(usageSummaryQuery(range.value)), { enabled: () => hasCap('usage.read') })
+const usageModel = usePanel(() => api.usageSummary(usageSummaryQuery(range.value, 'model', { limit: 6 })), { enabled: () => hasCap('usage.read') })
 const monthRequests = ref(null)
 const openOrderTotal = ref(0)
 const payableTotal = ref(0)
@@ -156,7 +169,6 @@ const seen = reactive({
   credits: false,
   bills: false,
   tokens: false,
-  usage: false,
   month: false,
   orders: false,
   resources: false,
@@ -205,15 +217,11 @@ const modeLabel = computed(() => {
   return ''
 })
 
-const dailyTokens = computed(() => fillDays(usage.value, (it) => it.total_tokens || 0))
-const promptTokens = computed(() => usage.value.reduce((n, it) => n + (Number(it.prompt_tokens) || 0), 0))
-const completionTokens = computed(() => usage.value.reduce((n, it) => n + (Number(it.completion_tokens) || 0), 0))
-const usageCapped = computed(() => usageTotal.value > usage.value.length)
-const usageNote = computed(() => {
-  if (!usageTotal.value) return '这 7 天还没有成功请求。账户中心能看到每一次明细。'
-  if (usageCapped.value) return `按最近 ${usage.value.length} 条成功请求画日分布，区间共 ${intFmt(usageTotal.value)} 条。更早的日期会偏低。`
-  return `区间 ${intFmt(usageTotal.value)} 条已全部画入。`
-})
+const rangeTitle = computed(() => rangeInfo(range.value).title)
+const dailyTokens = computed(() => seriesFromBuckets(usageDay.data?.items, 'total_tokens'))
+const promptTokens = computed(() => Number(usageDay.data?.totals?.prompt_tokens) || 0)
+const completionTokens = computed(() => Number(usageDay.data?.totals?.completion_tokens) || 0)
+const note = computed(() => usageNote(usageDay.data?.totals, range.value))
 
 const walletReady = computed(() => (canAccount.value && seen.accounts) || (canCredit.value && seen.credits))
 const walletBars = computed(() => {
@@ -228,7 +236,7 @@ const walletBars = computed(() => {
   return rows
 })
 
-const modelSlices = computed(() => topGroups(usage.value, (it) => it.model || '未知模型', (it) => it.total_tokens || 0, 6))
+const modelSlices = computed(() => barsFromGroups(usageModel.data, 'total_tokens', (it) => it.label || it.key || '未知模型'))
 
 const keyStats = computed(() => {
   if (!seen.tokens) return null
@@ -362,10 +370,7 @@ async function load() {
     payableSum.value = due.reduce((n, x) => n + receivableAmount(x), 0)
   })
   track('Key', 'tokens', hasCap('token.read'), () => api.listTokens('all'), (data) => { tokens.value = data.items || [] })
-  track('用量', 'usage', canUsage.value, () => api.listUsage(usageQuery(7)), (data) => {
-    usage.value = data.items || []
-    usageTotal.value = Number(data.total ?? usage.value.length)
-  })
+  jobs.push(usageDay.load({ silent: true }), usageModel.load({ silent: true }))
   track('本月请求', 'month', canUsage.value, () => api.listUsage(monthUsageQuery()), (data) => {
     monthRequests.value = Number(data.total || 0)
   })
@@ -462,7 +467,16 @@ onMounted(() => {
     pendingInvites.value = (data?.items || []).length
   }).catch(() => {})
 })
+// Switching the range replaces the question: forget the old numbers first.
+watch(range, () => {
+  for (const p of [usageDay, usageModel]) {
+    p.reset()
+    p.load()
+  }
+})
 onUnmounted(() => {
   alive = false
+  usageDay.reset()
+  usageModel.reset()
 })
 </script>

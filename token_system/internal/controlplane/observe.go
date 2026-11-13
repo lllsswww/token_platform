@@ -90,26 +90,28 @@ func (s *Server) healthSnapshot(ctx context.Context) gin.H {
 	}
 
 	return gin.H{
-		"error_rate":     errRate,
-		"p99_ms":         p99,
-		"qps":            qps,
-		"lag":            lag.Lag,
-		"kafka_ok":       lag.Available,
-		"kafka_error":    lag.Error,
-		"recon_mismatch": mismatched,
-		"open_breakers":  openBreakers,
-		"status_429":     r429,
-		"redis_fail":     redisFail,
-		"gpu_used":       gpuUsed,
-		"gpu_capacity":   gpuCap,
-		"gpu_util":       gpuPct,
-		"mysql_ok":       mysqlOK,
-		"redis_ok":       redisOK,
-		"fail_policy":    s.FailPolicy,
-		"instances":      instances,
-		"firing":         len(alerts),
-		"snapshot":       s.Observe.Current(ctx),
-		"requests":       reqs,
+		"error_rate":         errRate,
+		"p99_ms":             p99,
+		"qps":                qps,
+		"lag":                lag.Lag,
+		"kafka_ok":           lag.Available,
+		"kafka_configured":   len(s.KafkaBrokers) > 0,
+		"kafka_error":        lag.Error,
+		"recon_mismatch":     mismatched,
+		"open_breakers":      openBreakers,
+		"status_429":         r429,
+		"redis_fail":         redisFail,
+		"gpu_used":           gpuUsed,
+		"gpu_capacity":       gpuCap,
+		"gpu_util":           gpuPct,
+		"capacity_alert_pct": s.alertThresholds().CapacityPct,
+		"mysql_ok":           mysqlOK,
+		"redis_ok":           redisOK,
+		"fail_policy":        s.FailPolicy,
+		"instances":          instances,
+		"firing":             len(alerts),
+		"snapshot":           s.Observe.Current(ctx),
+		"requests":           reqs,
 	}
 }
 
@@ -155,13 +157,33 @@ func (s *Server) getTrace(c *gin.Context) {
 	})
 }
 
+// listAlerts returns what is firing now plus the dashboard todos:
+//
+//	{"items": [Alert...], "total": N, "todos": [Todo...]}
+//
+// Alerts owned by this process are taken from the live evaluation only: the
+// copies evalAlerts keeps in Redis linger for a few seconds after a rule
+// recovers, and showing them would make a fixed problem look alive. Alerts from
+// other producers (gateway, commerce) come from Redis. Resource alerts and todos
+// are platform-internal and are withheld from tenant-scoped sessions.
 func (s *Server) listAlerts(c *gin.Context) {
+	ctx := c.Request.Context()
+	tenantSession := false
+	if ident, ok := identityFrom(c); ok {
+		_, tenantSession = ident.TenantScoped()
+	}
 	seen := map[string]observe.Alert{}
-	for _, a := range s.liveAlerts(c.Request.Context()) {
+	for _, a := range s.liveAlerts(ctx) {
+		if tenantSession && a.Source == AlertSourceResource {
+			continue
+		}
 		seen[a.ID] = a
 	}
 	if s.Alerts != nil {
-		for _, a := range s.Alerts.List(c.Request.Context()) {
+		for _, a := range s.Alerts.List(ctx) {
+			if a.Source == AlertSourceControlplane || a.Source == AlertSourceResource {
+				continue
+			}
 			if _, ok := seen[a.ID]; !ok {
 				seen[a.ID] = a
 			}
@@ -175,9 +197,16 @@ func (s *Server) listAlerts(c *gin.Context) {
 		if items[i].Severity != items[j].Severity {
 			return items[i].Severity == "red"
 		}
-		return items[i].Since > items[j].Since
+		if items[i].Since != items[j].Since {
+			return items[i].Since > items[j].Since
+		}
+		return items[i].ID < items[j].ID
 	})
-	c.JSON(http.StatusOK, gin.H{"items": items, "total": len(items)})
+	todos := []Todo{}
+	if !tenantSession {
+		todos = append(todos, s.resourceSnapshot().Todos...)
+	}
+	c.JSON(http.StatusOK, gin.H{"items": items, "total": len(items), "todos": todos})
 }
 
 func (s *Server) listAudit(c *gin.Context) {
@@ -474,27 +503,56 @@ func (s *Server) evalAlerts(ctx context.Context) {
 	if s.Alerts == nil {
 		return
 	}
-	s.Alerts.ReplaceOwned(ctx, "controlplane", s.liveAlerts(ctx))
+	// One owner per source: ReplaceOwned drops what an owner no longer raises, so
+	// both owners are always replaced, even when one of them has nothing now.
+	owned := map[string][]observe.Alert{AlertSourceControlplane: {}, AlertSourceResource: {}}
+	for _, a := range s.liveAlerts(ctx) {
+		owned[a.Source] = append(owned[a.Source], a)
+	}
+	for owner, items := range owned {
+		s.Alerts.ReplaceOwned(ctx, owner, items)
+	}
 }
 
+// liveAlerts is every alert the control plane raises right now: its own
+// dependencies (source "controlplane") plus the resource rules (source
+// "resource", cached for at most alertCacheTTL, see alert_rules.go).
 func (s *Server) liveAlerts(ctx context.Context) []observe.Alert {
+	items := s.platformAlerts(ctx)
+	return append(items, s.resourceSnapshot().Alerts...)
+}
+
+// platformAlerts are the checks on the platform's own dependencies. The Kafka
+// "not configured" case is not an alert: running without a usage pipeline is a
+// deployment choice, and the health page already says "未配置".
+func (s *Server) platformAlerts(ctx context.Context) []observe.Alert {
 	h := s.healthSnapshot(ctx)
 	items := make([]observe.Alert, 0, 8)
-	until := time.Now().UTC().Add(2 * time.Minute).Format(time.RFC3339)
+	until := time.Now().UTC().Add(alertUntil).Format(time.RFC3339)
 	since := time.Now().UTC().Format(time.RFC3339)
+	add := func(id, severity, title, detail, link, runbook string) {
+		items = append(items, observe.Alert{
+			ID: id, Severity: severity, Title: title, Detail: detail, Source: AlertSourceControlplane,
+			Since: since, Until: until, Link: link, Runbook: runbook,
+		})
+	}
 	if ok, _ := h["mysql_ok"].(bool); !ok {
-		items = append(items, observe.Alert{ID: "mysql:down", Severity: "red", Title: "MySQL 不可用", Detail: "控制面读库失败", Source: "controlplane", Since: since, Until: until})
+		add("mysql:down", "red", "MySQL 不可用", "控制面读库失败", "/health",
+			"检查 MySQL 进程、连接数和磁盘；期间多数页面不可用，先恢复数据库。")
 	}
 	if ok, _ := h["redis_ok"].(bool); !ok {
-		items = append(items, observe.Alert{ID: "redis:down", Severity: "red", Title: "Redis 不可用", Detail: "限流策略 " + s.FailPolicy, Source: "controlplane", Since: since, Until: until})
+		add("redis:down", "red", "Redis 不可用", "限流策略 "+s.FailPolicy, "/health",
+			"检查 Redis 进程和网络；期间限流按 fail_policy 降级，会话可能丢失。")
 	}
 	kafkaOK, _ := h["kafka_ok"].(bool)
-	if !kafkaOK {
+	kafkaConfigured, _ := h["kafka_configured"].(bool)
+	if !kafkaOK && kafkaConfigured {
 		detail, _ := h["kafka_error"].(string)
 		if detail == "" {
 			detail = "用量管道连不上，转发仍可用"
 		}
-		items = append(items, observe.Alert{ID: "kafka:down", Severity: "yellow", Title: "Kafka 不可用", Detail: detail, Source: "controlplane", Since: since, Until: until})
+		add("kafka:down", "yellow", "Kafka 不可用", detail, "/pipeline",
+			"检查 Kafka broker 地址和消费组；转发不受影响，但计量会延迟。")
 	}
 	lag, _ := h["lag"].(int64)
 	threshold := s.KafkaLagAlert
@@ -502,28 +560,20 @@ func (s *Server) liveAlerts(ctx context.Context) []observe.Alert {
 		threshold = 200
 	}
 	if kafkaOK && lag >= threshold {
-		items = append(items, observe.Alert{
-			ID: "kafka:lag", Severity: "yellow", Title: "Kafka 积压",
-			Detail: "lag=" + strconv.FormatInt(lag, 10), Source: "controlplane", Since: since, Until: until,
-		})
+		add("kafka:lag", "yellow", "Kafka 积压", "lag="+strconv.FormatInt(lag, 10)+"，阈值 "+strconv.FormatInt(threshold, 10), "/pipeline",
+			"查看计量消费者是否卡住；积压会让账单滞后。阈值由 KAFKA_LAG_ALERT 配置。")
 	}
 	if n, _ := h["recon_mismatch"].(int); n > 0 {
-		items = append(items, observe.Alert{
-			ID: "recon:mismatched", Severity: "red", Title: "对账失败",
-			Detail: strconv.Itoa(n) + " 张账单 mismatched", Source: "controlplane", Since: since, Until: until,
-		})
+		add("recon:mismatched", "red", "对账失败", strconv.Itoa(n)+" 张账单 mismatched", "/recon-tickets",
+			"对账只告警不改账；到对账工单核对差异后再处理。")
 	}
 	if n, _ := h["open_breakers"].(int); n > 0 {
-		items = append(items, observe.Alert{
-			ID: "breaker:open", Severity: "red", Title: "渠道熔断",
-			Detail: strconv.Itoa(n) + " 条渠道处于 open", Source: "controlplane", Since: since, Until: until,
-		})
+		add("breaker:open", "red", "渠道熔断", strconv.Itoa(n)+" 条渠道处于 open", "/routing",
+			"到路由观察查看是哪条渠道，确认上游可用后等待自动恢复，或切换渠道。")
 	}
 	if n, _ := h["redis_fail"].(int64); n > 0 {
-		items = append(items, observe.Alert{
-			ID: "redis:fail_policy", Severity: "yellow", Title: "Redis 故障降级已触发",
-			Detail: "网关 fail_policy=" + s.FailPolicy, Source: "controlplane", Since: since, Until: until,
-		})
+		add("redis:fail_policy", "yellow", "Redis 故障降级已触发", "网关 fail_policy="+s.FailPolicy, "/health",
+			"检查 Redis；降级期间限流可能放宽或拒绝，按 fail_policy 而定。")
 	}
 	return items
 }

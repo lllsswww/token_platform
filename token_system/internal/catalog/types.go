@@ -67,6 +67,7 @@ type SKU struct {
 	CreatedAt     time.Time
 	UpdatedAt     time.Time
 	Price         *DisplayPrice
+	PriceStatus   string
 	BindHints     []BindHint
 	Inventory     *InventoryView
 	Refs          *SKURefs
@@ -127,6 +128,7 @@ type SKUDTO struct {
 	CreatedAt     string          `json:"created_at"`
 	UpdatedAt     string          `json:"updated_at"`
 	Price         *DisplayPrice   `json:"price,omitempty"`
+	PriceStatus   string          `json:"price_status,omitempty"`
 	BindHints     []BindHint      `json:"bind_hints,omitempty"`
 	Inventory     *InventoryView  `json:"inventory,omitempty"`
 	Refs          *SKURefs        `json:"refs,omitempty"`
@@ -175,6 +177,7 @@ func (s SKU) ToDTO() SKUDTO {
 		CreatedAt:     s.CreatedAt.Format(time.RFC3339Nano),
 		UpdatedAt:     s.UpdatedAt.Format(time.RFC3339Nano),
 		Price:         s.Price,
+		PriceStatus:   s.PriceStatus,
 		BindHints:     s.BindHints,
 		Inventory:     s.Inventory,
 		Refs:          s.Refs,
@@ -550,12 +553,26 @@ type TenantScope struct {
 	Models   []string `json:"models,omitempty"`
 }
 
+// ListFilter narrows the job and instance lists. Status may hold several
+// comma separated values for jobs ("FAILED,PARTIAL"). From, To and Query are
+// only applied to jobs: From is inclusive and To exclusive, both on created_at;
+// Query is a case-insensitive substring of the order id or the provisioning id.
 type ListFilter struct {
 	TenantID     int64
 	Status       string
 	ResourceType string
+	From         time.Time
+	To           time.Time
+	Query        string
 	Page         int
 	PageSize     int
+}
+
+// JobStats is the number of provisioning jobs per status over the whole table
+// (or over one tenant), not over a page.
+type JobStats struct {
+	Total    int            `json:"total"`
+	ByStatus map[string]int `json:"by_status"`
 }
 
 func (f ListFilter) LimitOffset() (int, int) {

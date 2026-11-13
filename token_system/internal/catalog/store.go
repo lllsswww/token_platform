@@ -536,18 +536,133 @@ func (s *Store) GetJobByOrder(ctx context.Context, orderID string) (Job, error) 
 	return j, nil
 }
 
-func (s *Store) ListJobs(ctx context.Context, f ListFilter) ([]Job, int, error) {
+// maxStatusFilter bounds how many statuses one request may OR together.
+const maxStatusFilter = 10
+
+// likeEscape makes s safe to embed in a LIKE pattern that uses '!' as the
+// escape character.
+func likeEscape(s string) string {
+	return strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(s)
+}
+
+// jobWhere builds the WHERE clause (without the keyword) and its arguments for
+// the job list. Every value is a bound parameter.
+func jobWhere(f ListFilter) (string, []any) {
 	where := []string{"1=1"}
 	args := []any{}
 	if f.TenantID > 0 {
 		where = append(where, "tenant_id = ?")
 		args = append(args, f.TenantID)
 	}
-	if f.Status != "" {
-		where = append(where, "status = ?")
-		args = append(args, f.Status)
+	var statuses []string
+	for _, st := range strings.Split(f.Status, ",") {
+		if st = strings.TrimSpace(st); st != "" && len(statuses) < maxStatusFilter {
+			statuses = append(statuses, st)
+		}
 	}
-	clause := strings.Join(where, " AND ")
+	switch len(statuses) {
+	case 0:
+	case 1:
+		where = append(where, "status = ?")
+		args = append(args, statuses[0])
+	default:
+		where = append(where, "status IN ("+strings.TrimSuffix(strings.Repeat("?,", len(statuses)), ",")+")")
+		for _, st := range statuses {
+			args = append(args, st)
+		}
+	}
+	if !f.From.IsZero() {
+		where = append(where, "created_at >= ?")
+		args = append(args, f.From)
+	}
+	if !f.To.IsZero() {
+		where = append(where, "created_at < ?")
+		args = append(args, f.To)
+	}
+	if q := strings.TrimSpace(f.Query); q != "" {
+		like := "%" + likeEscape(q) + "%"
+		where = append(where, "(order_id LIKE ? ESCAPE '!' OR provisioning_id LIKE ? ESCAPE '!')")
+		args = append(args, like, like)
+	}
+	return strings.Join(where, " AND "), args
+}
+
+// JobStats counts jobs per status. tenantID > 0 limits it to that tenant; the
+// result does not depend on any list filter or page.
+func (s *Store) JobStats(ctx context.Context, tenantID int64) (JobStats, error) {
+	out := JobStats{ByStatus: map[string]int{
+		JobPending: 0, JobProvisioning: 0, JobActive: 0, JobFailed: 0, JobRolledBack: 0, JobPartial: 0,
+	}}
+	q := `SELECT status, COUNT(*) FROM provisioning_job`
+	args := []any{}
+	if tenantID > 0 {
+		q += ` WHERE tenant_id = ?`
+		args = append(args, tenantID)
+	}
+	rows, err := s.DB.QueryContext(ctx, q+` GROUP BY status`, args...)
+	if err != nil {
+		return JobStats{}, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var status string
+		var n int
+		if err := rows.Scan(&status, &n); err != nil {
+			return JobStats{}, err
+		}
+		out.ByStatus[status] += n
+		out.Total += n
+	}
+	return out, rows.Err()
+}
+
+// StuckJobs summarizes jobs that sit in one of statuses and have not been
+// touched since before (strictly older). It is the "needs a human" signal behind
+// the provisioning alert: a FAILED or PARTIAL job does not fix itself.
+type StuckJobs struct {
+	Count    int            `json:"count"`
+	Oldest   time.Time      `json:"oldest"` // updated_at of the longest-waiting job
+	ByStatus map[string]int `json:"by_status"`
+}
+
+// StuckJobs counts jobs in statuses whose updated_at is before the cut-off. An
+// empty statuses list returns the zero value without touching the database.
+func (s *Store) StuckJobs(ctx context.Context, statuses []string, before time.Time) (StuckJobs, error) {
+	out := StuckJobs{ByStatus: map[string]int{}}
+	if len(statuses) == 0 {
+		return out, nil
+	}
+	args := make([]any, 0, len(statuses)+1)
+	for _, st := range statuses {
+		args = append(args, st)
+	}
+	args = append(args, before)
+	rows, err := s.DB.QueryContext(ctx, `
+		SELECT status, COUNT(*), MIN(updated_at) FROM provisioning_job
+		WHERE status IN (`+strings.TrimSuffix(strings.Repeat("?,", len(statuses)), ",")+`) AND updated_at < ?
+		GROUP BY status`, args...)
+	if err != nil {
+		return StuckJobs{}, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var status string
+		var n int
+		var oldest sql.NullTime
+		if err := rows.Scan(&status, &n, &oldest); err != nil {
+			return StuckJobs{}, err
+		}
+		out.ByStatus[status] += n
+		out.Count += n
+		if oldest.Valid && (out.Oldest.IsZero() || oldest.Time.Before(out.Oldest)) {
+			out.Oldest = oldest.Time
+		}
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) ListJobs(ctx context.Context, f ListFilter) ([]Job, int, error) {
+	clause, args := jobWhere(f)
 	var total int
 	if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM provisioning_job WHERE `+clause, args...).Scan(&total); err != nil {
 		return nil, 0, err
@@ -620,7 +735,8 @@ func (s *Store) CurrentSKUPrices(ctx context.Context, at time.Time) (map[string]
 		WHERE status = 'published' AND sku_code IS NOT NULL AND sku_code <> ''
 		  AND tenant_id IS NULL
 		  AND effective_from IS NOT NULL AND effective_from <= ?
-		ORDER BY sku_code ASC, effective_from DESC, version DESC`, at)
+		  AND (effective_to IS NULL OR effective_to > ?)
+		ORDER BY sku_code ASC, effective_from DESC, version DESC`, at, at)
 	if err != nil {
 		return nil, err
 	}

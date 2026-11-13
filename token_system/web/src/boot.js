@@ -1,5 +1,6 @@
 import { api } from './api'
 import { session, applyIdentity, clearSession, takeLandCookie } from './auth'
+import { announceLogout } from './session-channel'
 
 // Session start-up policy (decision D1, a compliance requirement):
 //
@@ -17,6 +18,9 @@ export async function bootSession() {
       clearSession()
     }
   } else {
+    // The cookie is shared by every tab, so this logout ends their session
+    // too. Tell them first (decision D1 is unchanged; this only informs).
+    announceLogout('other_tab')
     try {
       await api.logout()
     } catch {

@@ -3,19 +3,16 @@
 package store
 
 import (
-	"os"
 	"testing"
+
+	"token_system/internal/testdb"
 )
 
 // Needs a MySQL server (see audit_live_test.go): go test -tags live ./internal/store -run TestSettingLive
 func TestSettingLiveRoundTrip(t *testing.T) {
-	dsn := os.Getenv("MYSQL_DSN")
-	if dsn == "" {
-		t.Skip("MYSQL_DSN not set")
-	}
-	st, err := Open(dsn)
+	st, err := Open(testdb.MySQL(t))
 	if err != nil {
-		t.Skip(err.Error())
+		t.Fatal(err)
 	}
 	defer st.Close()
 	for i := 0; i < 2; i++ {

@@ -4,7 +4,6 @@
       平台黑名单：Token 按哈希/前缀拦截；IP 按精确地址或 CIDR 全局拦截（先黑后白）。命中返回 403 BLACKLISTED，不转发。
     </p>
     <div v-if="error" class="alert err">{{ error }}</div>
-    <div v-if="notice" class="alert ok">{{ notice }}</div>
 
     <div class="toolbar">
       <button
@@ -135,6 +134,11 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { api } from '../api'
 import { hasCap } from '../auth'
 import Can from '../components/Can.vue'
+import { useConfirm } from '../composables/useConfirm'
+import { useToast } from '../composables/useToast'
+
+const { ask: askConfirm } = useConfirm()
+const toast = useToast()
 
 const tabs = [
   { id: 'token', label: 'Token' },
@@ -144,7 +148,6 @@ const mode = ref('token')
 const tokenItems = ref([])
 const ipItems = ref([])
 const error = ref('')
-const notice = ref('')
 const editing = ref(false)
 const saving = ref(false)
 const canWrite = computed(() => hasCap('token.write'))
@@ -160,7 +163,6 @@ function switchMode(id) {
   mode.value = id
   editing.value = false
   error.value = ''
-  notice.value = ''
 }
 
 async function loadToken() {
@@ -180,8 +182,6 @@ async function load() {
 
 async function saveToken() {
   saving.value = true
-  error.value = ''
-  notice.value = ''
   try {
     const body = {
       kind: tokenForm.kind,
@@ -196,10 +196,10 @@ async function saveToken() {
     tokenForm.token_prefix = ''
     tokenForm.reason = ''
     tokenForm.ttl_sec = ''
-    notice.value = '已写入黑名单，新请求立即拒绝'
+    toast.success('已写入黑名单，新请求立即拒绝')
     await loadToken()
   } catch (e) {
-    error.value = e.message
+    toast.error(e)
   } finally {
     saving.value = false
   }
@@ -207,8 +207,6 @@ async function saveToken() {
 
 async function saveIP() {
   saving.value = true
-  error.value = ''
-  notice.value = ''
   try {
     await api.addIPBlacklist({
       cidr: ipForm.cidr.trim(),
@@ -219,38 +217,49 @@ async function saveIP() {
     ipForm.cidr = ''
     ipForm.reason = ''
     ipForm.ttl_sec = ''
-    notice.value = '已写入 IP 黑名单，网关约数秒内生效'
+    toast.success('已写入 IP 黑名单，网关约数秒内生效')
     await loadIP()
   } catch (e) {
-    error.value = e.message
+    toast.error(e)
   } finally {
     saving.value = false
   }
 }
 
 async function liftToken(item) {
-  if (!confirm('解除后该哈希/前缀不再被 403 BLACKLISTED 拦截，确定？')) return
-  error.value = ''
-  notice.value = ''
+  const target = item.token_prefix ? `sk-${item.token_prefix}…` : (item.token_hash || `#${item.id}`)
+  const ok = await askConfirm({
+    level: 'caution',
+    title: '解除 Key 黑名单',
+    message: `解除对 ${target} 的拉黑。`,
+    impact: ['解除后该哈希/前缀不再被 403 BLACKLISTED 拦截', '可以重新拉黑'],
+    confirmText: '确认解除',
+  })
+  if (!ok) return
   try {
     await api.deleteTokenBlacklist(item.id)
-    notice.value = '已解除'
+    toast.success('已解除')
     await loadToken()
   } catch (e) {
-    error.value = e.message
+    toast.error(e)
   }
 }
 
 async function liftIP(item) {
-  if (!confirm('解除后该 IP/CIDR 不再被 403 BLACKLISTED 拦截，确定？')) return
-  error.value = ''
-  notice.value = ''
+  const ok = await askConfirm({
+    level: 'caution',
+    title: '解除 IP 黑名单',
+    message: `解除对 ${item.cidr || `#${item.id}`} 的拉黑。`,
+    impact: ['解除后该 IP/CIDR 不再被 403 BLACKLISTED 拦截', '可以重新拉黑'],
+    confirmText: '确认解除',
+  })
+  if (!ok) return
   try {
     await api.deleteIPBlacklist(item.id)
-    notice.value = '已解除'
+    toast.success('已解除')
     await loadIP()
   } catch (e) {
-    error.value = e.message
+    toast.error(e)
   }
 }
 

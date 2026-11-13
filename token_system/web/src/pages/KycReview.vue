@@ -31,7 +31,11 @@
 import { computed, onMounted, ref } from 'vue'
 import { api } from '../api'
 import { hasCap } from '../auth'
+import { useConfirm } from '../composables/useConfirm'
+import { useToast } from '../composables/useToast'
 
+const { askText } = useConfirm()
+const toast = useToast()
 const items = ref([])
 const error = ref('')
 const canReview = computed(() => hasCap('kyc.review'))
@@ -59,7 +63,6 @@ async function load() {
 }
 
 async function openDoc(key) {
-  error.value = ''
   try {
     const res = await fetch('/api/v1/kyc/documents?key=' + encodeURIComponent(key), { credentials: 'include' })
     if (!res.ok) {
@@ -69,17 +72,34 @@ async function openDoc(key) {
     const blob = await res.blob()
     window.open(URL.createObjectURL(blob))
   } catch (e) {
-    error.value = e.message
+    toast.error(e)
   }
 }
 
 async function review(row, decision) {
-  const reason = decision === 'reject' ? (window.prompt('驳回原因') || 'rejected') : ''
+  const who = `租户 #${row.tenant_id}「${row.company_name || row.id_type || row.id}」`
+  let reason = ''
+  if (decision === 'reject') {
+    // Cancelling the prompt (null) must not send the rejection at all.
+    const text = await askText({
+      title: '驳回实名材料',
+      message: `${who}。原因会展示给客户，并写入审计。`,
+      label: '驳回原因',
+      required: true,
+      minLength: 2,
+      maxLength: 200,
+      multiline: true,
+      confirmText: '确认驳回',
+    })
+    if (text === null) return
+    reason = text
+  }
   try {
     await api.reviewKYC(row.id, { decision, reason })
+    toast.success(decision === 'reject' ? '已驳回' : '已通过')
     await load()
   } catch (e) {
-    error.value = e.message
+    toast.error(e)
   }
 }
 

@@ -2,7 +2,6 @@
   <section class="card">
     <p class="lead tight">身份源只负责登录。菜单与按钮仍只认 <span class="mono">/auth/me</span> 下发的能力码。组名在这里映射成平台角色，不要写进前端。</p>
     <div v-if="error" class="alert err">{{ error }}</div>
-    <div v-if="notice" class="alert ok">{{ notice }}</div>
 
     <div class="toolbar">
       <Can cap="iam.idp.write">
@@ -123,11 +122,15 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { api } from '../api'
 import { hasCap } from '../auth'
 import Can from '../components/Can.vue'
+import { useConfirm } from '../composables/useConfirm'
+import { useToast } from '../composables/useToast'
+
+const { ask: askConfirm } = useConfirm()
+const toast = useToast()
 
 const items = ref([])
 const roles = ref([])
 const error = ref('')
-const notice = ref('')
 const editing = ref(false)
 const saving = ref(false)
 const canWrite = computed(() => hasCap('iam.idp.write'))
@@ -173,13 +176,11 @@ async function load() {
 }
 
 function startCreate() {
-  notice.value = ''
   Object.assign(form, emptyForm())
   editing.value = true
 }
 
 function startEdit(item) {
-  notice.value = ''
   const extra = parseExtra(item)
   Object.assign(form, emptyForm(), {
     id: item.id,
@@ -218,8 +219,6 @@ function extraPayload() {
 
 async function save() {
   saving.value = true
-  error.value = ''
-  notice.value = ''
   try {
     const body = {
       name: form.name,
@@ -234,23 +233,30 @@ async function save() {
     if (form.id) await api.updateIdP(form.id, body)
     else await api.createIdP(body)
     editing.value = false
-    notice.value = '已保存。首次 SSO 登录按映射表赋角色，重新登录后菜单按能力码变化。'
+    toast.success('已保存。首次 SSO 登录按映射表赋角色，重新登录后菜单按能力码变化。')
     await load()
   } catch (e) {
-    error.value = e.message
+    toast.error(e)
   } finally {
     saving.value = false
   }
 }
 
 async function remove(item) {
-  if (!window.confirm(`删除认证源 ${item.name}？`)) return
-  error.value = ''
+  const ok = await askConfirm({
+    level: 'danger',
+    title: '删除认证源',
+    message: `删除认证源「${item.name}」。`,
+    impact: ['该认证源的外部组到角色的映射一并删除，不能撤销', '之后无法再用它登录'],
+    expect: String(item.name),
+    confirmText: '确认删除',
+  })
+  if (!ok) return
   try {
     await api.deleteIdP(item.id)
     await load()
   } catch (e) {
-    error.value = e.message
+    toast.error(e)
   }
 }
 

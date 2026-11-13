@@ -4,21 +4,17 @@ package store
 
 import (
 	"context"
-	"os"
 	"testing"
 	"time"
 
+	"token_system/internal/testdb"
 	"token_system/internal/usage"
 )
 
 func TestCollectEventDedupLive(t *testing.T) {
-	dsn := os.Getenv("MYSQL_DSN")
-	if dsn == "" {
-		t.Skip("MYSQL_DSN not set")
-	}
-	st, err := Open(dsn)
+	st, err := Open(testdb.MySQL(t))
 	if err != nil {
-		t.Skip(err.Error())
+		t.Fatal(err)
 	}
 	defer st.Close()
 	if err := st.Migrate(); err != nil {

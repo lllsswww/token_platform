@@ -4,7 +4,6 @@
       非法参数在校验闸返回，不会转发。空列表表示不额外限制。规则进快照，网关不查库。
     </p>
     <div v-if="error" class="alert err">{{ error }}</div>
-    <div v-if="notice" class="alert ok">{{ notice }}</div>
 
     <div class="toolbar">
       <Can cap="validate.write">
@@ -112,12 +111,16 @@ import Can from '../components/Can.vue'
 import TenantSelect from '../components/TenantSelect.vue'
 import SearchSelect from '../components/SearchSelect.vue'
 import { tokenOptions } from '../select-options'
+import { useConfirm } from '../composables/useConfirm'
+import { useToast } from '../composables/useToast'
+
+const { ask: askConfirm } = useConfirm()
+const toast = useToast()
 
 const items = ref([])
 const tenants = ref([])
 const tokens = ref([])
 const error = ref('')
-const notice = ref('')
 const editing = ref(false)
 const saving = ref(false)
 const canWrite = computed(() => hasCap('validate.write'))
@@ -195,14 +198,12 @@ function onScopeChange() {
 }
 
 function startCreate() {
-  notice.value = ''
   Object.assign(form, emptyForm())
   onScopeChange()
   editing.value = true
 }
 
 function startEdit(item) {
-  notice.value = ''
   Object.assign(form, {
     id: item.id,
     scope: item.scope,
@@ -228,8 +229,6 @@ function numOrNull(v) {
 
 async function save() {
   saving.value = true
-  error.value = ''
-  notice.value = ''
   try {
     const body = {
       scope: form.scope,
@@ -247,24 +246,32 @@ async function save() {
     if (form.id) await api.updateValidatePolicy(form.id, body)
     else await api.createValidatePolicy(body)
     editing.value = false
-    notice.value = '已保存，约 2 秒内对新请求生效'
+    toast.success('已保存，约 2 秒内对新请求生效')
     await load()
   } catch (e) {
-    error.value = e.message
+    toast.error(e)
   } finally {
     saving.value = false
   }
 }
 
 async function remove(item) {
-  if (!confirm(`删除「${item.scope_name || scopeLabel(item)}」的校验规则？`)) return
-  error.value = ''
+  const label = String(item.scope_name || scopeLabel(item))
+  const ok = await askConfirm({
+    level: 'danger',
+    title: '删除请求校验规则',
+    message: `删除「${label}」的校验规则。`,
+    impact: ['该范围的请求不再按这条规则校验', '不能撤销，需要时只能重新创建'],
+    expect: label,
+    confirmText: '确认删除',
+  })
+  if (!ok) return
   try {
     await api.deleteValidatePolicy(item.id)
-    notice.value = '已删除'
+    toast.success('已删除')
     await load()
   } catch (e) {
-    error.value = e.message
+    toast.error(e)
   }
 }
 

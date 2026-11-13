@@ -32,7 +32,6 @@
   <section class="card">
     <div v-if="emailUnverified" class="alert err">邮箱尚未验证，验证后才能充值。</div>
     <div v-if="error" class="alert err">{{ error }}</div>
-    <div v-if="notice" class="alert ok">{{ notice }}</div>
 
     <Can cap="recharge.write">
       <div v-if="portal" class="asset-tabs">
@@ -186,12 +185,16 @@ import TenantSelect from '../components/TenantSelect.vue'
 import SearchSelect from '../components/SearchSelect.vue'
 import PspMark from '../components/PspMark.vue'
 import { PSP_OPTIONS, pspLabel } from '../psp-options'
+import { useConfirm } from '../composables/useConfirm'
+import { useToast } from '../composables/useToast'
+
+const { ask: askConfirm } = useConfirm()
+const toast = useToast()
 
 const items = ref([])
 const accounts = ref([])
 const tenants = ref([])
 const error = ref('')
-const notice = ref('')
 const loading = ref(false)
 const saving = ref(false)
 const busy = ref('')
@@ -271,18 +274,17 @@ async function reload() {
 
 async function create() {
   saving.value = true
-  error.value = ''
-  notice.value = ''
   try {
     const tenantId = Number(form.tenant_id || session.data_scope?.tenant_id)
     const row = await api.createRecharge({ tenant_id: tenantId, amount: form.amount, psp: form.psp })
     form.amount = ''
     paying.value = row
-    notice.value = `已创建 ${row.recharge_no}。请确认支付，到账后余额增加。`
+    toast.success(`已创建 ${row.recharge_no}。请确认支付，到账后余额增加。`)
     await reload()
     await loadAccounts()
   } catch (e) {
-    error.value = e.code === 'EMAIL_UNVERIFIED' ? '邮箱尚未验证，验证后才能充值' : e.message
+    if (e.code === 'EMAIL_UNVERIFIED') toast.error('邮箱尚未验证，验证后才能充值')
+    else toast.error(e)
   } finally {
     saving.value = false
   }
@@ -291,37 +293,40 @@ async function create() {
 async function payRecharge(row) {
   const no = row.payment?.payment_no
   if (!no) {
-    error.value = '这笔充值还不能支付。'
+    toast.error('这笔充值还不能支付。')
     return
   }
   busy.value = row.recharge_no
-  error.value = ''
-  notice.value = ''
   try {
     await api.sandboxPay(no)
     if (paying.value?.recharge_no === row.recharge_no) paying.value = null
-    notice.value = `${row.recharge_no} 已入账，余额已增加。`
+    toast.success(`${row.recharge_no} 已入账，余额已增加。`)
     await reload()
     await loadAccounts()
   } catch (e) {
-    error.value = e.message
+    toast.error(e)
   } finally {
     busy.value = ''
   }
 }
 
 async function confirmRow(row) {
-  if (!window.confirm(`确认充值 ${row.recharge_no} 已到账？`)) return
+  const ok = await askConfirm({
+    level: 'caution',
+    title: '确认充值已到账',
+    message: `充值 ${row.recharge_no}，金额 ${formatMoney(row.amount)} ${row.currency || ''}。`,
+    impact: ['确认后余额增加，不能撤销（只能走退回）', '该操作会写入审计'],
+    confirmText: '确认到账',
+  })
+  if (!ok) return
   busy.value = row.recharge_no
-  error.value = ''
-  notice.value = ''
   try {
     const out = await api.confirmRecharge(row.recharge_no)
-    notice.value = out.status === 'confirmed' ? `${row.recharge_no} 已入账` : `${row.recharge_no} 仍待支付`
+    toast.success(out.status === 'confirmed' ? `${row.recharge_no} 已入账` : `${row.recharge_no} 仍待支付`)
     await reload()
     await loadAccounts()
   } catch (e) {
-    error.value = e.message
+    toast.error(e)
   } finally {
     busy.value = ''
   }
@@ -330,17 +335,23 @@ async function confirmRow(row) {
 async function refundRow(row) {
   const no = row.payment?.payment_no
   if (!no) return
-  if (!window.confirm(`退回充值 ${row.recharge_no}？对应金额会从余额扣回。`)) return
+  const ok = await askConfirm({
+    level: 'danger',
+    title: '退回充值',
+    message: `充值 ${row.recharge_no}，金额 ${formatMoney(row.amount)} ${row.currency || ''}。`,
+    impact: ['对应金额会从余额扣回', '该操作会写入审计'],
+    expect: row.recharge_no,
+    confirmText: '确认退回',
+  })
+  if (!ok) return
   busy.value = row.recharge_no
-  error.value = ''
-  notice.value = ''
   try {
     await api.refundPayment(no)
-    notice.value = `${row.recharge_no} 已退回。`
+    toast.success(`${row.recharge_no} 已退回。`)
     await reload()
     await loadAccounts()
   } catch (e) {
-    error.value = e.message
+    toast.error(e)
   } finally {
     busy.value = ''
   }

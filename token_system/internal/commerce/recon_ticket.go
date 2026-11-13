@@ -71,6 +71,11 @@ type ReconTicketFilter struct {
 	Status   string
 	Page     int
 	PageSize int
+	// Query is a substring over ticket no, bill no and tenant name; Sort and
+	// Order pick a whitelisted column (see reconTicketSort).
+	Query string
+	Sort  string
+	Order string
 }
 
 func (f ReconTicketFilter) LimitOffset() (int, int) {
@@ -189,14 +194,18 @@ func (s *Store) ListReconTickets(ctx context.Context, f ReconTicketFilter) ([]Re
 		where = append(where, "t.status = ?")
 		args = append(args, f.Status)
 	}
+	if c, a := reconSearchClause(f.Query); c != "" {
+		where = append(where, c)
+		args = append(args, a...)
+	}
 	clause := strings.Join(where, " AND ")
 	var total int
-	if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM recon_ticket t WHERE `+clause, args...).Scan(&total); err != nil {
+	if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM recon_ticket t LEFT JOIN tenant tn ON tn.id = t.tenant_id WHERE `+clause, args...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
 	limit, offset := f.LimitOffset()
 	qargs := append(append([]any{}, args...), limit, offset)
-	rows, err := s.DB.QueryContext(ctx, reconTicketSelect+` WHERE `+clause+` ORDER BY t.created_at DESC LIMIT ? OFFSET ?`, qargs...)
+	rows, err := s.DB.QueryContext(ctx, reconTicketSelect+` WHERE `+clause+` ORDER BY `+reconTicketOrder(f)+` LIMIT ? OFFSET ?`, qargs...)
 	if err != nil {
 		return nil, 0, err
 	}

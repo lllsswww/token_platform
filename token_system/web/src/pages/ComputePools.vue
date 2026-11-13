@@ -54,8 +54,18 @@
           <input v-model="form.gpu_type" required placeholder="sim-A100" />
         </div>
         <div>
-          <label>卡数容量</label>
-          <input v-model.number="form.capacity" type="number" min="1" max="100000" required />
+          <label for="pool-capacity">卡数容量</label>
+          <input
+            id="pool-capacity"
+            v-model.number="form.capacity"
+            type="number"
+            min="1"
+            max="100000"
+            :required="!capacityLocked"
+            :disabled="capacityLocked"
+            data-capacity
+          />
+          <p v-if="capacityLocked" class="muted tiny" data-capacity-note>由上报覆盖：这个集群和型号有 GPU 上报，容量会随每次上报更新为“空闲 + 占用”的卡数，手填不会保留。要看明细去「资源库存」。</p>
         </div>
         <div>
           <label>闲置回收 TTL（秒）</label>
@@ -102,6 +112,14 @@
           占用 {{ usedPct(item) }}% · 常驻副本，不是每请求抢卡 ·
           闲置回收 {{ item.idle_ttl_sec > 0 ? item.idle_ttl_sec + 's' : '关闭' }}
         </div>
+        <div class="muted tiny" style="margin-top:4px;" data-capacity-source>
+          容量来源：
+          <span class="badge" :class="item.reported ? 'on' : 'off'">{{ item.reported ? '上报' : '手工' }}</span>
+          <template v-if="item.reported">
+            · 最近一次上报 {{ reportedAtText(item.reported_at) }}
+            <router-link v-if="canSeeInventory" class="usage-link" to="/compute/inventory">查看库存</router-link>
+          </template>
+        </div>
         <div class="topup-row" v-if="canWrite">
           <button class="btn secondary btn-sm" type="button" @click="startEdit(item)">编辑</button>
         </div>
@@ -125,14 +143,28 @@ const nodeReady = ref(false)
 const canWrite = computed(() => hasCap('compute.pool.write'))
 const canSeeInstances = computed(() => hasCap('compute.instance.read'))
 const canWriteChannel = computed(() => hasCap('channel.write'))
+const canSeeInventory = computed(() => hasCap('compute.pool.read'))
 const form = reactive(emptyForm())
+
+// A pool whose cluster and model have GPU reports gets its capacity rewritten by
+// every report, so the field is read-only for it. Changing the cluster or model
+// to something unreported makes the field editable again.
+const sameKey = (a, b) => String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase()
+const capacityLocked = computed(() =>
+  !!form.orig && sameKey(form.orig.cluster_ref, form.cluster_ref) && sameKey(form.orig.gpu_type, form.gpu_type))
+
+function reportedAtText(iso) {
+  if (!iso) return '—'
+  const d = new Date(iso)
+  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString()
+}
 
 const totalUsed = computed(() => items.value.reduce((n, it) => n + (it.used || 0), 0))
 const totalCapacity = computed(() => items.value.reduce((n, it) => n + (it.capacity || 0), 0))
 const totalAvailable = computed(() => Math.max(0, totalCapacity.value - totalUsed.value))
 
 function emptyForm() {
-  return { id: null, name: '', cluster_ref: 'local', gpu_type: 'sim-A100', capacity: 4, idle_ttl_sec: 0, status: 'active' }
+  return { id: null, name: '', cluster_ref: 'local', gpu_type: 'sim-A100', capacity: 4, idle_ttl_sec: 0, status: 'active', orig: null }
 }
 
 function usedPct(item) {
@@ -170,6 +202,7 @@ function startEdit(item) {
     capacity: item.capacity,
     idle_ttl_sec: item.idle_ttl_sec ?? 0,
     status: item.status,
+    orig: item.reported ? { cluster_ref: item.cluster_ref, gpu_type: item.gpu_type } : null,
   })
   editing.value = true
 }

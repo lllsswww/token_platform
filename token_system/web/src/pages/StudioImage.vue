@@ -231,6 +231,11 @@ import { api } from '../api'
 import { hasCap } from '../auth'
 import { loadMappedModelMeta, loadMappedPrices } from '../mapped-models'
 import { loadGatewayModels, callImages, explainGatewayError, runeCount, imageRequestBody, downloadURL, downloadAllImages } from '../studio-call'
+import { useConfirm } from '../composables/useConfirm'
+import { useToast } from '../composables/useToast'
+
+const { ask: askConfirm, askText } = useConfirm()
+const toast = useToast()
 
 const ratios = ['1:1', '3:2', '4:3', '16:9', '9:16', '3:4', '21:9']
 const maxBytes = 30 * 1024 * 1024
@@ -859,7 +864,13 @@ async function send(opts = {}) {
   if (total > maxBytes) return fail('参考图合计不能超过 30 MB')
 
   if (balanceKnown.value && estimateAmount.value != null && balanceTotal.value < estimateAmount.value) {
-    const ok = window.confirm('可用余额可能低于本次预估费用，仍要继续生成吗？')
+    const ok = await askConfirm({
+      level: 'caution',
+      title: '余额可能不足',
+      message: '可用余额可能低于本次预估费用，仍要继续生成吗？',
+      impact: [`本次预估费用约 ¥${formatMoney(estimateAmount.value)}`, `当前可用约 ¥${formatMoney(balanceTotal.value)}`],
+      confirmText: '仍要生成',
+    })
     if (!ok) return
   }
 
@@ -1323,9 +1334,15 @@ async function selectConversation(id, opts = {}) {
 
 async function renameConversation(item) {
   if (!item?.id) return
-  const next = window.prompt('对话名称', item.title || '新对话')
-  if (next == null) return
-  const title = String(next).trim() || '新对话'
+  const next = await askText({
+    title: '重命名对话',
+    label: '对话名称',
+    initial: item.title || '新对话',
+    required: false,
+    maxLength: 60,
+  })
+  if (next === null) return
+  const title = next || '新对话'
   conversationBusy.value = true
   try {
     if (item.id === activeConversationId.value) {
@@ -1335,7 +1352,7 @@ async function renameConversation(item) {
       upsertConversationListItem(data)
     }
   } catch (e) {
-    fail(e.message || '改名失败')
+    toast.error(e, '改名失败')
   } finally {
     conversationBusy.value = false
   }
@@ -1343,7 +1360,15 @@ async function renameConversation(item) {
 
 async function deleteConversation(item) {
   if (!item?.id) return
-  if (!window.confirm(`删除对话「${item.title || '新对话'}」？图片生成记录不会删除。`)) return
+  const title = item.title || '新对话'
+  const ok = await askConfirm({
+    level: 'caution',
+    title: '删除对话',
+    message: `删除对话「${title}」。`,
+    impact: ['对话里的消息一并删除，不能撤销', '图片生成记录不会删除'],
+    confirmText: '确认删除',
+  })
+  if (!ok) return
   conversationBusy.value = true
   try {
     await api.deleteStudioConversation(item.id)
@@ -1355,7 +1380,7 @@ async function deleteConversation(item) {
       else await ensureActiveConversation()
     }
   } catch (e) {
-    fail(e.message || '删除失败')
+    toast.error(e, '删除失败')
   } finally {
     conversationBusy.value = false
   }

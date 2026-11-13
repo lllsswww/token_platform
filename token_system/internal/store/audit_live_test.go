@@ -3,20 +3,21 @@
 package store
 
 import (
-	"os"
 	"testing"
+
+	"token_system/internal/testdb"
 )
 
-// Needs a MySQL server: MYSQL_DSN=root:token@tcp(127.0.0.1:13306)/token_gw_audit_live?parseTime=true&multiStatements=true
+// Needs a MySQL server: MYSQL_DSN=root:token@tcp(127.0.0.1:13306)/live?parseTime=true&multiStatements=true
 // run with: go test -tags live ./internal/store -run TestAuditLive
+//
+// The test runs in a database of its own (internal/testdb), so it can be run
+// again and next to other packages' live tests. It used to insert a legacy row
+// into the shared database and expect exactly one, which failed the second time.
 func TestAuditLiveMigrationIsIdempotent(t *testing.T) {
-	dsn := os.Getenv("MYSQL_DSN")
-	if dsn == "" {
-		t.Skip("MYSQL_DSN not set")
-	}
-	st, err := Open(dsn)
+	st, err := Open(testdb.MySQL(t))
 	if err != nil {
-		t.Skip(err.Error())
+		t.Fatal(err)
 	}
 	defer st.Close()
 

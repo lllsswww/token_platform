@@ -95,6 +95,11 @@ import { hasCap, session } from '../auth'
 import Can from '../components/Can.vue'
 import PublicModelField from '../components/PublicModelField.vue'
 import TenantSelect from '../components/TenantSelect.vue'
+import { useConfirm } from '../composables/useConfirm'
+import { useToast } from '../composables/useToast'
+
+const { ask: askConfirm } = useConfirm()
+const toast = useToast()
 
 const items = ref([])
 const tenants = ref([])
@@ -160,7 +165,6 @@ function startEdit(item) {
 
 async function save() {
   saving.value = true
-  error.value = ''
   try {
     const body = {
       tenant_id: Number(form.tenant_id),
@@ -178,19 +182,29 @@ async function save() {
     editing.value = false
     await load()
   } catch (e) {
-    error.value = e.message
+    toast.error(e)
   } finally {
     saving.value = false
   }
 }
 
 async function remove(item) {
-  if (!confirm(`删除 ${item.name}？`)) return
+  const ok = await askConfirm({
+    level: 'danger',
+    title: '删除 Agent',
+    message: `删除 Agent「${item.name}」。`,
+    impact: ['对外模型名不再可调用', '不能撤销，需要时只能重新创建'],
+    expect: String(item.name),
+    confirmText: '确认删除',
+  })
+  if (!ok) return
   try {
     await api.deleteAgent(item.id)
+    notice.value = ''
+    toast.success('已删除')
     await load()
   } catch (e) {
-    error.value = e.message
+    toast.error(e)
   }
 }
 

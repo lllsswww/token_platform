@@ -1242,7 +1242,9 @@ func (s *Service) UpdateDraft(ctx context.Context, id int64, in PriceWrite) (Pri
 	return s.Store.GetPrice(ctx, id)
 }
 
-func (s *Service) Publish(ctx context.Context, id int64, effectiveFrom time.Time) (PricePlan, error) {
+// Publish puts a draft in force from effectiveFrom (zero = now). A non-zero
+// effectiveTo closes the window; it must lie after both the start and now.
+func (s *Service) Publish(ctx context.Context, id int64, effectiveFrom, effectiveTo time.Time) (PricePlan, error) {
 	cur, err := s.Store.GetPrice(ctx, id)
 	if err != nil {
 		return PricePlan{}, err
@@ -1256,7 +1258,15 @@ func (s *Service) Publish(ctx context.Context, id int64, effectiveFrom time.Time
 	if effectiveFrom.IsZero() {
 		effectiveFrom = s.now()
 	}
-	if err := s.Store.PublishPrice(ctx, id, effectiveFrom); err != nil {
+	if !effectiveTo.IsZero() {
+		if !effectiveTo.After(effectiveFrom) {
+			return PricePlan{}, fmt.Errorf("%w：失效时间必须晚于生效时间", ErrInvalidWindow)
+		}
+		if !effectiveTo.After(s.now()) {
+			return PricePlan{}, fmt.Errorf("%w：失效时间已经过去", ErrInvalidWindow)
+		}
+	}
+	if err := s.Store.PublishPrice(ctx, id, effectiveFrom, effectiveTo); err != nil {
 		return PricePlan{}, err
 	}
 	return s.Store.GetPrice(ctx, id)
@@ -1361,7 +1371,7 @@ func (s *Service) CurrentEffective(ctx context.Context) ([]PricePlan, error) {
 	now := s.now()
 	best := map[string]PricePlan{}
 	for _, p := range all {
-		if p.Status != PricePublished || !p.HasEffective || p.EffectiveFrom.After(now) {
+		if !p.InForce(now) {
 			continue
 		}
 		keys := []string{fmt.Sprintf("m:%s:%d", p.PublicModel, p.TenantID)}
@@ -1657,7 +1667,7 @@ func MapRPCError(err error) (int, string) {
 		return 503, err.Error()
 	case errors.Is(err, ErrAccountSuspended):
 		return 403, err.Error()
-	case errors.Is(err, ErrNotDraft), errors.Is(err, ErrAlreadyPublished), errors.Is(err, ErrNotPublished), errors.Is(err, ErrNotRetired), errors.Is(err, ErrInvalidAmount), errors.Is(err, ErrInvalidModel), errors.Is(err, ErrInvalidRules), errors.Is(err, ErrInvalidFX):
+	case errors.Is(err, ErrNotDraft), errors.Is(err, ErrAlreadyPublished), errors.Is(err, ErrNotPublished), errors.Is(err, ErrNotRetired), errors.Is(err, ErrInvalidAmount), errors.Is(err, ErrInvalidModel), errors.Is(err, ErrInvalidRules), errors.Is(err, ErrInvalidFX), errors.Is(err, ErrInvalidWindow):
 		return 400, err.Error()
 	case errors.Is(err, ErrTestTopupDisabled):
 		return 410, err.Error()

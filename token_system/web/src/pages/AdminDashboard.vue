@@ -8,7 +8,7 @@
       </div>
       <div class="dash-head-side">
         <span class="muted tiny">更新于 {{ updated || '—' }}</span>
-        <button class="btn secondary btn-sm" type="button" :disabled="loading" @click="load">刷新</button>
+        <button class="btn secondary btn-sm" type="button" :disabled="refreshing" @click="load">刷新</button>
       </div>
     </header>
 
@@ -16,76 +16,87 @@
       <router-link v-for="item in quick" :key="item.path" :to="item.path">{{ item.name }}</router-link>
     </div>
 
-    <p v-if="!settled" class="muted tiny dash-wait">正在汇总…</p>
-    <p v-if="misses.length" class="alert err">部分数据没有加载：{{ misses.join('、') }}</p>
-
     <section v-if="kpis.length" class="dash-kpis" aria-label="运营指标">
-      <article v-for="k in kpis" :key="k.label" class="kpi" :class="k.tone">
+      <article
+        v-for="k in kpis"
+        :key="k.label"
+        class="kpi"
+        :class="[k.tone, { 'kpi-pending': k.pending }]"
+        :data-kpi="k.label"
+      >
         <div class="stat-kicker">{{ k.label }}</div>
         <div class="kpi-value">{{ k.value }}<span v-if="k.unit" class="stat-den">{{ k.unit }}</span></div>
         <p class="stat-sub">{{ k.hint }}</p>
+        <button v-if="k.retry" class="btn secondary btn-sm kpi-retry" type="button" data-panel-retry @click="k.retry.load()">重试</button>
       </article>
     </section>
 
     <div class="dash-grid">
-      <section v-if="canUsage" class="dash-panel" :class="canChannel ? 'span-8' : 'span-12'">
+      <section v-if="canUsage" class="dash-panel" :class="canChannel ? 'span-8' : 'span-12'" data-panel="usage-day">
         <header class="dash-panel-head">
-          <h2>近 7 日调用</h2>
-          <span class="muted tiny">{{ usageCapped ? '柱状图 · 最近返回的请求' : '柱状图 · 成功请求数' }}</span>
+          <h2>{{ rangeTitle }}调用</h2>
+          <div class="dash-panel-tools">
+            <span class="muted tiny">柱状图 · 成功请求数</span>
+            <RangeSwitch v-model="range" />
+          </div>
         </header>
-        <p v-if="!seen.usage" class="muted tiny">{{ settled ? '用量没有加载。' : '正在汇总…' }}</p>
-        <template v-else>
-          <BarChart :series="dailyRequests" aria="近七日成功请求柱状图" />
+        <PanelState :panel="usageDay" label="调用统计">
+          <BarChart :series="dailyRequests" :aria="`${rangeTitle}成功请求柱状图`" />
           <div class="stack-row">
-            <span>样本 Token</span>
+            <span>Token</span>
             <div class="stack" role="img" :aria-label="`输入 ${promptTokens}，输出 ${completionTokens}`">
               <span class="stack-a" :style="{ flex: promptTokens }"></span>
               <span class="stack-b" :style="{ flex: completionTokens }"></span>
             </div>
             <span class="muted tiny">输入 {{ intFmt(promptTokens) }} · 输出 {{ intFmt(completionTokens) }}</span>
           </div>
-          <p class="muted tiny">{{ usageNote }}用量没有金额，费用看账单。</p>
-        </template>
+          <p class="muted tiny" data-usage-note>{{ note }}用量没有金额，费用看账单。</p>
+        </PanelState>
       </section>
 
-      <section v-if="canChannel" class="dash-panel" :class="canUsage ? 'span-4' : 'span-6'">
+      <section v-if="canChannel" class="dash-panel" :class="canUsage ? 'span-4' : 'span-6'" data-panel="channels">
         <header class="dash-panel-head">
           <h2>渠道状态</h2>
           <span class="muted tiny">环形图</span>
         </header>
-        <p v-if="!seen.channels" class="muted tiny">{{ settled ? '渠道没有加载。' : '正在汇总…' }}</p>
-        <DonutChart v-else :slices="channelSlices" center="渠道" aria="渠道状态分布" />
+        <PanelState :panel="channels" label="渠道" :lines="3">
+          <DonutChart :slices="channelSlices" center="渠道" aria="渠道状态分布" />
+        </PanelState>
         <router-link v-if="hasCap('channel.health.read')" class="usage-link" to="/routing">打开路由观察</router-link>
       </section>
 
-      <section v-if="canUsage" class="dash-panel span-6">
+      <section v-if="canUsage" class="dash-panel span-6" data-panel="usage-model">
         <header class="dash-panel-head">
           <h2>模型用量</h2>
-          <span class="muted tiny">条形图 · Token</span>
+          <span class="muted tiny">条形图 · Token · {{ rangeInfo(range).label }}</span>
         </header>
-        <p v-if="!seen.usage" class="muted tiny">{{ settled ? '用量没有加载。' : '正在汇总…' }}</p>
-        <HBarList v-else :items="modelBars" aria="模型 Token 条形图" />
+        <PanelState :panel="usageModel" label="模型用量">
+          <HBarList :items="modelBars" aria="模型 Token 条形图" />
+        </PanelState>
       </section>
 
-      <section v-if="canUsage" class="dash-panel span-6">
+      <section v-if="canUsage" class="dash-panel span-6" data-panel="usage-tenant">
         <header class="dash-panel-head">
           <h2>租户用量</h2>
-          <span class="muted tiny">条形图 · Token</span>
+          <span class="muted tiny">条形图 · Token · {{ rangeInfo(range).label }}</span>
         </header>
-        <p v-if="!seen.usage" class="muted tiny">{{ settled ? '用量没有加载。' : '正在汇总…' }}</p>
-        <HBarList v-else :items="tenantBars" aria="租户 Token 条形图" />
+        <PanelState :panel="usageTenant" label="租户用量">
+          <HBarList :items="tenantBars" aria="租户 Token 条形图" />
+        </PanelState>
       </section>
 
-      <section class="dash-panel" :class="canAudit ? 'span-5' : 'span-12'">
+      <section class="dash-panel" :class="canAudit ? 'span-5' : 'span-12'" data-panel="ops">
         <header class="dash-panel-head">
           <h2>运行与待办</h2>
           <router-link v-if="canAlert" class="usage-link" to="/alerts">告警</router-link>
         </header>
-        <div v-if="health" class="dep-row">
-          <span class="dep-pill" :class="depClass(health.mysql_ok)">MySQL {{ health.mysql_ok ? '正常' : '失败' }}</span>
-          <span class="dep-pill" :class="depClass(health.redis_ok)">Redis {{ health.redis_ok ? '正常' : '失败' }}</span>
-          <span class="dep-pill" :class="kafkaClass">Kafka {{ kafkaLabel }}</span>
-        </div>
+        <PanelState v-if="canHealth" :panel="health" label="健康检查" :lines="2">
+          <div class="dep-row">
+            <span class="dep-pill" :class="depClass(healthData.mysql_ok)">MySQL {{ healthData.mysql_ok ? '正常' : '失败' }}</span>
+            <span class="dep-pill" :class="depClass(healthData.redis_ok)">Redis {{ healthData.redis_ok ? '正常' : '失败' }}</span>
+            <span class="dep-pill" :class="kafkaClass">Kafka {{ kafkaLabel }}</span>
+          </div>
+        </PanelState>
         <div v-if="gpuCapacity" class="gpu-block">
           <div class="hbar-meta">
             <span>GPU 占用</span>
@@ -95,36 +106,47 @@
             <span :style="{ width: gpuPct + '%' }"></span>
           </div>
         </div>
-        <ul class="todo-list">
-          <li v-for="item in todos" :key="item.text" :class="item.tone">
+        <p v-if="canPools && pools.status === 'error'" class="panel-err" role="alert" data-panel-error>
+          <span>计算池没有加载：{{ pools.error }}</span>
+          <button class="btn secondary btn-sm" type="button" data-panel-retry @click="pools.load()">重试</button>
+        </p>
+        <ul class="todo-list" data-todos>
+          <li v-for="item in todos" :key="item.key" :class="item.tone">
             <router-link v-if="item.to" :to="item.to">{{ item.text }}</router-link>
             <span v-else>{{ item.text }}</span>
           </li>
-          <li v-if="!settled" class="muted">正在汇总…</li>
-          <li v-else-if="!todos.length" class="muted">没有需要立刻处理的账、开通或告警。</li>
+          <li v-if="!todoSettled" class="muted" data-todos-loading>正在汇总…</li>
+          <li v-else-if="!todos.length && !todoFailures.length" class="muted">没有需要立刻处理的账、开通或告警。</li>
         </ul>
-        <ul v-if="alerts.length" class="feed">
-          <li v-for="a in alerts.slice(0, 4)" :key="a.id">
-            <span class="badge" :class="a.severity === 'red' ? 'danger-badge' : 'warn'">{{ a.severity === 'red' ? '红' : '黄' }}</span>
-            <span>{{ a.title }}</span>
+        <p v-for="f in todoFailures" :key="f.label" class="panel-err" role="alert" data-panel-error>
+          <span>{{ f.label }}没有加载：{{ f.panel.error }}</span>
+          <button class="btn secondary btn-sm" type="button" data-panel-retry @click="f.panel.load()">重试</button>
+        </p>
+        <ul v-if="alertItems.length" class="feed" data-alerts>
+          <li v-for="a in alertItems.slice(0, ALERT_ROWS)" :key="a.id" :title="a.detail">
+            <span class="badge" :class="a.severity === 'red' ? 'danger-badge' : 'warn'">{{ severityLabel(a.severity) }}</span>
+            <router-link v-if="alertLink(a)" :to="a.link">{{ a.title }}</router-link>
+            <span v-else>{{ a.title }}</span>
           </li>
+          <li v-if="alertItems.length > ALERT_ROWS" class="muted tiny">还有 {{ alertItems.length - ALERT_ROWS }} 条，见告警页。</li>
         </ul>
       </section>
 
-      <section v-if="canAudit" class="dash-panel span-7">
+      <section v-if="canAudit" class="dash-panel span-7" data-panel="audit">
         <header class="dash-panel-head">
           <h2>最近变更</h2>
           <router-link class="usage-link" to="/audit">审计</router-link>
         </header>
-        <p v-if="!seen.audit" class="muted tiny">{{ settled ? '审计没有加载。' : '正在汇总…' }}</p>
-        <ul v-else-if="audit.length" class="feed">
-          <li v-for="row in audit" :key="row.id || row.created_at + row.action">
-            <span class="muted tiny">{{ shortTime(row.created_at) }}</span>
-            <span>{{ row.actor_name || row.actor_user_id || '系统' }}</span>
-            <span class="mono">{{ row.action }}</span>
-          </li>
-        </ul>
-        <p v-else class="muted tiny">还没有审计记录。</p>
+        <PanelState :panel="audit" label="审计" :lines="5">
+          <ul v-if="auditItems.length" class="feed">
+            <li v-for="row in auditItems" :key="row.id || row.created_at + row.action">
+              <span class="muted tiny">{{ shortTime(row.created_at) }}</span>
+              <span>{{ row.actor_name || row.actor_user_id || '系统' }}</span>
+              <span class="mono">{{ row.action }}</span>
+            </li>
+          </ul>
+          <p v-else class="muted tiny">还没有审计记录。</p>
+        </PanelState>
       </section>
     </div>
 
@@ -133,57 +155,64 @@
 </template>
 
 <script setup>
-import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import { api } from '../api'
+import { capacityTone, linkAllowed, severityLabel, todoRows } from '../alert-view'
 import { session, hasCap, scopeLabel } from '../auth'
 import { failWhen, usePolling } from '../composables/usePolling'
+import { usePanel } from '../composables/usePanel'
 import BarChart from '../components/BarChart.vue'
 import HBarList from '../components/HBarList.vue'
 import DonutChart from '../components/DonutChart.vue'
 import DashCatalog from '../components/DashCatalog.vue'
+import PanelState from '../components/PanelState.vue'
+import RangeSwitch from '../components/RangeSwitch.vue'
 import {
-  hello, clock, shortTime, intFmt, fillDays, topGroups, usageQuery, monthUsageQuery,
+  hello, clock, shortTime, intFmt, monthUsageQuery,
   channelBucket, channelColors, collectStatus, isReceivable, payableStatuses, receivableAmount,
 } from '../dashboard-util'
+import {
+  DEFAULT_USAGE_RANGE, rangeInfo, usageSummaryQuery, seriesFromBuckets, barsFromGroups, usageNote,
+} from '../usage-summary'
 
-const health = ref(null)
-const alerts = ref([])
-const tenants = ref([])
-const channels = ref([])
-const usage = ref([])
-const usageTotal = ref(0)
-const monthRequests = ref(null)
-const audit = ref([])
-const payableItems = ref([])
-const payableTotal = ref(0)
-const payableComplete = ref(true)
-const openOrderTotal = ref(0)
-const failedTaskTotal = ref(0)
-const pools = ref([])
-const misses = ref([])
-const updated = ref('')
-const loading = ref(false)
-const settled = ref(false)
-const seen = reactive({
-  health: false,
-  alerts: false,
-  tenants: false,
-  channels: false,
-  usage: false,
-  month: false,
-  audit: false,
-  bills: false,
-  orders: false,
-  tasks: false,
-  pools: false,
-})
-let alive = true
+const router = useRouter()
+// How many alerts the panel lists; the alert page has the rest.
+const ALERT_ROWS = 6
+// The model and tenant rankings show this many rows, then "其他".
+const RANK_ROWS = 5
 
 const canUsage = computed(() => hasCap('usage.read'))
 const canChannel = computed(() => hasCap('channel.read'))
 const canAlert = computed(() => hasCap('alert.read'))
 const canAudit = computed(() => hasCap('audit.read'))
+const canHealth = computed(() => hasCap('health.read'))
+const canTenants = computed(() => hasCap('tenant.read'))
+const canBills = computed(() => hasCap('bill.read'))
+const canPools = computed(() => hasCap('compute.pool.read'))
 const scope = computed(() => scopeLabel())
+
+// Every block is its own panel: it loads, fails and retries alone.
+const health = usePanel(() => api.health(), { enabled: () => hasCap('health.read') })
+const alerts = usePanel(() => api.listAlerts(), { enabled: () => hasCap('alert.read') })
+const tenants = usePanel(() => api.listTenants(), { enabled: () => hasCap('tenant.read') })
+const channels = usePanel(() => api.listChannels(), { enabled: () => hasCap('channel.read') })
+const month = usePanel(() => api.listUsage(monthUsageQuery()), { enabled: () => hasCap('usage.read') })
+const audit = usePanel(() => api.listAudit('page=1&page_size=6'), { enabled: () => hasCap('audit.read') })
+const bills = usePanel(() => collectStatus(api.listBills, payableStatuses), { enabled: () => hasCap('bill.read') })
+const pools = usePanel(() => api.listComputePools(), { enabled: () => hasCap('compute.pool.read') })
+
+// The time range drives the three usage panels, which read the server's SQL
+// aggregate (GET /usage/summary), so the numbers cover every request of the
+// range, not the last page of them.
+const range = ref(DEFAULT_USAGE_RANGE)
+const usageDay = usePanel(() => api.usageSummary(usageSummaryQuery(range.value)), { enabled: () => hasCap('usage.read') })
+const usageModel = usePanel(() => api.usageSummary(usageSummaryQuery(range.value, 'model', { limit: RANK_ROWS })), { enabled: () => hasCap('usage.read') })
+const usageTenant = usePanel(() => api.usageSummary(usageSummaryQuery(range.value, 'tenant', { limit: RANK_ROWS })), { enabled: () => hasCap('usage.read') })
+
+const updated = ref('')
+const refreshing = ref(false)
+let alive = true
 
 const quick = computed(() => [
   { path: '/health', name: '健康', caps: ['health.read'] },
@@ -194,134 +223,157 @@ const quick = computed(() => [
   { path: '/billing-details?section=bills', name: '账单', caps: ['bill.read'] },
 ].filter((item) => item.caps.some((c) => hasCap(c))))
 
-const dailyRequests = computed(() => fillDays(usage.value, () => 1))
-const promptTokens = computed(() => usage.value.reduce((n, it) => n + (Number(it.prompt_tokens) || 0), 0))
-const completionTokens = computed(() => usage.value.reduce((n, it) => n + (Number(it.completion_tokens) || 0), 0))
-const usageCapped = computed(() => usageTotal.value > usage.value.length)
-const usageNote = computed(() => {
-  if (!usageTotal.value) return '这 7 天还没有成功请求。'
-  if (usageCapped.value) return `按最近 ${usage.value.length} 条成功请求画日分布，区间共 ${intFmt(usageTotal.value)} 条。更早的日期会偏低。`
-  return `区间 ${intFmt(usageTotal.value)} 条已全部画入。`
-})
+const rangeTitle = computed(() => rangeInfo(range.value).title)
+const dailyRequests = computed(() => seriesFromBuckets(usageDay.data?.items, 'requests'))
+const promptTokens = computed(() => Number(usageDay.data?.totals?.prompt_tokens) || 0)
+const completionTokens = computed(() => Number(usageDay.data?.totals?.completion_tokens) || 0)
+const note = computed(() => usageNote(usageDay.data?.totals, range.value))
+const modelBars = computed(() => barsFromGroups(usageModel.data, 'total_tokens', (it) => it.label || it.key || '未知模型'))
+const tenantBars = computed(() => barsFromGroups(usageTenant.data, 'total_tokens'))
 
-const tenantName = computed(() => {
-  const map = new Map()
-  for (const t of tenants.value) map.set(String(t.id), t.name || `租户 #${t.id}`)
-  return map
-})
-
-const modelBars = computed(() => topGroups(usage.value, (it) => it.model || '未知模型', (it) => it.total_tokens || 0))
-const tenantBars = computed(() => topGroups(
-  usage.value,
-  (it) => it.tenant_name || tenantName.value.get(String(it.tenant_id)) || (it.tenant_id ? `租户 #${it.tenant_id}` : '未知租户'),
-  (it) => it.total_tokens || 0,
-))
+const healthData = computed(() => health.data || {})
+const tenantItems = computed(() => tenants.data?.items || [])
+const channelItems = computed(() => channels.data?.items || [])
+const alertItems = computed(() => alerts.data?.items || [])
+const auditItems = computed(() => audit.data?.items || [])
+const poolItems = computed(() => pools.data?.items || [])
 
 const channelSlices = computed(() => {
   const counts = { 健康: 0, 不健康: 0, 熔断: 0, 未探活: 0, 停用: 0 }
-  for (const item of channels.value) counts[channelBucket(item)] += 1
+  for (const item of channelItems.value) counts[channelBucket(item)] += 1
   return Object.entries(counts).map(([label, value]) => ({ label, value, color: channelColors[label] }))
 })
 
 const gpuCapacity = computed(() => {
-  if (pools.value.length) return pools.value.reduce((n, it) => n + (Number(it.capacity) || 0), 0)
-  return Number(health.value?.gpu_capacity) || 0
+  if (poolItems.value.length) return poolItems.value.reduce((n, it) => n + (Number(it.capacity) || 0), 0)
+  return Number(healthData.value.gpu_capacity) || 0
 })
 const gpuUsed = computed(() => {
-  if (pools.value.length) return pools.value.reduce((n, it) => n + (Number(it.used) || 0), 0)
-  return Number(health.value?.gpu_used) || 0
+  if (poolItems.value.length) return poolItems.value.reduce((n, it) => n + (Number(it.used) || 0), 0)
+  return Number(healthData.value.gpu_used) || 0
 })
 const gpuPct = computed(() => (gpuCapacity.value ? Math.min(100, Math.round((gpuUsed.value / gpuCapacity.value) * 100)) : 0))
-const gpuMeter = computed(() => (gpuPct.value >= 90 ? 'danger' : gpuPct.value >= 80 ? 'warn' : ''))
+// The limit is the server's CAPACITY_ALERT_PCT, so the meter turns red together with the alert.
+const gpuMeter = computed(() => capacityTone(gpuPct.value, healthData.value.capacity_alert_pct))
+
+// A KPI card follows its panel: a placeholder while it loads, a retry button
+// when it failed and has nothing to show, the number otherwise.
+function kpi(panel, label, build) {
+  if (panel.loaded) return build(panel.data)
+  if (panel.status === 'error') {
+    return { label, value: '—', hint: `${label}没有加载`, tone: 'tone-warn', retry: panel }
+  }
+  return { label, value: '…', hint: '加载中', pending: true }
+}
 
 const kpis = computed(() => {
   const out = []
-  if (seen.tenants) {
-    const active = tenants.value.filter((t) => t.status === 'active').length
-    const grace = tenants.value.filter((t) => t.status === 'grace_period').length
-    const stopped = tenants.value.filter((t) => t.status === 'suspended' || t.status === 'disabled').length
-    const other = tenants.value.length - active - grace - stopped
-    out.push({
-      label: '活跃租户',
-      value: intFmt(active),
-      hint: `宽限 ${grace} · 停用 ${stopped}${other ? ` · 其它 ${other}` : ''}`,
-      tone: stopped ? 'tone-warn' : '',
-    })
+  if (canTenants.value) {
+    out.push(kpi(tenants, '活跃租户', (data) => {
+      const rows = data?.items || []
+      const active = rows.filter((t) => t.status === 'active').length
+      const grace = rows.filter((t) => t.status === 'grace_period').length
+      const stopped = rows.filter((t) => t.status === 'suspended' || t.status === 'disabled').length
+      const other = rows.length - active - grace - stopped
+      return {
+        label: '活跃租户',
+        value: intFmt(active),
+        hint: `宽限 ${grace} · 停用 ${stopped}${other ? ` · 其它 ${other}` : ''}`,
+        tone: stopped ? 'tone-warn' : '',
+      }
+    }))
   }
-  if (seen.channels) {
-    const healthy = channels.value.filter((c) => channelBucket(c) === '健康').length
-    const bad = channels.value.filter((c) => ['不健康', '熔断'].includes(channelBucket(c))).length
-    out.push({
-      label: '健康渠道',
-      value: `${healthy}/${channels.value.length}`,
-      hint: channels.value.length ? (bad ? `${bad} 条异常` : '探活通过且未熔断') : '还没有渠道',
-      tone: bad ? 'tone-danger' : '',
-    })
+  if (canChannel.value) {
+    out.push(kpi(channels, '健康渠道', (data) => {
+      const rows = data?.items || []
+      const healthy = rows.filter((c) => channelBucket(c) === '健康').length
+      const bad = rows.filter((c) => ['不健康', '熔断'].includes(channelBucket(c))).length
+      return {
+        label: '健康渠道',
+        value: `${healthy}/${rows.length}`,
+        hint: rows.length ? (bad ? `${bad} 条异常` : '探活通过且未熔断') : '还没有渠道',
+        tone: bad ? 'tone-danger' : '',
+      }
+    }))
   }
-  if (seen.health && health.value) {
-    const rate = Number(health.value.error_rate) || 0
-    out.push({
-      label: '错误率',
-      value: `${(rate * 100).toFixed(2)}%`,
-      hint: `${intFmt(health.value.requests || 0)} 次窗口请求`,
-      tone: rate >= 0.05 ? 'tone-danger' : rate >= 0.01 ? 'tone-warn' : '',
+  if (canHealth.value) {
+    const errorRate = kpi(health, '错误率', (h) => {
+      const rate = Number(h?.error_rate) || 0
+      return {
+        label: '错误率',
+        value: `${(rate * 100).toFixed(2)}%`,
+        hint: `${intFmt(h?.requests || 0)} 次窗口请求`,
+        tone: rate >= 0.05 ? 'tone-danger' : rate >= 0.01 ? 'tone-warn' : '',
+      }
     })
-    const p99 = Number(health.value.p99_ms) || 0
-    out.push({
-      label: 'P99',
-      value: intFmt(p99),
-      unit: 'ms',
-      hint: `QPS ${Number(health.value.qps || 0).toFixed(1)}`,
-      tone: p99 >= 2000 ? 'tone-danger' : p99 >= 800 ? 'tone-warn' : '',
+    const p99 = kpi(health, 'P99', (h) => {
+      const ms = Number(h?.p99_ms) || 0
+      return {
+        label: 'P99',
+        value: intFmt(ms),
+        unit: 'ms',
+        hint: `QPS ${Number(h?.qps || 0).toFixed(1)}`,
+        tone: ms >= 2000 ? 'tone-danger' : ms >= 800 ? 'tone-warn' : '',
+      }
     })
+    out.push(errorRate, p99)
   }
-  if (seen.month && monthRequests.value != null) {
-    out.push({
+  if (canUsage.value) {
+    out.push(kpi(month, '本月请求', (data) => ({
       label: '本月请求',
-      value: intFmt(monthRequests.value),
+      value: intFmt(Number(data?.total || 0)),
       hint: '成功调用 · 不含 4xx/5xx',
-    })
+    })))
   }
-  if (seen.alerts) {
-    const red = alerts.value.filter((a) => a.severity === 'red').length
-    out.push({
-      label: '告警',
-      value: intFmt(alerts.value.length),
-      hint: red ? `${red} 条红色` : '当前 firing',
-      tone: red ? 'tone-danger' : alerts.value.length ? 'tone-warn' : '',
-    })
+  if (canAlert.value) {
+    out.push(kpi(alerts, '告警', (data) => {
+      const rows = data?.items || []
+      const red = rows.filter((a) => a.severity === 'red').length
+      return {
+        label: '告警',
+        value: intFmt(rows.length),
+        hint: red ? `${red} 条红色` : '当前 firing',
+        tone: red ? 'tone-danger' : rows.length ? 'tone-warn' : '',
+      }
+    }))
   }
   return out
 })
 
+// Work an operator can act on: receivable bills (the billing service owns them)
+// plus the todos the server computes next to the alerts. Faults (reconciliation,
+// Kafka, breakers, resources) are alerts and are listed below with their links;
+// no threshold is decided in this file.
 const todos = computed(() => {
   const out = []
-  if (seen.bills && payableTotal.value > 0) {
-    const sum = payableItems.value.reduce((n, x) => n + receivableAmount(x), 0)
-    const amount = payableComplete.value ? `，合计 ${sum.toFixed(4)}` : ''
-    out.push({ text: `${payableTotal.value} 张账单待收${amount}`, to: '/billing-details?section=bills', tone: 'tone-warn' })
+  if (bills.loaded) {
+    const rows = (bills.data?.items || []).filter(isReceivable)
+    if (rows.length > 0) {
+      const sum = rows.reduce((n, x) => n + receivableAmount(x), 0)
+      const amount = bills.data.complete ? `，合计 ${sum.toFixed(4)}` : ''
+      out.push({
+        key: 'todo:bills',
+        text: `${rows.length} 张账单待收${amount}`,
+        to: linkAllowed(router, '/billing-details?section=bills', hasCap) ? '/billing-details?section=bills' : null,
+        tone: 'tone-warn',
+      })
+    }
   }
-  if (seen.orders && openOrderTotal.value > 0) {
-    out.push({ text: `${openOrderTotal.value} 笔订单待支付`, to: '/orders', tone: '' })
-  }
-  if (seen.tasks && failedTaskTotal.value > 0) {
-    out.push({ text: `${failedTaskTotal.value} 个开通失败`, to: '/provisioning', tone: 'tone-danger' })
-  }
-  if (health.value?.recon_mismatch) {
-    out.push({ text: `对账差异 ${health.value.recon_mismatch}，只告警不改账`, to: '/health', tone: 'tone-danger' })
-  }
-  const kafkaDown = health.value && health.value.kafka_ok === false && health.value.kafka_error && health.value.kafka_error !== 'kafka brokers empty'
-  if (kafkaDown) {
-    out.push({ text: '计量管道不可见', to: hasCap('metering.read') ? '/pipeline' : '/health', tone: 'tone-warn' })
-  } else if (health.value?.kafka_ok && (health.value.lag || 0) >= 200) {
-    out.push({ text: `Kafka 积压 ${health.value.lag}`, to: hasCap('metering.read') ? '/pipeline' : '/health', tone: 'tone-warn' })
-  }
-  if (health.value?.open_breakers) {
-    const to = hasCap('channel.health.read') ? '/routing' : '/health'
-    out.push({ text: `${health.value.open_breakers} 条渠道熔断，不再被选路`, to, tone: 'tone-danger' })
-  }
+  if (alerts.loaded) out.push(...todoRows(alerts.data?.todos || [], router, hasCap))
   return out
 })
+
+const todoSources = computed(() => [
+  { label: '告警', panel: alerts, on: canAlert.value },
+  { label: '账单', panel: bills, on: canBills.value },
+].filter((s) => s.on))
+// "nothing to do" is only said once every source has answered or failed.
+const todoSettled = computed(() => todoSources.value.every((s) => s.panel.loaded || s.panel.status === 'error'))
+const todoFailures = computed(() => todoSources.value.filter((s) => s.panel.status === 'error' && !s.panel.loaded))
+
+function alertLink(a) {
+  return linkAllowed(router, a.link, hasCap)
+}
 
 function depClass(ok) {
   if (ok === true) return ''
@@ -329,80 +381,55 @@ function depClass(ok) {
   return 'tone-warn'
 }
 
-const kafkaOff = computed(() => health.value?.kafka_error === 'kafka brokers empty')
+// Reported by the server: no broker is configured, which is not a failure.
+const kafkaOff = computed(() => healthData.value.kafka_configured === false)
 const kafkaLabel = computed(() => {
-  if (!health.value) return '—'
-  if (health.value.kafka_ok) return '正常'
+  if (!health.loaded) return '—'
+  if (healthData.value.kafka_ok) return '正常'
   if (kafkaOff.value) return '未配置'
   return '失败'
 })
 const kafkaClass = computed(() => {
-  if (!health.value || kafkaOff.value) return 'tone-warn'
-  return depClass(health.value.kafka_ok)
+  if (!health.loaded || kafkaOff.value) return 'tone-warn'
+  return depClass(healthData.value.kafka_ok)
 })
 
-function mark(name, failed) {
-  const next = new Set(misses.value)
-  if (failed) next.add(name)
-  else next.delete(name)
-  misses.value = [...next]
+const every = [health, alerts, tenants, channels, month, audit, bills, pools, usageDay, usageModel, usageTenant]
+const live = [health, alerts]
+
+function stamp() {
+  if (alive) updated.value = clock()
 }
 
-async function load(liveOnly = false) {
-  loading.value = true
-  const jobs = []
-  const track = (name, key, ok, run, apply) => {
-    if (!ok) return
-    jobs.push(run().then((data) => {
-      apply(data)
-      seen[key] = true
-      mark(name, false)
-    }).catch(() => mark(name, true)))
-  }
-  track('健康', 'health', hasCap('health.read'), () => api.health(), (data) => { health.value = data })
-  track('告警', 'alerts', canAlert.value, () => api.listAlerts(), (data) => { alerts.value = data.items || [] })
-  if (!liveOnly) {
-    track('租户', 'tenants', hasCap('tenant.read'), () => api.listTenants(), (data) => { tenants.value = data.items || [] })
-    track('渠道', 'channels', canChannel.value, () => api.listChannels(), (data) => { channels.value = data.items || [] })
-    track('用量', 'usage', canUsage.value, () => api.listUsage(usageQuery(7)), (data) => {
-      usage.value = data.items || []
-      usageTotal.value = Number(data.total ?? usage.value.length)
-    })
-    track('本月请求', 'month', canUsage.value, () => api.listUsage(monthUsageQuery()), (data) => {
-      monthRequests.value = Number(data.total || 0)
-    })
-    track('审计', 'audit', canAudit.value, () => api.listAudit('page=1&page_size=6'), (data) => { audit.value = data.items || [] })
-    track('账单', 'bills', hasCap('bill.read'), () => collectStatus(api.listBills, payableStatuses), (data) => {
-      const rows = (data.items || []).filter(isReceivable)
-      payableItems.value = rows
-      payableTotal.value = rows.length
-      payableComplete.value = data.complete
-    })
-    track('订单', 'orders', hasCap('order.read'), () => api.listOrders('status=created&page_size=1'), (data) => {
-      openOrderTotal.value = Number(data.total || 0)
-    })
-    track('开通', 'tasks', hasCap('provisioning.read'), () => collectStatus(api.listProvisioning, ['FAILED', 'ROLLED_BACK'], 1), (data) => {
-      failedTaskTotal.value = data.total
-    })
-    track('计算池', 'pools', hasCap('compute.pool.read'), () => api.listComputePools(), (data) => { pools.value = data.items || [] })
-  }
+// Full refresh: every panel reloads on its own; the ones with content keep it
+// on screen meanwhile.
+async function load() {
+  refreshing.value = true
   try {
-    await Promise.all(jobs)
-    if (alive) updated.value = clock()
+    await Promise.all(every.map((p) => p.load({ silent: true })))
   } finally {
-    if (alive) {
-      loading.value = false
-      settled.value = true
-    }
+    if (alive) refreshing.value = false
+    stamp()
   }
 }
 
-onMounted(() => load(false))
+// Switching the range replaces the question: forget the old numbers first.
+watch(range, () => {
+  const panels = [usageDay, usageModel, usageTenant]
+  panels.forEach((p) => p.reset())
+  panels.forEach((p) => p.load())
+})
+
+onMounted(load)
 // Only the live panels (health, alerts) are refreshed; a failed panel backs off.
 usePolling(failWhen(async () => {
-  if (!loading.value) await load(true)
-}, () => misses.value.includes('健康') || misses.value.includes('告警')), { interval: 30000 })
+  if (refreshing.value) return
+  await Promise.all(live.map((p) => p.load({ silent: true })))
+  stamp()
+}, () => live.some((p) => p.status === 'error')), { interval: 30000 })
+
 onUnmounted(() => {
   alive = false
+  every.forEach((p) => p.reset())
 })
 </script>

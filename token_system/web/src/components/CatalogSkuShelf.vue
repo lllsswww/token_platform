@@ -15,6 +15,7 @@
       @edit="emit('edit', $event)"
       @toggle="emit('toggle', $event)"
       @remove="emit('remove', $event)"
+      @pricing="emit('pricing', $event)"
     />
   </div>
 </template>
@@ -31,5 +32,5 @@ defineProps({
   orderLabel: { type: String, default: '下单开通' },
   manage: { type: Boolean, default: false },
 })
-const emit = defineEmits(['order', 'edit', 'toggle', 'remove'])
+const emit = defineEmits(['order', 'edit', 'toggle', 'remove', 'pricing'])
 </script>

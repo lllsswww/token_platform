@@ -36,6 +36,7 @@ const (
 	CodeInsufficientInventory    = "INSUFFICIENT_RESOURCE_INVENTORY"
 	CodeSKUOffShelf              = "SKU_OFF_SHELF"
 	CodeDeliveryNotReady         = "DELIVERY_NOT_READY"
+	CodeSKUPriceMissing          = "SKU_PRICE_MISSING"
 	CodeBudgetExceeded           = "BUDGET_EXCEEDED"
 	CodeModelNotAuthorized       = "MODEL_NOT_AUTHORIZED"
 	CodeValidationError          = "VALIDATION_ERROR"

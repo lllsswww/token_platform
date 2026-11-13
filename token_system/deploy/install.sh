@@ -139,16 +139,18 @@ load_server_env() {
 }
 
 write_local_env() {
-  local secret internal psp backend console_origin api_origin
+  local secret internal psp inventory backend console_origin api_origin
   local seeded
   seeded=$(kv "$LOCAL_ENV" ADMIN_BOOTSTRAP_PASSWORD)
   [[ -n "$seeded" ]] && ADMIN_BOOTSTRAP_PASSWORD=$seeded
   secret=$(kv "$LOCAL_ENV" LOCAL_SECRET_KEY)
   internal=$(kv "$LOCAL_ENV" AI_INTERNAL_KEY)
   psp=$(kv "$LOCAL_ENV" PSP_HMAC_SECRET)
+  inventory=$(kv "$LOCAL_ENV" INVENTORY_TOKEN)
   [[ -n "$secret" ]] || secret=$(rand_hex 24)
   [[ -n "$internal" ]] || internal=$(rand_hex 24)
   [[ -n "$psp" ]] || psp=$(rand_hex 24)
+  [[ -n "$inventory" ]] || inventory=$(rand_hex 24)
 
   if [[ "$WITH_FAKE_UPSTREAM" == 1 ]]; then
     backend="http://127.0.0.1:18080/v1"
@@ -202,6 +204,7 @@ BILLING_HTTP_ADDR=127.0.0.1:8083
 BILLING_RPC_URL=http://127.0.0.1:8083
 COMPUTE_HTTP_ADDR=127.0.0.1:8084
 COMPUTE_URL=http://127.0.0.1:8084
+INVENTORY_TOKEN=${inventory}
 INFERENCE_HTTP_ADDR=127.0.0.1:18090
 INFERENCE_BACKEND_URL=${backend}
 INFERENCE_MODELS=${INFERENCE_MODELS}

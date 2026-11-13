@@ -2,7 +2,6 @@
   <section class="card">
     <p class="lead tight">从下拉框选择内置厂商，填写密钥和模型名称，保存后即可通过映射调用。列表中没有的厂商，用「导入渠道」。</p>
     <div v-if="error" class="alert err">{{ error }}</div>
-    <div v-if="notice" class="alert ok">{{ notice }}</div>
 
     <div v-if="providers.length" class="provider-pick">
       <label for="provider-pick">厂商</label>
@@ -195,13 +194,18 @@ import { hasCap } from '../auth'
 import Can from '../components/Can.vue'
 import SearchSelect from '../components/SearchSelect.vue'
 import VendorMark from '../components/VendorMark.vue'
+import { useConfirm } from '../composables/useConfirm'
+import { useToast } from '../composables/useToast'
+import { FormError, isInputProblem } from '../form-error'
+
+const { ask: askConfirm } = useConfirm()
+const toast = useToast()
 
 const items = ref([])
 const providers = ref([])
 const routes = ref([])
 const routesReady = ref(false)
 const error = ref('')
-const notice = ref('')
 const editing = ref(false)
 const saving = ref(false)
 const canWrite = computed(() => hasCap('channel.write'))
@@ -308,7 +312,6 @@ function clearProvider() {
 }
 
 function startCreate() {
-  notice.value = ''
   clearProvider()
   resetForm()
   editing.value = true
@@ -318,14 +321,12 @@ function startEdit(item) {
   if (item.provider_code) {
     const p = providers.value.find((row) => row.code === item.provider_code)
     if (p) {
-      notice.value = ''
       editing.value = false
       selectedCode.value = p.code
       applyProvider(p)
       return
     }
   }
-  notice.value = ''
   clearProvider()
   resetForm({
     id: item.id,
@@ -374,7 +375,6 @@ function applyProvider(p) {
 }
 
 function onPickProvider() {
-  notice.value = ''
   error.value = ''
   editing.value = false
   const p = providers.value.find((row) => row.code === selectedCode.value)
@@ -424,13 +424,12 @@ function resultNote(res, created) {
 async function saveProvider() {
   saving.value = true
   error.value = ''
-  notice.value = ''
   const created = !providerForm.channelId
   const code = provider.value.code
   try {
     const models = selectedModels()
-    if (models.some((m) => !m.id)) throw new Error('请填写模型名称')
-    if (created && !models.length) throw new Error('请填写模型名称')
+    if (models.some((m) => !m.id)) throw new FormError('请填写模型名称')
+    if (created && !models.length) throw new FormError('请填写模型名称')
     let res
     if (providerForm.channelId) {
       const payload = {
@@ -452,9 +451,10 @@ async function saveProvider() {
     selectedCode.value = code
     const p = providers.value.find((row) => row.code === code)
     if (p) applyProvider(p)
-    notice.value = resultNote(res, created)
+    toast.success(resultNote(res, created))
   } catch (e) {
-    error.value = e.message
+    if (isInputProblem(e)) error.value = e.message
+    else toast.error(e)
   } finally {
     saving.value = false
   }
@@ -465,7 +465,7 @@ function parseHeaders(text) {
   if (!t) return {}
   const obj = JSON.parse(t)
   if (typeof obj !== 'object' || Array.isArray(obj) || obj == null) {
-    throw new Error('额外请求头必须是 JSON 对象')
+    throw new FormError('额外请求头必须是 JSON 对象')
   }
   return obj
 }
@@ -475,7 +475,7 @@ function parseBreaker(text) {
   if (!t) return null
   const obj = JSON.parse(t)
   if (typeof obj !== 'object' || Array.isArray(obj) || obj == null) {
-    throw new Error('熔断策略必须是 JSON 对象')
+    throw new FormError('熔断策略必须是 JSON 对象')
   }
   return obj
 }
@@ -483,7 +483,6 @@ function parseBreaker(text) {
 async function save() {
   saving.value = true
   error.value = ''
-  notice.value = ''
   try {
     const body = {
       name: form.name,
@@ -498,12 +497,12 @@ async function save() {
     }
     if (form.id) {
       await api.updateChannel(form.id, body)
-      notice.value = '已保存'
+      toast.success('已保存')
     } else {
       const models = (form.models || [])
         .map((r) => ({ id: String(r.id || '').trim(), upstream: String(r.upstream || '').trim() }))
         .filter((r) => r.id || r.upstream)
-      if (!models.length || models.some((m) => !m.id)) throw new Error('请填写模型名称')
+      if (!models.length || models.some((m) => !m.id)) throw new FormError('请填写模型名称')
       for (const m of models) if (!m.upstream) m.upstream = m.id
       const created = await api.createChannel(body)
       const made = []
@@ -527,12 +526,13 @@ async function save() {
         try { await api.deleteChannel(created.id) } catch { /* 渠道已无映射时再删 */ }
         throw err
       }
-      notice.value = '已导入，可通过映射调用。'
+      toast.success('已导入，可通过映射调用。')
     }
     editing.value = false
     await load()
   } catch (e) {
-    error.value = e.message
+    if (isInputProblem(e)) error.value = e.message
+    else toast.error(e)
   } finally {
     saving.value = false
   }
@@ -540,7 +540,6 @@ async function save() {
 
 async function removeProvider(p) {
   error.value = ''
-  notice.value = ''
   let mine = []
   try {
     const data = await api.listRoutes()
@@ -552,13 +551,20 @@ async function removeProvider(p) {
       const other = all.some((x) => x.public_model === r.public_model && x.status === 'enabled' && Number(x.channel_id) !== Number(p.channel.id))
       if (!other && !vanish.includes(r.public_model)) vanish.push(r.public_model)
     }
-    const lines = [`将删除渠道「${p.channel.name}」及其 ${mine.length} 条映射。`]
-    if (vanish.length) lines.push(`以下对外模型将从模型广场消失：${vanish.join('、')}`)
-    lines.push('确认移除？')
-    if (!confirm(lines.join('\n'))) return
+    const impact = [`将删除渠道及其 ${mine.length} 条映射，不能撤销`]
+    if (vanish.length) impact.push(`以下对外模型将从模型广场消失：${vanish.join('、')}`)
+    const ok = await askConfirm({
+      level: 'danger',
+      title: '移除渠道',
+      message: `移除渠道「${p.channel.name}」。`,
+      impact,
+      expect: String(p.channel.name),
+      confirmText: '确认移除',
+    })
+    if (!ok) return
     for (const r of mine) await api.deleteRoute(r.id)
     await api.deleteChannel(p.channel.id)
-    notice.value = '已移除'
+    toast.success('已移除')
     const code = p.code || selectedCode.value
     await load()
     selectedCode.value = code
@@ -566,7 +572,7 @@ async function removeProvider(p) {
     if (next) applyProvider(next)
     else clearProvider()
   } catch (e) {
-    error.value = e.message
+    toast.error(e)
   }
 }
 
@@ -578,15 +584,22 @@ async function remove(item) {
     await removeProvider(p)
     return
   }
-  if (!confirm(`删除渠道「${item.name}」？`)) return
+  const ok = await askConfirm({
+    level: 'danger',
+    title: '删除渠道',
+    message: `删除渠道「${item.name}」。`,
+    impact: ['删除后不能撤销，需要时只能重新接入'],
+    expect: String(item.name),
+    confirmText: '确认删除',
+  })
+  if (!ok) return
   error.value = ''
-  notice.value = ''
   try {
     await api.deleteChannel(item.id)
-    notice.value = '已删除'
+    toast.success('已删除')
     await load()
   } catch (e) {
-    error.value = e.message
+    toast.error(e)
   }
 }
 

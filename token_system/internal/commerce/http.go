@@ -564,13 +564,17 @@ func (h *HTTPAPI) reconTickets(w http.ResponseWriter, r *http.Request) {
 	tenantID, _ := strconv.ParseInt(q.Get("tenant_id"), 10, 64)
 	page, _ := strconv.Atoi(q.Get("page"))
 	size, _ := strconv.Atoi(q.Get("page_size"))
-	items, total, err := h.Svc.ListReconTickets(r.Context(), ReconTicketFilter{
+	filter := ReconTicketFilter{
 		TenantID: tenantID,
 		BillNo:   strings.TrimSpace(q.Get("bill_no")),
 		Status:   strings.TrimSpace(q.Get("status")),
 		Page:     page,
 		PageSize: size,
-	})
+		Query:    q.Get("q"),
+		Sort:     q.Get("sort"),
+		Order:    q.Get("order"),
+	}
+	items, total, err := h.Svc.ListReconTickets(r.Context(), filter)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "INTERNAL", err.Error())
 		return
@@ -579,7 +583,9 @@ func (h *HTTPAPI) reconTickets(w http.ResponseWriter, r *http.Request) {
 	for _, it := range items {
 		out = append(out, it.ToDTO())
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": out, "total": total, "page": pageOf(r), "page_size": sizeOf(r)})
+	// Echo the page size actually applied (capped), not the requested one.
+	effSize, _ := filter.LimitOffset()
+	writeJSON(w, http.StatusOK, map[string]any{"items": out, "total": total, "page": pageOf(r), "page_size": effSize})
 }
 
 func (h *HTTPAPI) reconTicketItem(w http.ResponseWriter, r *http.Request) {

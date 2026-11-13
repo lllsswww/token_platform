@@ -4,7 +4,6 @@
       输入审核在校验通过之后、选路之前；输出审核只包装响应流。改词库后新请求按新规则生效。
     </p>
     <div v-if="error" class="alert err">{{ error }}</div>
-    <div v-if="notice" class="alert ok">{{ notice }}</div>
 
     <div class="toolbar">
       <button class="btn" :class="tab === 'words' ? '' : 'secondary'" type="button" @click="tab = 'words'">词库</button>
@@ -282,6 +281,11 @@ import Can from '../components/Can.vue'
 import TenantSelect from '../components/TenantSelect.vue'
 import SearchSelect from '../components/SearchSelect.vue'
 import { namedOptions } from '../select-options'
+import { useConfirm } from '../composables/useConfirm'
+import { useToast } from '../composables/useToast'
+
+const { ask: askConfirm } = useConfirm()
+const toast = useToast()
 
 const tab = ref('words')
 const lists = ref([])
@@ -293,7 +297,6 @@ const hitsHint = ref('暂无命中')
 const tenants = ref([])
 const activeList = ref(null)
 const error = ref('')
-const notice = ref('')
 const editingList = ref(false)
 const editingRule = ref(false)
 const saving = ref(false)
@@ -373,22 +376,30 @@ async function saveList() {
     if (listForm.id) await api.updateSafetyWordlist(listForm.id, body)
     else await api.createSafetyWordlist(body)
     editingList.value = false
-    notice.value = '已保存，约 2 秒内对新请求生效'
+    toast.success('已保存，约 2 秒内对新请求生效')
     await load()
-  } catch (e) { error.value = e.message }
+  } catch (e) { toast.error(e) }
   finally { saving.value = false }
 }
 async function removeList(item) {
-  if (!confirm(`删除词库「${item.name}」及其词条？`)) return
+  const ok = await askConfirm({
+    level: 'danger',
+    title: '删除词库',
+    message: `删除词库「${item.name}」。`,
+    impact: ['词库里的全部词条一并删除', '引用该词库的关键词规则不再命中', '不能撤销'],
+    expect: String(item.name),
+    confirmText: '确认删除',
+  })
+  if (!ok) return
   try {
     await api.deleteSafetyWordlist(item.id)
     if (activeList.value?.id === item.id) {
       activeList.value = null
       words.value = []
     }
-    notice.value = '已删除'
+    toast.success('已删除')
     await load()
-  } catch (e) { error.value = e.message }
+  } catch (e) { toast.error(e) }
 }
 
 async function openWords(item) {
@@ -422,9 +433,9 @@ async function submitWords(raw, source) {
   try {
     const data = await api.addSafetyWords(activeList.value.id, { words: items })
     wordText.value = ''
-    notice.value = `已从${source}追加 ${data.added ?? items.length} 条，约 2 秒内对新请求生效`
+    toast.success(`已从${source}追加 ${data.added ?? items.length} 条，约 2 秒内对新请求生效`)
     await load()
-  } catch (e) { error.value = e.message }
+  } catch (e) { toast.error(e) }
   finally { saving.value = false }
 }
 
@@ -434,13 +445,14 @@ async function addWords() {
 
 async function importWordFile(file) {
   if (!file) return
+  error.value = ''
   if (file.size > 2 * 1024 * 1024) {
     error.value = '词库文件请小于 2MB'
     return
   }
   try {
     await submitWords(await file.text(), file.name)
-  } catch (e) { error.value = e.message }
+  } catch (e) { toast.error(e) }
 }
 
 async function onImportFile(ev) {
@@ -456,17 +468,17 @@ async function onDropWords(ev) {
 async function toggleWord(w) {
   try {
     await api.updateSafetyWord(w.id, { status: w.status === 'enabled' ? 'disabled' : 'enabled' })
-    notice.value = '已更新'
+    toast.success('已更新')
     await openWords(activeList.value)
     await load()
-  } catch (e) { error.value = e.message }
+  } catch (e) { toast.error(e) }
 }
 async function removeWord(w) {
   try {
     await api.deleteSafetyWord(w.id)
     await openWords(activeList.value)
     await load()
-  } catch (e) { error.value = e.message }
+  } catch (e) { toast.error(e) }
 }
 
 function onRuleScope() {
@@ -533,18 +545,25 @@ async function saveRule() {
     if (ruleForm.id) await api.updateSafetyRule(ruleForm.id, body)
     else await api.createSafetyRule(body)
     editingRule.value = false
-    notice.value = '已保存，约 2 秒内对新请求生效'
+    toast.success('已保存，约 2 秒内对新请求生效')
     await load()
-  } catch (e) { error.value = e.message }
+  } catch (e) { toast.error(e) }
   finally { saving.value = false }
 }
 async function removeRule(item) {
-  if (!confirm('删除这条内容安全规则？')) return
+  const ok = await askConfirm({
+    level: 'caution',
+    title: '删除内容安全规则',
+    message: `删除规则 #${item.id}（类型 ${item.kind}，范围 ${item.scope}${item.public_model ? `，模型 ${item.public_model}` : ''}）。`,
+    impact: ['删除后对应范围的请求不再按这条规则检查', '不能撤销，需要时只能重新创建'],
+    confirmText: '确认删除',
+  })
+  if (!ok) return
   try {
     await api.deleteSafetyRule(item.id)
-    notice.value = '已删除'
+    toast.success('已删除')
     await load()
-  } catch (e) { error.value = e.message }
+  } catch (e) { toast.error(e) }
 }
 
 watch(tab, async (v) => {

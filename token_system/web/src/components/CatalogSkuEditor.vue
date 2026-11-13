@@ -42,6 +42,10 @@
           <option value="on_sale">在售</option>
           <option value="off_sale">下架</option>
         </select>
+        <p v-if="priceHint" class="tiny price-gate-hint" :class="priceBlocked ? 'danger-text' : 'muted'" data-price-hint>
+          {{ priceHint }}
+          <button v-if="form.id" class="btn link" type="button" @click="emit('pricing')">去定价</button>
+        </p>
       </div>
       <div>
         <label>谁可以买</label>
@@ -103,7 +107,7 @@
         <p class="muted tiny" style="margin-top:6px;">存储和网络如果还是模拟交付，默认不能下单。确认能开通后再勾选。</p>
       </div>
     </div>
-    <p class="muted tiny" style="margin-top:10px;">{{ linkHint }} 单价不在这里填，按商品编码匹配已发布价格。</p>
+    <p class="muted tiny" style="margin-top:10px;">{{ linkHint }} 单价不在这里填，在商品卡片的「定价」里按商品编码发布。</p>
     <div class="actions" style="margin-top:14px;">
       <button class="btn secondary" type="button" @click="emit('cancel')">取消</button>
       <button class="btn" type="submit" :disabled="saving">保存</button>
@@ -117,14 +121,19 @@ import { api } from '../api'
 import SearchSelect from './SearchSelect.vue'
 import { BILL_UNITS, defaultBillUnit } from '../bill-unit'
 import { specOf } from '../catalog-util'
+import { priceStatusLabel, priceStatusOf } from '../sku-pricing'
 
 // Create or edit one SKU. `item` is null to create. The page keeps the
 // banners: it clears them on `start`, shows `fail`, and reloads on `saved`.
+// `priceStatus` is the live price status of the SKU being edited (the page
+// updates it after the pricing panel publishes); `pricing` asks the page to
+// open the pricing panel.
 const props = defineProps({
   item: { type: Object, default: null },
   targets: { type: Object, default: () => ({ models: [], pools: [] }) },
+  priceStatus: { type: String, default: '' },
 })
-const emit = defineEmits(['start', 'fail', 'saved', 'cancel'])
+const emit = defineEmits(['start', 'fail', 'saved', 'cancel', 'pricing'])
 
 function emptyForm() {
   return {
@@ -177,6 +186,24 @@ function formFromItem(item) {
 const form = ref(props.item ? formFromItem(props.item) : emptyForm())
 const saving = ref(false)
 
+// A subscription SKU can only go on sale with a price in force. The server
+// checks this at the moment it goes on sale (create as on_sale, or off_sale ->
+// on_sale); the form says so before saving. An existing SKU is judged by its
+// live price status; for a new one the price is not known yet, so the hint is
+// shown but the save is left to the server (the code may already have prices).
+const wasOnSale = computed(() => !!props.item && props.item.status === 'on_sale')
+const livePriceStatus = computed(() => props.priceStatus || (props.item ? priceStatusOf(props.item) : 'unpublished'))
+const needsPrice = computed(() => (
+  form.value.billing_mode === 'subscription' && form.value.status === 'on_sale' && !wasOnSale.value
+))
+const priceBlocked = computed(() => needsPrice.value && !!props.item && livePriceStatus.value !== 'published')
+const priceHint = computed(() => {
+  if (!needsPrice.value) return ''
+  if (!props.item) return '包月商品需要先发布价格才能上架。建议先保存为下架，在「定价」里发布价格后再上架。'
+  if (livePriceStatus.value === 'published') return ''
+  return `价格状态：${priceStatusLabel(livePriceStatus.value)}。包月商品需要先发布价格才能上架。`
+})
+
 const modelOptions = computed(() => {
   const models = props.targets.models || []
   const opts = models.map((m) => ({ value: m, label: m }))
@@ -220,7 +247,11 @@ function onTypeChange() {
   } else {
     form.value.billing_mode = 'subscription'
     form.value.delivery_mode = 'provisioned'
-    if (!form.value.id) form.value.delivery_ready = false
+    if (!form.value.id) {
+      form.value.delivery_ready = false
+      // a new subscription SKU has no price yet: start it off the shelf
+      form.value.status = 'off_sale'
+    }
   }
   onBillChange()
 }
@@ -273,6 +304,7 @@ async function save() {
   saving.value = true
   emit('start')
   try {
+    if (priceBlocked.value) throw new Error(`${priceHint.value}请先在「定价」里发布价格，或把状态改成下架再保存。`)
     const body = {
       sku_code: form.value.sku_code,
       name: form.value.name,
@@ -290,7 +322,9 @@ async function save() {
       emit('saved', '单品已保存。在售商品会按模型、资源池或容量规格开通。')
     } else {
       await api.createSKU(body)
-      emit('saved', '单品已上架。这里显示的是已按同一编码发布的价格。')
+      emit('saved', body.status === 'on_sale'
+        ? '单品已上架。这里显示的是已按同一编码发布的价格。'
+        : '单品已保存，目前是下架状态。到卡片的「定价」发布价格后，再重新上架。')
     }
   } catch (e) {
     emit('fail', e.message)

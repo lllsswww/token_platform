@@ -3,6 +3,7 @@ package billing
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
@@ -264,7 +265,11 @@ func (h *HTTPAPI) prices(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusOK, map[string]any{"items": out})
 			return
 		}
-		items, err := h.Svc.Store.ListPrices(r.Context(), r.URL.Query().Get("public_model"), r.URL.Query().Get("status"))
+		items, err := h.Svc.Store.ListPricesFiltered(r.Context(), PriceFilter{
+			Model:   strings.TrimSpace(r.URL.Query().Get("public_model")),
+			SKUCode: strings.TrimSpace(r.URL.Query().Get("sku_code")),
+			Status:  strings.TrimSpace(r.URL.Query().Get("status")),
+		})
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, err.Error())
 			return
@@ -368,6 +373,7 @@ func (h *HTTPAPI) priceItem(w http.ResponseWriter, r *http.Request) {
 	if len(parts) == 2 && parts[1] == "publish" && r.Method == http.MethodPost {
 		var in struct {
 			EffectiveFrom string `json:"effective_from"`
+			EffectiveTo   string `json:"effective_to"`
 		}
 		_ = decodeJSON(r, &in)
 		var at time.Time
@@ -377,7 +383,21 @@ func (h *HTTPAPI) priceItem(w http.ResponseWriter, r *http.Request) {
 				at, _ = time.Parse(time.RFC3339, in.EffectiveFrom)
 			}
 		}
-		p, err := h.Svc.Publish(r.Context(), id, at)
+		var to time.Time
+		if v := strings.TrimSpace(in.EffectiveTo); v != "" {
+			var perr error
+			to, perr = time.Parse(time.RFC3339Nano, v)
+			if perr != nil {
+				to, perr = time.Parse(time.RFC3339, v)
+			}
+			if perr != nil {
+				// An end that cannot be read must not silently become "no end".
+				code, msg := MapRPCError(fmt.Errorf("%w：失效时间格式应为 RFC3339", ErrInvalidWindow))
+				writeErr(w, code, msg)
+				return
+			}
+		}
+		p, err := h.Svc.Publish(r.Context(), id, at, to)
 		if err != nil {
 			code, msg := MapRPCError(err)
 			writeErr(w, code, msg)

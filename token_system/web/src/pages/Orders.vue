@@ -19,7 +19,6 @@
 
   <section class="card">
     <div v-if="error" class="alert err">{{ error }}</div>
-    <div v-if="notice" class="alert ok">{{ notice }}</div>
 
     <p v-if="portal" class="muted tiny">商品在<router-link to="/catalog">商品广场</router-link>里下单。支付和关闭在这张订单上完成。</p>
     <p v-else class="muted tiny">这里只核对订单。下单、支付和关闭在客户侧完成。开通状态在<router-link to="/provisioning">开通</router-link>。</p>
@@ -157,10 +156,13 @@ import { computed, onMounted, ref } from 'vue'
 import { api } from '../api'
 import { session } from '../auth'
 import Can from '../components/Can.vue'
+import { useConfirm } from '../composables/useConfirm'
+import { useToast } from '../composables/useToast'
 
+const { ask: askConfirm } = useConfirm()
+const toast = useToast()
 const items = ref([])
 const error = ref('')
-const notice = ref('')
 const loading = ref(false)
 const busy = ref('')
 const payingNo = ref('')
@@ -282,72 +284,87 @@ async function reload() {
 }
 
 function openPay(row) {
-  error.value = ''
   method.value = 'wechat'
   payingNo.value = row.order_no
 }
 
 async function confirmPay(row) {
   busy.value = row.order_no
-  error.value = ''
-  notice.value = ''
   try {
     const out = await api.payOrder(row.order_no, { psp: method.value })
     payingNo.value = ''
-    if (out.status === 'paid') notice.value = `${row.order_no} 已支付，资源会开始开通。`
-    else if (out.status === 'completed') notice.value = `${row.order_no} 已支付并完成。`
-    else notice.value = `${row.order_no} 已提交支付，到账后订单会自动更新。`
+    if (out.status === 'paid') toast.success(`${row.order_no} 已支付，资源会开始开通。`)
+    else if (out.status === 'completed') toast.success(`${row.order_no} 已支付并完成。`)
+    else toast.success(`${row.order_no} 已提交支付，到账后订单会自动更新。`)
     await reload()
   } catch (e) {
-    error.value = e.message
+    toast.error(e)
   } finally {
     busy.value = ''
   }
 }
 
 async function closeRow(row) {
-  if (!window.confirm(`关闭未支付订单 ${row.order_no}？关闭后不能再支付。`)) return
+  const ok = await askConfirm({
+    level: 'danger',
+    title: '关闭未支付订单',
+    message: `订单 ${row.order_no}，金额 ${formatMoney(row.total_amount)}。`,
+    impact: ['关闭后不能再支付，不能撤销', '客户需要重新下单'],
+    expect: row.order_no,
+    confirmText: '确认关闭',
+  })
+  if (!ok) return
   busy.value = row.order_no
-  error.value = ''
   try {
     await api.closeOrder(row.order_no, { reason: 'closed_by_operator' })
     if (payingNo.value === row.order_no) payingNo.value = ''
-    notice.value = '已关闭'
+    toast.success('已关闭')
     await reload()
   } catch (e) {
-    error.value = e.message
+    toast.error(e)
   } finally {
     busy.value = ''
   }
 }
 
 async function confirmRow(row) {
-  if (!window.confirm(`确认订单 ${row.order_no} 已到账？到账后资源单会进入开通。`)) return
+  const ok = await askConfirm({
+    level: 'caution',
+    title: '确认订单已到账',
+    message: `订单 ${row.order_no}，金额 ${formatMoney(row.total_amount)}。`,
+    impact: ['确认后按已收款处理，资源单会进入开通', '该操作会写入审计'],
+    confirmText: '确认到账',
+  })
+  if (!ok) return
   busy.value = row.order_no
-  error.value = ''
-  notice.value = ''
   try {
     const out = await api.confirmOrder(row.order_no)
-    notice.value = out.status === 'created' ? `${row.order_no} 仍待支付` : `${row.order_no} 已补单`
+    toast.success(out.status === 'created' ? `${row.order_no} 仍待支付` : `${row.order_no} 已补单`)
     await reload()
   } catch (e) {
-    error.value = e.message
+    toast.error(e)
   } finally {
     busy.value = ''
   }
 }
 
 async function refundRow(row) {
-  if (!window.confirm(`退回订单 ${row.order_no} 的付款？`)) return
+  const ok = await askConfirm({
+    level: 'danger',
+    title: '退回订单付款',
+    message: `订单 ${row.order_no}，金额 ${formatMoney(row.total_amount)}。`,
+    impact: ['这笔订单的付款会退回', '该操作会写入审计'],
+    expect: row.order_no,
+    confirmText: '确认退回',
+  })
+  if (!ok) return
   busy.value = row.order_no
-  error.value = ''
-  notice.value = ''
   try {
     await api.refundOrder(row.order_no)
-    notice.value = `${row.order_no} 已退回。`
+    toast.success(`${row.order_no} 已退回。`)
     await reload()
   } catch (e) {
-    error.value = e.message
+    toast.error(e)
   } finally {
     busy.value = ''
   }

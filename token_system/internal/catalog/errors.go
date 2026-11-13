@@ -18,6 +18,7 @@ var (
 	ErrJobStatus        = errors.New("provisioning job cannot be retried")
 	ErrInUse            = errors.New("sku is still referenced")
 	ErrAlreadyReleased  = errors.New("instance already released")
+	ErrPriceMissing     = errors.New("subscription sku has no price in force")
 )
 
 func MapError(err error) (int, string, string) {
@@ -32,6 +33,9 @@ func MapError(err error) (int, string, string) {
 		return http.StatusBadRequest, httperr.CodeSKUOffShelf, err.Error()
 	case errors.Is(err, ErrNotDeliveryReady):
 		return http.StatusBadRequest, httperr.CodeDeliveryNotReady, err.Error()
+	case errors.Is(err, ErrPriceMissing):
+		// The wrapped text is already a full Chinese sentence; drop the English sentinel in front of it.
+		return http.StatusBadRequest, httperr.CodeSKUPriceMissing, strings.TrimPrefix(err.Error(), ErrPriceMissing.Error()+": ")
 	case errors.Is(err, ErrNotFound):
 		return http.StatusNotFound, "NOT_FOUND", err.Error()
 	case errors.Is(err, ErrAlreadyReleased):

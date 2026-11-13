@@ -29,6 +29,13 @@
           <option value="off_sale">已下架{{ shelf.offShelfCount ? `（${shelf.offShelfCount}）` : '' }}</option>
         </select>
       </label>
+      <label class="inline-filter">
+        价格
+        <select v-model="shelf.priceFilter" aria-label="价格状态">
+          <option value="">全部</option>
+          <option v-for="s in PRICE_STATUS_ORDER" :key="s" :value="s">{{ priceStatusLabel(s) }}（{{ shelf.priceCount(s) }}）</option>
+        </select>
+      </label>
       <label class="inline-filter grow">
         搜索
         <input v-model="shelf.keyword" placeholder="搜索名称或商品编码" autocomplete="off" />
@@ -41,9 +48,11 @@
         :key="editorKey"
         :item="skuItem"
         :targets="data.targets"
+        :price-status="skuItem ? livePriceStatus(skuItem) : ''"
         @start="clearBanners"
         @fail="data.error = $event"
         @saved="onSkuSaved"
+        @pricing="openPricing(skuItem, true)"
         @cancel="skuEditing = false"
       />
       <CatalogBundleEditor
@@ -59,6 +68,14 @@
         @notice="data.notice = $event"
         @saved="onBundleSaved"
         @cancel="bundleEditing = false"
+      />
+      <SkuPricing
+        v-if="pricingItem"
+        :key="pricingItem.id"
+        :sku="pricingItem"
+        :price-status="livePriceStatus(pricingItem)"
+        @changed="onPricingChanged"
+        @close="pricingItem = null"
       />
     </div>
 
@@ -92,6 +109,7 @@
           @edit="startEdit"
           @toggle="toggleShelf"
           @remove="remove"
+          @pricing="openPricing($event)"
         />
       </template>
     </template>
@@ -104,9 +122,11 @@
 // Console side of /catalog: the platform operator manages the shelf (SKUs,
 // bundles, scenarios) and may open orders on behalf of a tenant. The customer
 // shop is PortalShop.vue; both use the same shared components.
-import { defineAsyncComponent, nextTick, ref } from 'vue'
+import { defineAsyncComponent, nextTick, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { api } from '../api'
 import { consoleSurface } from '../catalog-surface'
+import { PRICE_STATUS_ORDER, priceStatusLabel, priceStatusOf } from '../sku-pricing'
 import Can from '../components/Can.vue'
 import CatalogBundleShelf from '../components/CatalogBundleShelf.vue'
 import CatalogCheckoutDialog from '../components/CatalogCheckoutDialog.vue'
@@ -123,6 +143,7 @@ import { useToast } from '../composables/useToast'
 // The editors open on a click and only the console needs them: keep them out of the page chunk.
 const CatalogSkuEditor = defineAsyncComponent(() => import('../components/CatalogSkuEditor.vue'))
 const CatalogBundleEditor = defineAsyncComponent(() => import('../components/CatalogBundleEditor.vue'))
+const SkuPricing = defineAsyncComponent(() => import('../components/SkuPricing.vue'))
 
 const { ask } = useConfirm()
 const toast = useToast()
@@ -138,15 +159,53 @@ const skuItem = ref(null)
 const bundleEditing = ref(false)
 const bundleItem = ref(null)
 const editorKey = ref(0)
+const pricingItem = ref(null)
+const route = useRoute()
 
 // Changing the tab closes whichever editor is open.
 function setView(next) {
   if (next !== shelf.view) {
     skuEditing.value = false
     bundleEditing.value = false
+    pricingItem.value = null
   }
   shelf.setView(next)
 }
+
+// The price status of a SKU as of the latest reload (the object the editor or
+// the panel holds can be older than the list).
+function livePriceStatus(item) {
+  const fresh = data.items.find((x) => x.id === item.id)
+  return priceStatusOf(fresh || item)
+}
+
+// `keepEditor`: opened from the SKU form's "去定价" link, so the form stays.
+function openPricing(item, keepEditor = false) {
+  if (!item) return
+  clearBanners()
+  if (!keepEditor) {
+    skuEditing.value = false
+    bundleEditing.value = false
+  }
+  pricingItem.value = data.items.find((x) => x.id === item.id) || item
+  scrollEditor()
+}
+
+async function onPricingChanged() {
+  await data.reload()
+}
+
+// /catalog?pricing=<sku_code> (the price overview links here) opens the panel
+// once the list has loaded.
+let pricingFromQuery = typeof route.query.pricing === 'string' ? route.query.pricing : ''
+watch(() => data.loading, (loading) => {
+  if (loading || !pricingFromQuery) return
+  const code = pricingFromQuery
+  pricingFromQuery = ''
+  const item = data.items.find((x) => x.sku_code === code)
+  if (item) openPricing(item)
+  else data.error = `没有找到商品 ${code}。`
+}, { immediate: true })
 
 function scrollEditor() {
   nextTick(() => editorEl.value?.scrollIntoView({ behavior: 'smooth', block: 'start' }))
@@ -228,7 +287,9 @@ async function toggleShelf(item) {
       : '已重新上架。切回「在售」就能看到。'
     await data.reload()
   } catch (e) {
-    data.error = e.message
+    toast.error(e)
+    // the server refuses to list a subscription SKU without a price: go fix it
+    if (e?.code === 'SKU_PRICE_MISSING') openPricing(item)
   }
 }
 

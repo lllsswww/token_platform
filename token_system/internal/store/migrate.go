@@ -101,6 +101,7 @@ func (s *Store) migrateColumns() error {
 		{"model_route", "cost_unit_price", "ALTER TABLE model_route ADD COLUMN cost_unit_price DECIMAL(20,8) NULL"},
 		{"model_route", "modality", "ALTER TABLE model_route ADD COLUMN modality VARCHAR(16) NOT NULL DEFAULT 'chat'"},
 		{"price_plan", "bill_unit", "ALTER TABLE price_plan ADD COLUMN bill_unit VARCHAR(32) NULL"},
+		{"price_plan", "effective_to", "ALTER TABLE price_plan ADD COLUMN effective_to DATETIME(3) NULL"},
 		{"admin_audit", "ip", "ALTER TABLE admin_audit ADD COLUMN ip VARCHAR(64) NOT NULL DEFAULT ''"},
 		{"admin_audit", "request_id", "ALTER TABLE admin_audit ADD COLUMN request_id VARCHAR(64) NOT NULL DEFAULT ''"},
 		{"admin_audit", "tenant_id", "ALTER TABLE admin_audit ADD COLUMN tenant_id BIGINT NOT NULL DEFAULT 0"},
@@ -207,6 +208,9 @@ func (s *Store) migrateColumns() error {
 		return err
 	}
 	if err := s.ensureAuditRequestIndex(); err != nil {
+		return err
+	}
+	if err := s.ensurePagingIndexes(); err != nil {
 		return err
 	}
 	return s.relaxKBPublicModel()

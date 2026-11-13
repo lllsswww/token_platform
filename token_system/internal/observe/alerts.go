@@ -16,6 +16,11 @@ type Alert struct {
 	Source   string `json:"source"`
 	Since    string `json:"since"`
 	Until    string `json:"until,omitempty"`
+	// Link is the console route that shows the cause; Runbook is one line of
+	// what to do about it. Both are optional so alerts written by the gateway
+	// and other producers stay valid.
+	Link    string `json:"link,omitempty"`
+	Runbook string `json:"runbook,omitempty"`
 }
 
 type Alerts struct {

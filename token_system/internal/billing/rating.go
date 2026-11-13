@@ -711,7 +711,7 @@ func SelectPrice(rows []PricePlan, model string, tenantID int64, at time.Time) (
 	var list *PricePlan
 	for i := range rows {
 		p := rows[i]
-		if p.PublicModel != model || p.Status != PricePublished || !p.HasEffective || p.EffectiveFrom.After(at) {
+		if p.PublicModel != model || !p.InForce(at) {
 			continue
 		}
 		if tenantID > 0 && p.TenantID == tenantID {

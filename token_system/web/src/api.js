@@ -148,6 +148,25 @@ export async function request(path, opts = {}, replayed = {}) {
   return data
 }
 
+// Query string for the list endpoints. Takes a ready-made string (with or
+// without a leading '?') or a plain object; empty / undefined / null values are
+// dropped. Paged calls pass { page, page_size, q, sort, order } — see README
+// 8.2: without page the server returns the whole list as before.
+export function listQuery(params) {
+  if (!params) return ''
+  if (typeof params === 'string') return params.replace(/^\?/, '')
+  const sp = new URLSearchParams()
+  for (const [k, v] of Object.entries(params)) {
+    if (v === undefined || v === null || v === '') continue
+    sp.set(k, String(v))
+  }
+  return sp.toString()
+}
+const listPath = (path, params) => {
+  const qs = listQuery(params)
+  return qs ? `${path}?${qs}` : path
+}
+
 export const api = {
   login: (body) => request('/api/v1/auth/login', { method: 'POST', body: JSON.stringify(body) }),
   register: (body) => request('/api/v1/auth/register', { method: 'POST', body: JSON.stringify(body) }),
@@ -197,24 +216,27 @@ export const api = {
   listChannelProviders: () => request('/api/v1/channel-providers'),
   testChannelProvider: (body) => request('/api/v1/channel-providers/test', { method: 'POST', body: JSON.stringify(body) }),
   connectChannel: (body) => request('/api/v1/channels/connect', { method: 'POST', body: JSON.stringify(body) }),
-  listChannels: () => request('/api/v1/channels'),
+  listChannels: (params) => request(listPath('/api/v1/channels', params)),
   createChannel: (body) => request('/api/v1/channels', { method: 'POST', body: JSON.stringify(body) }),
   updateChannel: (id, body) => request(`/api/v1/channels/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
   deleteChannel: (id) => request(`/api/v1/channels/${id}`, { method: 'DELETE' }),
-  listRoutes: () => request('/api/v1/routes'),
+  listRoutes: (params) => request(listPath('/api/v1/routes', params)),
   createRoute: (body) => request('/api/v1/routes', { method: 'POST', body: JSON.stringify(body) }),
   updateRoute: (id, body) => request(`/api/v1/routes/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
   deleteRoute: (id) => request(`/api/v1/routes/${id}`, { method: 'DELETE' }),
   observeRouting: () => request('/api/v1/routing/observe'),
-  listTenants: () => request('/api/v1/tenants'),
+  listTenants: (params) => request(listPath('/api/v1/tenants', params)),
   createTenant: (body) => request('/api/v1/tenants', { method: 'POST', body: JSON.stringify(body) }),
   updateTenant: (id, body) => request(`/api/v1/tenants/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
   suspendTenant: (id) => request(`/api/v1/tenants/${id}/suspend`, { method: 'POST', body: '{}' }),
   unsuspendTenant: (id) => request(`/api/v1/tenants/${id}/unsuspend`, { method: 'POST', body: '{}' }),
   updateTenantBilling: (id, body) => request(`/api/v1/tenants/${id}/billing`, { method: 'PUT', body: JSON.stringify(body) }),
-  listTokens: (status) => {
-    const q = status && status !== 'all' ? `?status=${encodeURIComponent(status)}` : ''
-    return request(`/api/v1/tokens${q}`)
+  listTokens: (status, params) => {
+    const sp = new URLSearchParams(status && status !== 'all' ? { status } : {})
+    const extra = listQuery(params)
+    if (extra) for (const [k, v] of new URLSearchParams(extra)) sp.set(k, v)
+    const qs = sp.toString()
+    return request(qs ? `/api/v1/tokens?${qs}` : '/api/v1/tokens')
   },
   createToken: (body) => request('/api/v1/tokens', { method: 'POST', body: JSON.stringify(body) }),
   updateToken: (id, body) => request(`/api/v1/tokens/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
@@ -229,7 +251,7 @@ export const api = {
   listIPBlacklist: () => request('/api/v1/ip-blacklist'),
   addIPBlacklist: (body) => request('/api/v1/ip-blacklist', { method: 'POST', body: JSON.stringify(body) }),
   deleteIPBlacklist: (id) => request(`/api/v1/ip-blacklist/${id}`, { method: 'DELETE' }),
-  listUsers: () => request('/api/v1/iam/users'),
+  listUsers: (params) => request(listPath('/api/v1/iam/users', params)),
   createUser: (body) => request('/api/v1/iam/users', { method: 'POST', body: JSON.stringify(body) }),
   updateUser: (id, body) => request(`/api/v1/iam/users/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
   listRoles: () => request('/api/v1/iam/roles'),
@@ -277,6 +299,7 @@ export const api = {
   admissionMeta: () => request('/api/v1/admission/meta'),
   getCounters: (qs) => request(`/api/v1/counters${qs ? '?' + qs : ''}`),
   listUsage: (qs) => request(`/api/v1/usage${qs ? '?' + qs : ''}`),
+  usageSummary: (qs) => request(`/api/v1/usage/summary${qs ? '?' + qs : ''}`),
   listMemberUsage: (qs) => request(`/api/v1/usage/members${qs ? '?' + qs : ''}`),
   getUsage: (id) => request(`/api/v1/usage/${encodeURIComponent(id)}`),
   meteringPipeline: () => request('/api/v1/metering/pipeline'),
@@ -341,16 +364,20 @@ export const api = {
   getInvoiceProfile: (qs) => request(`/api/v1/invoice-profile${qs ? '?' + qs : ''}`),
   updateInvoiceProfile: (body) => request('/api/v1/invoice-profile', { method: 'PUT', body: JSON.stringify(body) }),
   syncInvoiceProfile: (body) => request('/api/v1/invoice-profile/sync', { method: 'POST', body: JSON.stringify(body || {}) }),
-  listReconTickets: (qs) => request(`/api/v1/recon-tickets${qs ? '?' + qs : ''}`),
+  listReconTickets: (params) => request(listPath('/api/v1/recon-tickets', params)),
   getReconTicket: (no) => request(`/api/v1/recon-tickets/${encodeURIComponent(no)}`),
   closeReconTicket: (no, body) => request(`/api/v1/recon-tickets/${encodeURIComponent(no)}/close`, { method: 'POST', body: JSON.stringify(body || {}) }),
-  listComputePools: () => request('/api/v1/compute/pools'),
+  listComputePools: (params) => request(listPath('/api/v1/compute/pools', params)),
   createComputePool: (body) => request('/api/v1/compute/pools', { method: 'POST', body: JSON.stringify(body) }),
   updateComputePool: (id, body) => request(`/api/v1/compute/pools/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
-  listComputeInstances: (qs) => request(`/api/v1/compute/instances${qs ? '?' + qs : ''}`),
+  listComputeInstances: (params) => request(listPath('/api/v1/compute/instances', params)),
   allocateCompute: (body) => request('/api/v1/compute/instances', { method: 'POST', body: JSON.stringify(body) }),
   releaseCompute: (id) => request(`/api/v1/compute/instances/${encodeURIComponent(id)}/release`, { method: 'POST', body: '{}' }),
   sampleCompute: () => request('/api/v1/compute/sample', { method: 'POST', body: '{}' }),
+  // inventory: raw reported rows, the sellable summary, and a manual report
+  getInventory: () => request('/api/v1/compute/inventory'),
+  getInventorySummary: () => request('/api/v1/compute/inventory/summary'),
+  postInventory: (report) => request('/api/v1/compute/inventory', { method: 'POST', body: JSON.stringify(report) }),
   listKnowledgeBases: (qs) => request(`/api/v1/knowledge-bases${qs ? '?' + qs : ''}`),
   getAIEntry: () => request('/api/v1/ai-entry'),
   getKnowledgeBase: (id) => request(`/api/v1/knowledge-bases/${id}`),
@@ -383,6 +410,8 @@ export const api = {
   updateBundle: (id, body) => request(`/api/v1/bundles/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
   listSKUMappings: () => request('/api/v1/sku-mappings'),
   listProvisioning: (qs) => request(`/api/v1/provisioning${qs ? '?' + qs : ''}`),
+  getProvisioning: (id) => request(`/api/v1/provisioning/${encodeURIComponent(id)}`),
+  provisioningStats: () => request('/api/v1/provisioning/stats'),
   retryProvisioning: (id) => request(`/api/v1/provisioning/${encodeURIComponent(id)}/retry`, { method: 'POST', body: '{}' }),
   releaseProvisioning: (id) => request(`/api/v1/provisioning/${encodeURIComponent(id)}/release`, { method: 'POST', body: '{}' }),
   listResources: (qs) => request(`/api/v1/resources${qs ? '?' + qs : ''}`),

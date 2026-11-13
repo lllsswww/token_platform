@@ -1,7 +1,6 @@
 <template>
   <section class="card">
     <div v-if="error" class="alert err">{{ error }}</div>
-    <div v-if="notice" class="alert ok">{{ notice }}</div>
 
     <div class="toolbar">
       <button v-if="canCreate" class="btn" type="button" @click="startCreate">新建租户</button>
@@ -122,6 +121,11 @@ import FlagMark from '../components/FlagMark.vue'
 import CsvExportButton from '../components/CsvExportButton.vue'
 import { CURRENCY_OPTIONS, currencyMeta } from '../currency-options'
 import { BILLING_CYCLES, METERING_WINDOWS, cycleHint, cycleLabel, windowHint, windowLabel } from '../billing-cycle'
+import { useConfirm } from '../composables/useConfirm'
+import { useToast } from '../composables/useToast'
+
+const { ask: askConfirm } = useConfirm()
+const toast = useToast()
 
 const currencyOptions = CURRENCY_OPTIONS
 const billingCycles = BILLING_CYCLES
@@ -129,7 +133,6 @@ const meteringWindows = METERING_WINDOWS
 
 const items = ref([])
 const error = ref('')
-const notice = ref('')
 const editing = ref(false)
 const billingEdit = ref(false)
 const saving = ref(false)
@@ -193,14 +196,12 @@ async function load() {
 }
 
 function startCreate() {
-  notice.value = ''
   billingEdit.value = false
   Object.assign(form, { id: null, name: '', billing_cycle: 'monthly', metering_window: 'hourly', settlement_currency: 'CNY' })
   editing.value = true
 }
 
 function startEdit(item) {
-  notice.value = ''
   billingEdit.value = false
   Object.assign(form, {
     id: item.id,
@@ -213,7 +214,6 @@ function startEdit(item) {
 }
 
 function startBilling(item) {
-  notice.value = ''
   editing.value = false
   Object.assign(billingForm, {
     id: item.id,
@@ -226,8 +226,6 @@ function startBilling(item) {
 
 async function save() {
   saving.value = true
-  error.value = ''
-  notice.value = ''
   try {
     const body = {
       name: form.name,
@@ -238,10 +236,10 @@ async function save() {
     if (form.id) await api.updateTenant(form.id, body)
     else await api.createTenant(body)
     editing.value = false
-    notice.value = '已保存'
+    toast.success('已保存')
     await load()
   } catch (e) {
-    error.value = e.message
+    toast.error(e)
   } finally {
     saving.value = false
   }
@@ -249,49 +247,57 @@ async function save() {
 
 async function saveBilling() {
   saving.value = true
-  error.value = ''
-  notice.value = ''
   try {
     const body = { billing_mode: billingForm.billing_mode, fail_charge_policy: billingForm.fail_charge_policy || 'waive' }
     if (billingForm.grace_days !== '') body.grace_days = Number(billingForm.grace_days)
     else body.grace_days = null
     await api.updateTenantBilling(billingForm.id, body)
     billingEdit.value = false
-    notice.value = '计费模式已更新'
+    toast.success('计费模式已更新')
     await load()
   } catch (e) {
-    error.value = e.message
+    toast.error(e)
   } finally {
     saving.value = false
   }
 }
 
 async function suspend(item) {
-  if (!confirm(`停用租户「${item.name}」后其下 Key 立即不可用，确定？`)) return
-  error.value = ''
-  notice.value = ''
+  const ok = await askConfirm({
+    level: 'caution',
+    title: '停用租户',
+    message: `停用租户 #${item.id}「${item.name}」。`,
+    impact: ['其下 Key 立即不可用', '可以在租户列表里解除停用'],
+    confirmText: '确认停用',
+  })
+  if (!ok) return
   try {
     await api.suspendTenant(item.id)
-    notice.value = '已停用'
+    toast.success('已停用')
     await load()
   } catch (e) {
-    error.value = e.message
+    toast.error(e)
   }
 }
 
 async function unsuspend(item) {
-  const tip = item.status_reason === 'arrears'
-    ? `「${item.name}」因欠费停用。解除后若账单仍逾期，出账任务会再次停用。确定？`
-    : `解除停用租户「${item.name}」？`
-  if (!confirm(tip)) return
-  error.value = ''
-  notice.value = ''
+  const arrears = item.status_reason === 'arrears'
+  const ok = await askConfirm({
+    level: 'caution',
+    title: '解除租户停用',
+    message: `解除停用租户 #${item.id}「${item.name}」。`,
+    impact: arrears
+      ? ['该租户因欠费停用', '解除后若账单仍逾期，出账任务会再次停用']
+      : ['解除后租户恢复为正常状态'],
+    confirmText: '确认解除',
+  })
+  if (!ok) return
   try {
     await api.unsuspendTenant(item.id)
-    notice.value = '已解除停用'
+    toast.success('已解除停用')
     await load()
   } catch (e) {
-    error.value = e.message
+    toast.error(e)
   }
 }
 

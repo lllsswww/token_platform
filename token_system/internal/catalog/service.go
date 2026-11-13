@@ -25,6 +25,8 @@ type Service struct {
 	Credits CreditGranter
 	Notices *notify.Service
 	Now     func() time.Time
+	// Prices overrides where price versions are read from (tests); nil = Store.
+	Prices PriceVersionSource
 }
 
 func NewService(store *Store) *Service {
@@ -68,6 +70,11 @@ func (s *Service) ListCatalog(ctx context.Context, resourceType, status string) 
 		return nil, err
 	}
 	prices, _ := s.Store.CurrentSKUPrices(ctx, s.now())
+	versions, err := s.priceSource().SKUPriceVersions(ctx, "")
+	if err != nil {
+		return nil, err
+	}
+	now := s.now()
 	kept := items[:0]
 	for i := range items {
 		if items[i].ResourceType == TypeToken {
@@ -77,6 +84,7 @@ func (s *Service) ListCatalog(ctx context.Context, resourceType, status string) 
 	}
 	items = kept
 	for i := range items {
+		items[i].PriceStatus = ClassifyPriceStatus(versions[items[i].SKUCode], now)
 		items[i].BindHints = BindHintsFor(items[i].SKUCode, maps)
 		if p, ok := prices[items[i].SKUCode]; ok {
 			items[i].Price = &p
@@ -100,6 +108,11 @@ func (s *Service) GetSKU(ctx context.Context, id int64) (SKU, error) {
 	if p, ok := prices[sku.SKUCode]; ok {
 		sku.Price = &p
 	}
+	status, err := s.priceStatusOf(ctx, sku.SKUCode)
+	if err != nil {
+		return SKU{}, err
+	}
+	sku.PriceStatus = status
 	sku.Inventory = s.inventoryOf(ctx, sku)
 	s.attachSKURefs(ctx, &sku)
 	return sku, nil
@@ -128,6 +141,9 @@ func (s *Service) CreateSKU(ctx context.Context, in SKUWrite) (SKU, error) {
 	}
 	s.applyDeliveryReady(&sku, nil, in.DeliveryReady)
 	if err := s.bindSaleSpec(ctx, &sku); err != nil {
+		return SKU{}, err
+	}
+	if err := s.requirePriceForOnSale(ctx, sku, sku.SKUCode, false); err != nil {
 		return SKU{}, err
 	}
 	id, err := s.Store.InsertSKU(ctx, sku)
@@ -161,6 +177,10 @@ func (s *Service) UpdateSKU(ctx context.Context, id int64, in SKUWrite) (SKU, er
 	}
 	s.applyDeliveryReady(&sku, &cur, in.DeliveryReady)
 	if err := s.bindSaleSpec(ctx, &sku); err != nil {
+		return SKU{}, err
+	}
+	// Price rows still sit under the old code here: they move on rename below.
+	if err := s.requirePriceForOnSale(ctx, sku, cur.SKUCode, cur.Status == StatusOnSale); err != nil {
 		return SKU{}, err
 	}
 	sku.ID = id

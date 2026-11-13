@@ -224,7 +224,7 @@ go run ./cmd/billing        # :8083
 go run ./cmd/metering       # :8082
 go run ./cmd/compute        # :8084
 go run ./cmd/fakeupstream   # :18080 开发假模型（可选）
-go run ./cmd/invsim --config configs/invsim.example.yaml   # 库存上报模拟器（可选，需 compute 已启动；--omit storage|network|gpus 模拟某类数据缺失）
+go run ./cmd/invsim --config configs/invsim.example.yaml   # 库存上报模拟器（可选，需 compute 已启动且已配置 INVENTORY_TOKEN，模拟器用同名环境变量或 --token 带上；--omit storage|network|gpus 模拟某类数据缺失）
 go run ./cmd/inference      # :18090
 go run ./cmd/gateway        # :8080
 go run ./cmd/aiplatform     # :8085
@@ -234,7 +234,7 @@ cd web && npm install && npm run dev   # http://127.0.0.1:5173
 ```
 
 - 管理控制台 `http://127.0.0.1:5173/login`（引导账号 `admin` / `admin123`），客户门户 `http://127.0.0.1:5173/portal/login`。
-- `go test ./...` 跑全量测试；多副本网关第二实例：`GW_HTTP_ADDR=127.0.0.1:18088 INSTANCE_ID=gw-b go run ./cmd/gateway`。
+- `go test ./...` 跑全量测试。需要真实 MySQL 的测试（`-tags live`，以及 `media_task_test.go`）读 `MYSQL_DSN` 和 `TEST_REDIS_ADDR`：DSN 里的库名只当前缀，`internal/testdb` 为每个测试建一个全新的库并在结束时删掉，所以可以重复运行，也可以和其他包并行（`go test -tags live ./...`）；未设置 `MYSQL_DSN` 时这些测试跳过，设置了但连不上或建库失败会报错而不是跳过。多副本网关第二实例：多副本网关第二实例：`GW_HTTP_ADDR=127.0.0.1:18088 INSTANCE_ID=gw-b go run ./cmd/gateway`。
 
 ### 6.2 Linux 服务器一键部署（Ubuntu/systemd）
 
@@ -277,6 +277,13 @@ docker compose -f deploy/docker-compose.lb.yml up -d
 - HTTPS 部署：把 `AUTH_PUBLIC_BASE` 设成 `https://` 公网地址，会话 Cookie 才会带 `Secure`；反向代理如果改写了 `Host`，把前端来源写进 `CP_ALLOWED_ORIGINS`，否则带 `Origin` 的写请求会被 403 `CSRF_ORIGIN_DENIED` 拒绝。
 - 本地开发（Vite 5173）无需任何配置，默认白名单已包含 `127.0.0.1:5173` 与 `localhost:5173`。
 
+### 6.6 登录状态、空闲超时与多标签页
+
+- **刷新即退出登录是合规要求**：页面刷新、新开标签页或重新打开页面，前端都会先调用 `POST /auth/logout` 结束服务端会话再回到登录页（SSO 回调带 `cp_land` 的那一次除外）。登录页会写明原因；登录后回到刷新前的路径（含查询串）。没有任何绕开的开关，开发环境同样如此。
+- **多标签页**：同一浏览器的各标签页共享一个会话 Cookie，所以新开或刷新一个标签页会让其他标签页的会话一起失效。启动中的标签页在登出之前通过 `BroadcastChannel('cp-session')` 通知其他标签，它们立刻跳登录页并提示"在其他窗口登录或刷新"，不必等到下一次请求返回 401。浏览器不支持 `BroadcastChannel` 时退化为下一次请求 401 后跳转。
+- **空闲超时（默认关闭）**：构建前端时设置 `VITE_IDLE_TIMEOUT_MIN`（整数分钟，`0`、留空或非数字都表示关闭，默认关闭）。开启后，鼠标、键盘、触摸或切换页面都算"有操作"，后台自动轮询不算；到期前 60 秒弹出倒计时，点"继续使用"重置，否则自动登出并回到登录页。配置为 1 分钟时倒计时按半程（30 秒）算，保证前半段有操作仍可重置。例：`VITE_IDLE_TIMEOUT_MIN=30 npm run build`（`deploy/install.sh` 会沿用调用者环境里的这个变量）。
+- **与 `SESSION_TTL` 的关系**：二者相互独立。`SESSION_TTL`（默认 12h）是服务端会话的绝对时长，到点即使页面一直在用，下一次请求也会收到 401，前端跳登录页并提示"登录已过期"；空闲超时只管"多久没操作"，由前端计时。页面不限时（空闲超时为 0）不等于会话永不过期。要让空闲超时真正起作用，应取 `VITE_IDLE_TIMEOUT_MIN` 小于 `SESSION_TTL`（分钟）。
+
 ## 7. 配置说明
 
 配置加载优先级：进程环境变量 > `TOKEN_ENV_FILE` > `./.env` > `configs/local.env`。样例见 `configs/example.env`，★为必填项。
@@ -289,10 +296,11 @@ docker compose -f deploy/docker-compose.lb.yml up -d
 | 限流/路由 | `REDIS_FAIL_POLICY=allow`、`LIMIT_COMBINE`、`TPM_FALLBACK_TOKENS=256`、`ROUTE_SELECTOR`、`HEALTH_PROBE_*`、`BREAKER_*` | `allow`=Redis 故障放行告警，`deny`=拒绝 |
 | Kafka | `KAFKA_BROKERS` ★（Metering 缺失拒绝启动）、`KAFKA_TOPIC=usage-event`、`KAFKA_DLT_TOPIC`、`KAFKA_GROUP`、`KAFKA_SETTLED_TOPIC`、`KAFKA_BILLING_GROUP` | 可 `KAFKA_BROKERS=off` 显式关闭（投递失败不改客户端成功语义） |
 | 计费 | `BILLING_HTTP_ADDR/RPC_URL`、`HOLD_TTL=2m`、`HOLD_HEARTBEAT=15s`、`ALLOW_TEST_TOPUP=false`、`BILL_JOB_INTERVAL=15m`、`RECON_THRESHOLD`、`PSP_*`、`GRACE_DAYS`、`BILL_DUE_DAYS` | `PSP_NOTIFY_BASE` 必须是支付服务可回调到的公网地址 |
-| 算力/推理/AI | `COMPUTE_*`、`INFERENCE_BACKEND_URL`（默认 `:18080/v1`）、`INFERENCE_MODELS`、`METERING_URL`、`AI_GATEWAY_URL`、`AI_INTERNAL_KEY`、`OBJECT_STORE=fs\|minio`、`OBJECT_FS_ROOT`、`MINIO_*` | `AI_INTERNAL_KEY` 生产必换 |
+| 算力/推理/AI | `COMPUTE_*`、`INVENTORY_TOKEN`、`INVENTORY_ALLOW_UNAUTH=false`、`INFERENCE_BACKEND_URL`（默认 `:18080/v1`）、`INFERENCE_MODELS`、`METERING_URL`、`AI_GATEWAY_URL`、`AI_INTERNAL_KEY`、`OBJECT_STORE=fs\|minio`、`OBJECT_FS_ROOT`、`MINIO_*` | `AI_INTERNAL_KEY` 生产必换。**库存上报鉴权**：算力进程的 `/v1/inventory`（GET 和 POST）要求 `Authorization: Bearer <INVENTORY_TOKEN>`（常量时间比较），缺失或错误返回 401；`INVENTORY_TOKEN` 没配置时**拒绝所有请求**，只有显式设置 `INVENTORY_ALLOW_UNAUTH=true`（开发开关，且只在 `INVENTORY_TOKEN` 为空时生效）才放行匿名上报，生产必须保持 `false`。采集器和 `cmd/invsim` 用同名环境变量 `INVENTORY_TOKEN` 或 `--token`。控制台「资源库存」页的手工上报走控制面 `POST /api/v1/compute/inventory`（会话 + `compute.pool.write`），不受该令牌影响 |
 | 安全/KYC | `AUTH_*`（本地登录/OIDC/LDAP 开关与回调地址）、`PORTAL_*`、`FACE_CALLBACK_TOKEN`、`KYC_PAYEE_*`、`NOTIFY_FEISHU_WEBHOOK` | `AUTH_TEST_IDP=false` 生产保持关闭 |
 | 多实例 | `INSTANCE_ID`、`KAFKA_LAG_ALERT=200` | 多副本网关/告警阈值 |
-| 前端 | `VITE_GATEWAY_URL`（构建期） | 运维试调用页打到的网关地址 |
+| 资源侧告警 | `ALERT_PROVISIONING_STUCK=15m`、`CAPACITY_ALERT_PCT=90`、`INVENTORY_STALE_ALERT=2m`、`INVENTORY_LOW_SELLABLE_PCT=10`、`KYC_BACKLOG_ALERT=24h` | 都有默认值，只改配置不改代码，重启控制面生效；不可解析或 ≤0 的值回退为默认值，不会关掉规则。`INVENTORY_STALE_ALERT` 至少取库存分配有效期（1 分钟）的 2 倍，否则一次漏报就会告警 |
+| 前端 | `VITE_GATEWAY_URL`（构建期）、`VITE_IDLE_TIMEOUT_MIN`（构建期，默认 `0` = 不限时） | 运维试调用页打到的网关地址；空闲超时分钟数，见 §6.6 |
 
 ## 8. 接口简述
 
@@ -305,7 +313,8 @@ docker compose -f deploy/docker-compose.lb.yml up -d
 - 认证：`/auth/login`、`/auth/me`、`/auth/password`、OIDC/SSO、手机验证码。
 - 运营管理：渠道 `channels`、路由 `routes`、租户 `tenants`、密钥 `tokens`（签发/吊销/冻结/轮换/黑名单）、限流 `rate-limits`、配额 `quotas`、预算 `spend-budgets`、校验策略 `validate-policies`、内容安全 `safety/*`、IAM `iam/*`、KYC。
 - 商务：价格 `price-plans`（含询价 `quote`）、汇率 `exchange-rates`、充值 `recharges`、支付 `payments`、订单 `orders`、账单 `bills`、发票 `invoices`、对账工单 `recon-tickets`、账户/流水/冻结 `accounts / ledger / holds / credits`。
-- 资源与 AI：算力 `compute/*`、知识库 `knowledge-bases`、试炼场 `studio/*`、工具 `tools`、智能体 `agents`、SKU/组合 `skus / bundles / provisioning`。
+- 资源与 AI：算力 `compute/*`（含库存 `compute/inventory`、可售量汇总 `compute/inventory/summary`）、知识库 `knowledge-bases`、试炼场 `studio/*`、工具 `tools`、智能体 `agents`、SKU/组合 `skus / bundles / provisioning`。开通任务 `GET /provisioning` 支持 `status`（逗号分隔多选）、`tenant_id`、`q`（订单号或任务号子串）、`from`/`to`（按创建时间，RFC3339 或 `YYYY-MM-DD`，`to` 不含端点）、`page`、`page_size`（默认 50，上限 200），响应带 `total / page / page_size`；`GET /provisioning/stats` 返回全表（租户账号为本租户）各状态计数 `{total, by_status}`，不随筛选和分页变化。
+- 列表分页约定（`tenants`、`iam/users`、`channels`、`routes`、`compute/pools`、`compute/instances`、`tokens`、`recon-tickets`）：请求**不带 `page`** 时与以往完全一致（返回完整列表，原结构，原排序），因为这些接口同时是各页面下拉框的全量数据源；**带 `page`** 时返回 `{items, total, page, page_size}`（算力池另带 `node_ready`），并启用 `q`（名称/编号等子串，不区分大小写，`%` `_` 按字面）、`sort`（白名单列，未知值回落到该列表的默认排序）、`order`（`asc|desc`）；`page_size` 默认 20，上限 100（`provisioning`、`resources` 沿用各自的默认 50 / 上限 200，并回显 `page / page_size`）。`q` 用 `LIKE '%…%'`，走不了索引，带 `q` 的总数统计在表很大时是全表扫描；不带 `q` 时，实例、对账工单的默认序（创建时间倒序）和租户按名称排序有索引（`idx_compute_instance_created`、`idx_recon_ticket_created`、`idx_tenant_name`，启动迁移自动补齐）。`iam/users` 的角色、绑定、身份源按批查询，查询条数与用户数无关。对账工单接口本来就总是分页，不带参数时仍是第 1 页、20 条。
 - 观测：`health / traces/:request_id / alerts / audit / usage / metering/*`（含死信重放 `metering/replay`）。
 
 ### 8.3 内部接口 `/internal/v1`（不进公网）
@@ -330,7 +339,7 @@ docker compose -f deploy/docker-compose.lb.yml up -d
 - 部署自检端口：`8081/8080(+readyz)/8082/8083/8084/8085/18090(/18080)` 的 `/healthz`。
 - 日志全部走 stdout：systemd 用 `journalctl -u token-*`，容器用 `docker logs`，Windows 脚本场景落 `bin\*.err.log`。网关访问日志为单行 JSON（`request_id/tenant/token_prefix(脱敏)/model/channel/status/latency/gate`），健康端点不记录。
 - 链路追踪：同一 `X-Request-Id` 贯穿网关→下游，时间线存 Redis `trace:{request_id}`（24h），可在「请求排查」页按 id 检索。
-- 告警页 firing 列表：配额 80%/90%、对账 mismatched、Kafka 积压（`KAFKA_LAG_ALERT`）、熔断、Redis 故障；`admin_audit` 只追加，健康/追踪/告警/审计由能力码（`health.read` 等）控制菜单可见性。
+- 告警页 firing 列表：配额 80%/90%、对账 mismatched、Kafka 积压（`KAFKA_LAG_ALERT`）、熔断、Redis 故障；Kafka 没配置 broker 时不算故障，不告警（健康页显示"未配置"）。**资源侧规则**（来源 `resource`，结果缓存 30 秒；`GET /api/v1/alerts` 返回 `{items, total, todos}`，每条告警带 `link`（控制台路由）和 `runbook`（处置建议），平台待办 `todos` 为 `{id, text, link, severity}`）：开通任务 `FAILED/PARTIAL` 停留超过 `ALERT_PROVISIONING_STUCK`；激活的 GPU 池占用 ≥ `CAPACITY_ALERT_PCT`（占满为红色）；某集群的库存上报超过 `INVENTORY_STALE_ALERT` 没更新（按集群合并；从未上报过的集群没有行，不告警）；新鲜且可用的存储/网络目标可售量低于总量的 `INVENTORY_LOW_SELLABLE_PCT`；在售的包月商品没有生效中的价格；算力服务健康检查失败（`COMPUTE_URL` 为空视为未配置，不告警）；实名认证超过 `KYC_BACKLOG_ALERT` 没审核。租户会话看不到资源侧告警和待办。`admin_audit` 只追加，健康/追踪/告警/审计由能力码（`health.read` 等）控制菜单可见性。
 
 ## 11. 重要风险点（必读）
 

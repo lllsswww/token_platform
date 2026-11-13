@@ -135,7 +135,9 @@
   </div>
   <Toast />
   <ConfirmDialog />
+  <PromptDialog />
   <ReauthDialog />
+  <IdleDialog />
   </div>
 </template>
 
@@ -148,8 +150,12 @@ import { sessionRoleLabel } from './role-hints'
 import { registry, pageByPath, menuVisible } from './ui-registry'
 import Toast from './components/Toast.vue'
 import ConfirmDialog from './components/ConfirmDialog.vue'
+import PromptDialog from './components/PromptDialog.vue'
 import ReauthDialog from './components/ReauthDialog.vue'
+import IdleDialog from './components/IdleDialog.vue'
 import { usePolling } from './composables/usePolling'
+import { startIdleWatch, stopIdleWatch } from './composables/useIdleSession'
+import { expireIdleSession } from './session-flow'
 
 const NAV_OPEN_KEY = 'nav-open-groups'
 const route = useRoute()
@@ -325,6 +331,18 @@ watch(isPublic, (pub) => {
 watch(portal, () => {
   startUnread()
 })
+
+// Idle timeout (VITE_IDLE_TIMEOUT_MIN, off by default): only while someone is
+// signed in and looking at an app page.
+watch(
+  () => !!session.user && !isPublic.value,
+  (active) => {
+    if (active) startIdleWatch({ router, onTimeout: () => expireIdleSession(router) })
+    else stopIdleWatch()
+  },
+  { immediate: true },
+)
+onUnmounted(stopIdleWatch)
 
 watch(
   () => session.user?.name || '',

@@ -15,7 +15,12 @@ import (
 )
 
 type Store struct {
-	DB        *sql.DB
+	DB *sql.DB
+	// Loc is the time zone of the clock values the MySQL driver writes and reads
+	// (the loc= parameter of MYSQL_DSN, UTC when absent). A nil Loc means UTC.
+	// Code that groups by calendar in SQL needs it, because MySQL itself does
+	// not know which zone the stored DATETIME values are in.
+	Loc       *time.Location
 	ipBLOnce  sync.Once
 	ipBLCache *ipBlacklistCache
 }
@@ -92,7 +97,11 @@ func Open(dsn string) (*Store, error) {
 		_ = db.Close()
 		return nil, err
 	}
-	return &Store{DB: db}, nil
+	st := &Store{DB: db}
+	if cfg, err := mysql.ParseDSN(dsn); err == nil {
+		st.Loc = cfg.Loc
+	}
+	return st, nil
 }
 
 func ensureDatabase(dsn string) error {

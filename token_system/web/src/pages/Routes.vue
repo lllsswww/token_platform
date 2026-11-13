@@ -1,7 +1,6 @@
 <template>
   <section class="card">
     <div v-if="error" class="alert err">{{ error }}</div>
-    <div v-if="notice" class="alert ok">{{ notice }}</div>
 
     <div class="toolbar">
       <Can cap="route.write">
@@ -220,6 +219,12 @@ import SearchSelect from '../components/SearchSelect.vue'
 import { channelOptions } from '../select-options'
 import { billUnitLabel } from '../bill-unit'
 import { fromMillionPrice, meterListed, millionPriceLabel, toMillionPrice } from '../token-price'
+import { useConfirm } from '../composables/useConfirm'
+import { useToast } from '../composables/useToast'
+import { FormError, isInputProblem } from '../form-error'
+
+const { ask: askConfirm } = useConfirm()
+const toast = useToast()
 
 const MODALITIES = [
   {
@@ -278,7 +283,6 @@ const providers = ref([])
 const tenants = ref([])
 const prices = ref([])
 const error = ref('')
-const notice = ref('')
 const editing = ref(false)
 const saving = ref(false)
 const showMore = ref(false)
@@ -392,7 +396,7 @@ function plainMoney(value) {
   const s = String(value ?? '').trim()
   if (!s) return ''
   const n = Number(s)
-  if (!Number.isFinite(n) || n < 0) throw new Error('价格需为非负数字')
+  if (!Number.isFinite(n) || n < 0) throw new FormError('价格需为非负数字')
   return n.toFixed(8)
 }
 
@@ -675,7 +679,6 @@ async function load() {
 }
 
 function startCreate() {
-  notice.value = ''
   attachTo.value = ''
   Object.assign(form, emptyForm())
   showMore.value = false
@@ -683,7 +686,6 @@ function startCreate() {
 }
 
 function startAdd(model) {
-  notice.value = ''
   attachTo.value = model
   const hit = items.value.find((row) => row.public_model === model)
   Object.assign(form, emptyForm(), {
@@ -697,7 +699,6 @@ function startAdd(model) {
 }
 
 function startEdit(item) {
-  notice.value = ''
   attachTo.value = item.public_model
   Object.assign(form, emptyForm(), {
     id: item.id,
@@ -732,10 +733,9 @@ watch(() => String(form.public_model || '').trim(), (name) => {
 async function save() {
   saving.value = true
   error.value = ''
-  notice.value = ''
   try {
     if (!shapeLocked.value && canPublish.value && listTouched() && !listReady()) {
-      throw new Error(isMedia(form.modality) ? '请填写大于 0 的单价，或留空暂不发布' : '请把该类型的定价填完整，或全部留空')
+      throw new FormError(isMedia(form.modality) ? '请填写大于 0 的单价，或留空暂不发布' : '请把该类型的定价填完整，或全部留空')
     }
     const model = String(form.public_model || '').trim()
     const siblings = items.value.filter((row) => row.public_model === model && row.id !== form.id)
@@ -749,7 +749,16 @@ async function save() {
     if (modalityChanged && siblings.length) {
       warns.push(`已有 ${siblings.length} 条渠道会一并改为${modalityLabel(form.modality)}，并清掉不再适用的上游成本`)
     }
-    if (warns.length && !confirm(`「${model}」：${warns.join('。')}。继续保存？`)) return
+    if (warns.length) {
+      const ok = await askConfirm({
+        level: 'caution',
+        title: '保存会影响已有映射',
+        message: `对外模型「${model}」：`,
+        impact: warns,
+        confirmText: '继续保存',
+      })
+      if (!ok) return
+    }
     const tenantID = String(form.tenant_id ?? '').trim()
     const coef = String(form.cost_coef ?? '').trim()
     const body = {
@@ -789,10 +798,11 @@ async function save() {
       }
     }
     editing.value = false
-    notice.value = published ? '已保存，定价已更新' : '已保存，网关将在数秒内拉取新快照'
+    toast.success(published ? '已保存，定价已更新' : '已保存，网关将在数秒内拉取新快照')
     await load()
   } catch (e) {
-    error.value = e.message
+    if (isInputProblem(e)) error.value = e.message
+    else toast.error(e)
   } finally {
     saving.value = false
   }
@@ -800,7 +810,6 @@ async function save() {
 
 async function persistWeight(item, weight) {
   const next = Math.min(1000, Math.max(1, weight))
-  error.value = ''
   try {
     await api.updateRoute(item.id, {
       public_model: item.public_model,
@@ -817,7 +826,7 @@ async function persistWeight(item, weight) {
     })
     item.weight = next
   } catch (e) {
-    error.value = e.message
+    toast.error(e)
     await load()
   }
 }
@@ -832,15 +841,23 @@ async function onWeightInput(item, ev) {
 }
 
 async function remove(item) {
-  if (!confirm(`删除「${item.public_model} → ${item.channel_name}」？`)) return
+  const label = `${item.public_model} → ${item.channel_name}`
+  const ok = await askConfirm({
+    level: 'danger',
+    title: '删除模型映射',
+    message: `删除映射「${label}」。`,
+    impact: ['该渠道不再承载这个对外模型', '不能撤销，需要时只能重新创建'],
+    expect: String(item.public_model),
+    confirmText: '确认删除',
+  })
+  if (!ok) return
   error.value = ''
-  notice.value = ''
   try {
     await api.deleteRoute(item.id)
-    notice.value = '已删除'
+    toast.success('已删除')
     await load()
   } catch (e) {
-    error.value = e.message
+    toast.error(e)
   }
 }
 

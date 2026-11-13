@@ -1,6 +1,7 @@
 package compute
 
 import (
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -17,6 +18,36 @@ type HTTPAPI struct {
 	Reporter  *Reporter
 	Cluster   string
 	Inventory *inventory.DB
+
+	// InventoryToken is the shared secret collectors present as
+	// "Authorization: Bearer <token>" on /v1/inventory. When it is empty the
+	// endpoint refuses every request, unless InventoryAllowUnauth is set, which
+	// is a development switch and must stay off anywhere else.
+	InventoryToken       string
+	InventoryAllowUnauth bool
+}
+
+// inventoryAuthorized reports whether the request may use /v1/inventory.
+func (a *HTTPAPI) inventoryAuthorized(r *http.Request) bool {
+	want := strings.TrimSpace(a.InventoryToken)
+	if want == "" {
+		return a.InventoryAllowUnauth
+	}
+	got, ok := bearerToken(r.Header.Get("Authorization"))
+	if !ok {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(got), []byte(want)) == 1
+}
+
+func bearerToken(header string) (string, bool) {
+	header = strings.TrimSpace(header)
+	const prefix = "bearer "
+	if len(header) <= len(prefix) || !strings.EqualFold(header[:len(prefix)], prefix) {
+		return "", false
+	}
+	tok := strings.TrimSpace(header[len(prefix):])
+	return tok, tok != ""
 }
 
 func (a *HTTPAPI) Mux() *http.ServeMux {
@@ -145,6 +176,11 @@ func (a *HTTPAPI) sample(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *HTTPAPI) inventory(w http.ResponseWriter, r *http.Request) {
+	if !a.inventoryAuthorized(r) {
+		w.Header().Set("WWW-Authenticate", `Bearer realm="inventory"`)
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized", "code": "INVENTORY_UNAUTHORIZED"})
+		return
+	}
 	if a.Inventory == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "inventory is not configured"})
 		return

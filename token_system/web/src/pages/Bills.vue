@@ -19,7 +19,6 @@
 
   <section class="card">
     <div v-if="error" class="alert err">{{ error }}</div>
-    <div v-if="notice" class="alert ok">{{ notice }}</div>
 
     <p class="muted tiny"><router-link class="usage-link" to="/billing-guide">计费口径</router-link></p>
     <Can cap="bill.write">
@@ -271,13 +270,17 @@ import Can from '../components/Can.vue'
 import TenantSelect from '../components/TenantSelect.vue'
 import { cycleHint, cycleLabel, defaultPeriod, quarterOptions } from '../billing-cycle'
 import { isReceivable, receivableAmount } from '../dashboard-util'
+import { useConfirm } from '../composables/useConfirm'
+import { useToast } from '../composables/useToast'
+
+const { ask: askConfirm } = useConfirm()
+const toast = useToast()
 
 const items = ref([])
 const tenants = ref([])
 const detail = ref({})
 const open = ref('')
 const error = ref('')
-const notice = ref('')
 const loading = ref(false)
 const saving = ref(false)
 const busy = ref('')
@@ -475,16 +478,14 @@ async function reload() {
 
 async function generate() {
   saving.value = true
-  error.value = ''
-  notice.value = ''
   try {
     const tenantId = Number(form.tenant_id || session.data_scope?.tenant_id)
     const row = await api.generateBill({ tenant_id: tenantId, period: String(form.period) })
-    notice.value = `已出账 ${row.bill_no}，总额 ${formatMoney(row.total_amount)}`
+    toast.success(`已出账 ${row.bill_no}，总额 ${formatMoney(row.total_amount)}`)
     await reload()
     await toggle(row)
   } catch (e) {
-    error.value = e.message
+    toast.error(e)
   } finally {
     saving.value = false
   }
@@ -500,22 +501,21 @@ async function toggle(row) {
   try {
     detail.value = await api.getBill(row.bill_no)
   } catch (e) {
-    error.value = e.message
+    toast.error(e)
   }
 }
 
 async function recon(row) {
   busy.value = row.bill_no
-  error.value = ''
   try {
     detail.value = await api.reconcileBill(row.bill_no)
     const st = detail.value.recon?.status
-    if (detail.value.recon?.matched) notice.value = '勾稽一致'
-    else if (st === 'drifted') notice.value = '出账后新增消费（drifted），金额未改、不开工单'
-    else notice.value = '已标记勾稽差异，金额未改'
+    if (detail.value.recon?.matched) toast.success('勾稽一致')
+    else if (st === 'drifted') toast.success('出账后新增消费（drifted），金额未改、不开工单')
+    else toast.success('已标记勾稽差异，金额未改')
     await reload()
   } catch (e) {
-    error.value = e.message
+    toast.error(e)
   } finally {
     busy.value = ''
   }
@@ -523,36 +523,45 @@ async function recon(row) {
 
 async function collect(row) {
   busy.value = row.bill_no
-  error.value = ''
-  notice.value = ''
   try {
     await api.collectBill(row.bill_no)
-    notice.value = `已为 ${row.bill_no} 发起收款。客户可在这张账单上确认支付，到账后才会销账。`
+    toast.success(`已为 ${row.bill_no} 发起收款。客户可在这张账单上确认支付，到账后才会销账。`)
     await reload()
   } catch (e) {
-    error.value = e.message
+    toast.error(e)
   } finally {
     busy.value = ''
   }
 }
 
 async function settle(row) {
-  const ask = portal.value
-    ? `确认支付账单 ${row.bill_no}？模拟支付会立即入账并销账。`
-    : `按到账补单 ${row.bill_no}？客户还没付款时，请先发起收款。`
-  if (!window.confirm(ask)) return
+  const amt = formatMoney(row.total_amount)
+  const ok = portal.value
+    ? await askConfirm({
+      level: 'caution',
+      title: '确认支付账单',
+      message: `账单 ${row.bill_no}，应付 ${amt}。`,
+      impact: ['模拟支付会立即入账并销账', '销账后不能撤销'],
+      confirmText: '确认支付',
+    })
+    : await askConfirm({
+      level: 'caution',
+      title: '按到账补单',
+      message: `账单 ${row.bill_no}，金额 ${amt}。`,
+      impact: ['客户还没付款时，请先发起收款', '确认后按到账处理，账单销账'],
+      confirmText: '确认补单',
+    })
+  if (!ok) return
   busy.value = row.bill_no
-  error.value = ''
-  notice.value = ''
   try {
     const out = await api.settleBill(row.bill_no)
-    notice.value = out.status === 'paid' ? `${row.bill_no} 已支付并销账` : `${row.bill_no} 尚未到账`
+    toast.success(out.status === 'paid' ? `${row.bill_no} 已支付并销账` : `${row.bill_no} 尚未到账`)
     await reload()
     if (open.value === row.bill_no) {
       try { detail.value = await api.getBill(row.bill_no) } catch { /* list already refreshed */ }
     }
   } catch (e) {
-    error.value = e.message
+    toast.error(e)
   } finally {
     busy.value = ''
   }
@@ -562,17 +571,24 @@ async function adjust(row) {
   const amount = String(adjustAmount.value || '').trim()
   const reason = String(adjustReason.value || '').trim()
   if (!amount || !reason) return
-  if (!window.confirm(`按 ${amount} 为账单 ${row.bill_no} 开红字并退回余额？原账单金额不会改。`)) return
+  const ok = await askConfirm({
+    level: 'danger',
+    title: '红字调整并退回余额',
+    message: `账单 ${row.bill_no}，红字金额 ${amount}。`,
+    impact: [`${amount} 会退回客户余额`, '原账单金额不会改，调整记录不能删除', `原因：${reason}`],
+    expect: row.bill_no,
+    confirmText: '确认红字调整',
+  })
+  if (!ok) return
   busy.value = row.bill_no
-  error.value = ''
   try {
     detail.value = await api.adjustBill(row.bill_no, { amount, reason })
-    notice.value = `已红字调整 ${detail.value.adjustment_total || amount}，余额已退回`
+    toast.success(`已红字调整 ${detail.value.adjustment_total || amount}，余额已退回`)
     adjustAmount.value = ''
     adjustReason.value = ''
     await reload()
   } catch (e) {
-    error.value = e.message
+    toast.error(e)
   } finally {
     busy.value = ''
   }
@@ -580,18 +596,30 @@ async function adjust(row) {
 
 async function markPaid(row) {
   const postpay = needsCollection(row)
-  const ask = postpay
-    ? `确认账单 ${row.bill_no} 的收款单已经结清？未结清不会销账。`
-    : `核对账单 ${row.bill_no}？预付费用在扣费时已经划走，这里不再扣一次。`
-  if (!window.confirm(ask)) return
+  const amt = formatMoney(row.total_amount)
+  const ok = postpay
+    ? await askConfirm({
+      level: 'caution',
+      title: '确认收款',
+      message: `账单 ${row.bill_no}，金额 ${amt}。`,
+      impact: ['确认收款单已经结清；未结清不会销账', '确认后账单销账'],
+      confirmText: '确认收款',
+    })
+    : await askConfirm({
+      level: 'caution',
+      title: '核对账单',
+      message: `账单 ${row.bill_no}，金额 ${amt}。`,
+      impact: ['预付费用在扣费时已经划走，这里不再扣一次'],
+      confirmText: '确认核对',
+    })
+  if (!ok) return
   busy.value = row.bill_no
-  error.value = ''
   try {
     detail.value = await api.markBillPaid(row.bill_no)
-    notice.value = postpay ? '已收款，账单销账' : '已核对。预付费用此前已经从余额划走'
+    toast.success(postpay ? '已收款，账单销账' : '已核对。预付费用此前已经从余额划走')
     await reload()
   } catch (e) {
-    error.value = e.message
+    toast.error(e)
   } finally {
     busy.value = ''
   }

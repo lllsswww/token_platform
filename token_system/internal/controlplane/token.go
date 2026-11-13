@@ -100,6 +100,10 @@ func (s *Server) listTokens(c *gin.Context) {
 	if id, restricted := employeeOwner(c); restricted {
 		owner = id
 	}
+	if p, paged := pageRequest(c); paged {
+		s.listTokensPaged(c, p, status, tenantID, owner)
+		return
+	}
 	items, err := s.Store.ListTokensOwned(status, tenantID, owner)
 	if err != nil {
 		fail(c, http.StatusInternalServerError, err.Error())

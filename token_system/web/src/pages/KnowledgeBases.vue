@@ -143,6 +143,11 @@ import { hasCap, session } from '../auth'
 import { failWhen, usePolling } from '../composables/usePolling'
 import Can from '../components/Can.vue'
 import TenantSelect from '../components/TenantSelect.vue'
+import { useConfirm } from '../composables/useConfirm'
+import { useToast } from '../composables/useToast'
+
+const { ask: askConfirm } = useConfirm()
+const toast = useToast()
 
 const items = ref([])
 const tenants = ref([])
@@ -200,7 +205,6 @@ function startEdit(item) {
 
 async function save() {
   saving.value = true
-  error.value = ''
   try {
     const body = {
       tenant_id: Number(form.tenant_id),
@@ -210,12 +214,17 @@ async function save() {
     }
     if (form.id) await api.updateKnowledgeBase(form.id, body)
     else await api.createKnowledgeBase(body)
-    noticePlayground.value = !form.id
-    notice.value = form.id ? '知识库已更新。' : 'created'
+    if (form.id) {
+      notice.value = ''
+      toast.success('知识库已更新。')
+    } else {
+      noticePlayground.value = true
+      notice.value = 'created'
+    }
     editing.value = false
     await load()
   } catch (e) {
-    error.value = e.message
+    toast.error(e)
   } finally {
     saving.value = false
   }
@@ -226,7 +235,7 @@ async function open(id, silent) {
   try {
     detail.value = await api.getKnowledgeBase(id)
   } catch (e) {
-    if (!silent) error.value = e.message
+    if (!silent) toast.error(e)
   }
 }
 
@@ -234,36 +243,44 @@ async function onFile(ev) {
   const file = ev.target.files && ev.target.files[0]
   ev.target.value = ''
   if (!file || !selected.value) return
-  error.value = ''
   try {
     await api.uploadKbDocument(selected.value, file)
-    noticePlayground.value = false
-    notice.value = '已上传，正在切片索引…'
+    toast.info('已上传，正在切片索引…')
     await open(selected.value)
     await load()
   } catch (e) {
-    error.value = e.message
+    toast.error(e)
   }
 }
 
 async function reindex(doc) {
   try {
     await api.reindexKbDocument(doc.id)
+    toast.info('已重新提交索引')
     await open(selected.value)
     await load()
   } catch (e) {
-    error.value = e.message
+    toast.error(e)
   }
 }
 
 async function removeDoc(doc) {
-  if (!confirm(`删除 ${doc.filename}？原文会从对象存储移除。`)) return
+  const ok = await askConfirm({
+    level: 'danger',
+    title: '删除知识库文档',
+    message: `删除文档「${doc.filename}」。`,
+    impact: ['原文会从对象存储移除', '不能撤销，需要时只能重新上传'],
+    expect: String(doc.filename),
+    confirmText: '确认删除',
+  })
+  if (!ok) return
   try {
     await api.deleteKbDocument(doc.id)
+    toast.success('已删除')
     await open(selected.value)
     await load()
   } catch (e) {
-    error.value = e.message
+    toast.error(e)
   }
 }
 
@@ -272,7 +289,7 @@ async function download(doc) {
     const data = await api.presignKbDocument(doc.id)
     window.open(data.url, '_blank')
   } catch (e) {
-    error.value = e.message
+    toast.error(e)
   }
 }
 

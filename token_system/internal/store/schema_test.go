@@ -582,6 +582,9 @@ func TestMixedBillingSettlementColumns(t *testing.T) {
 	if !strings.Contains(price, "bill_unit") {
 		t.Fatal("price_plan missing bill_unit")
 	}
+	if !strings.Contains(price, "effective_to") {
+		t.Fatal("price_plan missing effective_to")
+	}
 	task := tableDDL(schemaSQL, "media_task")
 	if task == "" {
 		t.Fatal("media_task missing")
@@ -696,4 +699,21 @@ func tableDDL(sql, name string) string {
 		return rest
 	}
 	return rest[:j]
+}
+
+// The paged console lists rely on these indexes (see migrate_paging.go); the
+// same list drives the migration, so schema.sql and ensurePagingIndexes agree.
+func TestPagingIndexesInSchema(t *testing.T) {
+	for _, ix := range pagingIndexes {
+		body := tableDDL(schemaSQL, ix.table)
+		if body == "" {
+			t.Fatalf("%s missing from schema.sql", ix.table)
+		}
+		if !strings.Contains(body, ix.name) {
+			t.Fatalf("%s missing %s", ix.table, ix.name)
+		}
+		if !strings.Contains(ix.ddl, ix.name) || !strings.Contains(ix.ddl, "ALTER TABLE "+ix.table+" ADD INDEX") {
+			t.Fatalf("migration DDL for %s.%s is inconsistent: %s", ix.table, ix.name, ix.ddl)
+		}
+	}
 }

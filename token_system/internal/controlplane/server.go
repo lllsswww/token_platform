@@ -1,6 +1,7 @@
 package controlplane
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -64,6 +65,7 @@ type Server struct {
 	Alerts               *observe.Alerts
 	Tracer               *observe.Tracer
 	KafkaLagAlert        int64
+	AlertRules           AlertThresholds // resource-side alert limits; zero fields use DefaultAlertThresholds
 	FailPolicy           string
 	RotateGrace          time.Duration
 	PendingAllowed       bool
@@ -94,6 +96,15 @@ type Server struct {
 	ReauthTTL time.Duration
 
 	reauthSwitch reauthSwitch
+
+	// resourceCache keeps the evaluated resource alerts for alertCacheTTL.
+	resourceCache resourceAlertCache
+	// resourceGather replaces the database reads of the resource rules (tests only).
+	resourceGather func(ctx context.Context) resourceFacts
+
+	// usageCache holds GET /usage/summary responses for a short time.
+	usageCache     *usageSummaryStore
+	usageCacheOnce sync.Once
 
 	clock     func() time.Time         // tests only; nil means time.Now
 	auditHook func(row store.AuditRow) // tests only; replaces the database write
@@ -235,6 +246,7 @@ func (s *Server) Engine() *gin.Engine {
 		priv.GET("/safety/hits", s.requireCap("safety.read"), s.listSafetyHits)
 
 		priv.GET("/usage", s.requireCap("usage.read"), s.listUsage)
+		priv.GET("/usage/summary", s.requireCap("usage.read"), s.usageSummary)
 		priv.GET("/usage/members", s.requireCap("usage.read"), s.listMemberUsage)
 		priv.GET("/usage/:request_id", s.requireCap("usage.read"), s.getUsage)
 
@@ -318,6 +330,7 @@ func (s *Server) Engine() *gin.Engine {
 		priv.POST("/compute/instances/:id/release", s.requireCap("compute.instance.write"), s.requirePlatformAudience(), s.releaseCompute)
 		priv.POST("/compute/sample", s.requireCap("compute.instance.write"), s.requirePlatformAudience(), s.sampleCompute)
 		priv.GET("/compute/inventory", s.requireCap("compute.pool.read"), s.getComputeInventory)
+		priv.GET("/compute/inventory/summary", s.requireCap("compute.pool.read"), s.requirePlatformAudience(), s.getComputeInventorySummary)
 		priv.POST("/compute/inventory", s.requireCap("compute.pool.write"), s.requirePlatformAudience(), s.applyComputeInventory)
 
 		priv.GET("/knowledge-bases", s.requireCap("kb.read"), s.listKnowledgeBases)
@@ -373,6 +386,7 @@ func (s *Server) Engine() *gin.Engine {
 		priv.PUT("/sku-mappings/:id", s.requireCap("bundle.write"), s.requirePlatformAudience(), s.updateSKUMapping)
 
 		priv.GET("/provisioning", s.requireCap("provisioning.read"), s.listProvisioning)
+		priv.GET("/provisioning/stats", s.requireCap("provisioning.read"), s.provisioningStats)
 		priv.GET("/provisioning/:id", s.requireCap("provisioning.read"), s.getProvisioning)
 		priv.POST("/provisioning/:id/retry", s.requireCap("provisioning.retry"), s.requirePlatformAudience(), s.retryProvisioning)
 		priv.POST("/provisioning/:id/release", s.requireCap("provisioning.release"), s.requireTenantAudience(), s.releaseProvisioning)
@@ -496,6 +510,10 @@ func (s *Server) toChannelDTO(ch store.Channel) channelDTO {
 }
 
 func (s *Server) listChannels(c *gin.Context) {
+	if p, paged := pageRequest(c); paged {
+		s.listChannelsPaged(c, p)
+		return
+	}
 	items, err := s.Store.ListChannels()
 	if err != nil {
 		fail(c, http.StatusInternalServerError, err.Error())
@@ -687,6 +705,10 @@ func (s *Server) deleteChannel(c *gin.Context) {
 }
 
 func (s *Server) listRoutes(c *gin.Context) {
+	if p, paged := pageRequest(c); paged {
+		s.listRoutesPaged(c, p)
+		return
+	}
 	items, err := s.Store.ListRoutes()
 	if err != nil {
 		fail(c, http.StatusInternalServerError, err.Error())

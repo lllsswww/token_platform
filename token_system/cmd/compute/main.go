@@ -56,6 +56,17 @@ func main() {
 		Reporter:  reporter,
 		Cluster:   "local",
 		Inventory: &inventory.DB{SQL: st.DB},
+
+		InventoryToken:       cfg.InventoryToken,
+		InventoryAllowUnauth: cfg.InventoryAllowUnauth,
+	}
+	switch {
+	case cfg.InventoryToken != "":
+		log.Printf("inventory endpoint /v1/inventory requires a bearer token")
+	case cfg.InventoryAllowUnauth:
+		log.Printf("WARNING: INVENTORY_ALLOW_UNAUTH=true and INVENTORY_TOKEN is empty: /v1/inventory accepts anonymous reports (development only)")
+	default:
+		log.Printf("INVENTORY_TOKEN is not set: /v1/inventory rejects every request (set INVENTORY_TOKEN, or INVENTORY_ALLOW_UNAUTH=true for local development)")
 	}
 	hs := &http.Server{
 		Addr:              cfg.ComputeAddr,

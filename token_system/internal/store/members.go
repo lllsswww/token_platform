@@ -616,6 +616,30 @@ func (s *Store) ListKYCReviews(status string) ([]KYCRecord, error) {
 	return out, rows.Err()
 }
 
+// KYCBacklog counts KYC applications waiting for a reviewer (submitted or
+// reviewing). Overdue is how many of them were created before the cut-off, and
+// Oldest is the creation time of the longest-waiting one (zero when none wait).
+type KYCBacklog struct {
+	Open    int
+	Overdue int
+	Oldest  time.Time
+}
+
+func (s *Store) KYCBacklog(overdueBefore time.Time) (KYCBacklog, error) {
+	var out KYCBacklog
+	var oldest sql.NullTime
+	err := s.DB.QueryRow(`
+		SELECT COUNT(*), IFNULL(SUM(created_at < ?), 0), MIN(created_at)
+		FROM kyc_record WHERE status IN ('submitted', 'reviewing')`, overdueBefore).Scan(&out.Open, &out.Overdue, &oldest)
+	if err != nil {
+		return KYCBacklog{}, err
+	}
+	if oldest.Valid {
+		out.Oldest = oldest.Time
+	}
+	return out, nil
+}
+
 func (s *Store) ReviewKYC(id int64, approve bool, reason string) (KYCRecord, error) {
 	tx, err := s.DB.Begin()
 	if err != nil {

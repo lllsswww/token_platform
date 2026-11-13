@@ -1,7 +1,6 @@
 <template>
   <section class="card">
     <div v-if="error" class="alert err">{{ error }}</div>
-    <div v-if="notice" class="alert ok">{{ notice }}</div>
 
     <div class="toolbar">
       <Can cap="iam.write">
@@ -70,10 +69,14 @@ import { api } from '../api'
 import { hasCap } from '../auth'
 import Can from '../components/Can.vue'
 import { hintFor } from '../role-hints'
+import { useConfirm } from '../composables/useConfirm'
+import { useToast } from '../composables/useToast'
+
+const { ask: askConfirm } = useConfirm()
+const toast = useToast()
 
 const items = ref([])
 const error = ref('')
-const notice = ref('')
 const editing = ref(false)
 const saving = ref(false)
 const canWrite = computed(() => hasCap('iam.write'))
@@ -85,7 +88,6 @@ async function load() {
 }
 
 function startCreate() {
-  notice.value = ''
   form.code = ''
   form.name = ''
   editing.value = true
@@ -93,30 +95,34 @@ function startCreate() {
 
 async function save() {
   saving.value = true
-  error.value = ''
-  notice.value = ''
   try {
     await api.createRole({ code: form.code, name: form.name, status: 'active' })
     editing.value = false
-    notice.value = '已创建，可到「能力映射」勾选能力码'
+    toast.success('已创建，可到「能力映射」勾选能力码')
     await load()
   } catch (e) {
-    error.value = e.message
+    toast.error(e)
   } finally {
     saving.value = false
   }
 }
 
 async function remove(item) {
-  if (!confirm(`删除角色「${item.code}」？`)) return
-  error.value = ''
-  notice.value = ''
+  const ok = await askConfirm({
+    level: 'danger',
+    title: '删除角色',
+    message: `删除角色「${item.code}」${item.name ? `（${item.name}）` : ''}。`,
+    impact: ['仍有账号持有该角色时不能删除', '该角色的能力映射会一并删除，不能撤销'],
+    expect: String(item.code),
+    confirmText: '确认删除',
+  })
+  if (!ok) return
   try {
     await api.deleteRole(item.id)
-    notice.value = '已删除'
+    toast.success('已删除')
     await load()
   } catch (e) {
-    error.value = e.message
+    toast.error(e)
   }
 }
 

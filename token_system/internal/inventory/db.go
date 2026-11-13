@@ -171,7 +171,7 @@ func (d *DB) upsertGPU(ctx context.Context, tx *sql.Tx, report Report) error {
 		}
 		uuid := strings.TrimSpace(row.UUID)
 		if uuid == "" {
-			return fmt.Errorf("%w: gpu device_uuid", ErrEmptyCluster)
+			return ErrEmptyDeviceUUID
 		}
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO cluster_gpu (cluster_ref, node_name, device_uuid, model, memory_gb, status, mig_profile, observed_at)

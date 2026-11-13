@@ -57,6 +57,7 @@ var (
 	ErrInvalidModel        = errors.New("public_model is required")
 	ErrInvalidRules        = errors.New("invalid price rules")
 	ErrInvalidFX           = errors.New("invalid exchange rate")
+	ErrInvalidWindow       = errors.New("价格有效期不合法")
 	ErrTestTopupDisabled   = errors.New("test topup is disabled; use recharge")
 )
 
@@ -238,8 +239,26 @@ type PricePlan struct {
 	Status        string
 	EffectiveFrom time.Time
 	HasEffective  bool
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
+	// EffectiveTo ends the validity window (exclusive). Unset means the price
+	// stays in force until it is retired or a newer version takes over.
+	EffectiveTo    time.Time
+	HasEffectiveTo bool
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
+}
+
+// InForce reports whether the plan prices requests made at `at`: published,
+// started, and not past its optional end.
+func (p PricePlan) InForce(at time.Time) bool {
+	if p.Status != PricePublished || !p.HasEffective || p.EffectiveFrom.After(at) {
+		return false
+	}
+	return !p.PastEnd(at)
+}
+
+// PastEnd reports whether the validity window has closed at `at`.
+func (p PricePlan) PastEnd(at time.Time) bool {
+	return p.HasEffectiveTo && !p.EffectiveTo.After(at)
 }
 
 type PricePlanDTO struct {
@@ -256,6 +275,7 @@ type PricePlanDTO struct {
 	Version       int             `json:"version"`
 	Status        string          `json:"status"`
 	EffectiveFrom string          `json:"effective_from,omitempty"`
+	EffectiveTo   string          `json:"effective_to,omitempty"`
 	CreatedAt     string          `json:"created_at"`
 	UpdatedAt     string          `json:"updated_at"`
 }
@@ -281,6 +301,9 @@ func (p PricePlan) ToDTO() PricePlanDTO {
 	dto.BillUnit = p.BillUnit
 	if p.HasEffective {
 		dto.EffectiveFrom = p.EffectiveFrom.Format(time.RFC3339Nano)
+	}
+	if p.HasEffectiveTo {
+		dto.EffectiveTo = p.EffectiveTo.Format(time.RFC3339Nano)
 	}
 	return dto
 }

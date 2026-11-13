@@ -65,39 +65,27 @@ func (s *Server) loadUserDTO(id int64) (userDTO, error) {
 	if err != nil {
 		return userDTO{}, err
 	}
-	roles, err := s.Store.ListUserRolesDetailed(id)
+	dtos, err := s.buildUserDTOs([]store.AdminUser{u})
 	if err != nil {
 		return userDTO{}, err
 	}
-	binds, err := s.Store.ListBindingsDetailed(id)
-	if err != nil {
-		return userDTO{}, err
-	}
-	source := "local"
-	if u.IdPID != nil {
-		if idp, err := s.Store.GetIdP(*u.IdPID); err == nil {
-			source = idp.Type
-		} else {
-			source = "oidc"
-		}
-	}
-	return toUserDTO(u, roles, binds, source), nil
+	return dtos[0], nil
 }
 
 func (s *Server) listUsers(c *gin.Context) {
+	if p, paged := pageRequest(c); paged {
+		s.listUsersPaged(c, p)
+		return
+	}
 	items, err := s.Store.ListAdminUsers()
 	if err != nil {
 		fail(c, http.StatusInternalServerError, err.Error())
 		return
 	}
-	out := make([]userDTO, 0, len(items))
-	for _, u := range items {
-		dto, err := s.loadUserDTO(u.ID)
-		if err != nil {
-			fail(c, http.StatusInternalServerError, err.Error())
-			return
-		}
-		out = append(out, dto)
+	out, err := s.buildUserDTOs(items)
+	if err != nil {
+		fail(c, http.StatusInternalServerError, err.Error())
+		return
 	}
 	c.JSON(http.StatusOK, gin.H{"items": out})
 }

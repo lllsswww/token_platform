@@ -16,6 +16,9 @@
         </span>
         <span v-if="audienceLabel(item.audience)" class="badge">{{ audienceLabel(item.audience) }}</span>
         <span v-if="!item.delivery_ready" class="badge warn">还不能交付</span>
+        <span v-if="manage" class="badge" :class="priceStatusTone(priceStatusOf(item))" data-price-status>
+          价格{{ priceStatusLabel(priceStatusOf(item)) }}
+        </span>
       </div>
     </header>
     <div class="sku-price">
@@ -44,6 +47,9 @@
           {{ orderLabel }}
         </button>
       </Can>
+      <Can v-if="manage" cap="price.read">
+        <button class="btn link" type="button" @click="emit('pricing', item)">定价</button>
+      </Can>
       <Can v-if="manage" cap="sku.write">
         <button class="btn link" type="button" @click="emit('edit', item)">编辑</button>
         <button class="btn link" type="button" @click="emit('toggle', item)">
@@ -60,6 +66,7 @@
 <script setup>
 import Can from './Can.vue'
 import { audienceLabel, billLabel, invPct, priceText, priceUnit, typeLabel } from '../catalog-util'
+import { priceStatusLabel, priceStatusOf, priceStatusTone } from '../sku-pricing'
 
 // One single-SKU card. `orderBlock` is the reason the SKU cannot be ordered
 // ('' = it can); `manage` shows the shelf-management actions (console only).
@@ -71,5 +78,5 @@ defineProps({
   orderLabel: { type: String, default: '下单开通' },
   manage: { type: Boolean, default: false },
 })
-const emit = defineEmits(['order', 'edit', 'toggle', 'remove'])
+const emit = defineEmits(['order', 'edit', 'toggle', 'remove', 'pricing'])
 </script>

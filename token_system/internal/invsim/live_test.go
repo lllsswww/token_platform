@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -15,9 +14,11 @@ import (
 	"token_system/internal/compute"
 	"token_system/internal/inventory"
 	"token_system/internal/store"
+	"token_system/internal/testdb"
 )
 
-// Needs a MySQL server and a throwaway database:
+// Needs a MySQL server. The database name in the DSN is only a prefix:
+// internal/testdb creates a fresh database for the test and drops it afterwards.
 //
 //	MYSQL_DSN='root:token@tcp(127.0.0.1:13307)/invsim_live?parseTime=true&multiStatements=true'
 //	go test -tags live ./internal/invsim -run Live -v
@@ -25,13 +26,9 @@ import (
 // It runs the real compute HTTP handler and inventory.DB behind httptest and
 // drives them with the simulator.
 func TestLiveSimulatorAgainstComputeHandler(t *testing.T) {
-	dsn := os.Getenv("MYSQL_DSN")
-	if dsn == "" {
-		t.Skip("MYSQL_DSN not set")
-	}
-	st, err := store.Open(dsn)
+	st, err := store.Open(testdb.MySQL(t))
 	if err != nil {
-		t.Skip(err.Error())
+		t.Fatal(err)
 	}
 	defer st.Close()
 	if err := st.Migrate(); err != nil {
@@ -43,21 +40,38 @@ func TestLiveSimulatorAgainstComputeHandler(t *testing.T) {
 		}
 	}
 
-	api := &compute.HTTPAPI{Cluster: "local", Inventory: &inventory.DB{SQL: st.DB}}
+	const token = "live-inventory-token"
+	api := &compute.HTTPAPI{Cluster: "local", Inventory: &inventory.DB{SQL: st.DB}, InventoryToken: token}
 	srv := httptest.NewServer(api.Mux())
 	defer srv.Close()
 
 	cfg := mustParse(t, sampleYAML)
 	cfg.URL = srv.URL + "/v1/inventory"
-	pusher := &Pusher{URL: cfg.URL}
+	pusher := &Pusher{URL: cfg.URL, Token: token}
 	ctx := context.Background()
 
-	snapshot := func() inventory.Snapshot {
+	authed := func(method, body string) *http.Response {
 		t.Helper()
-		resp, err := http.Get(cfg.URL)
+		req, err := http.NewRequest(method, cfg.URL, strings.NewReader(body))
 		if err != nil {
 			t.Fatal(err)
 		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+
+	// 0. The endpoint refuses a simulator without the token.
+	if err := (&Pusher{URL: cfg.URL}).Push(ctx, cfg, nil); err == nil || !strings.Contains(err.Error(), "401") {
+		t.Fatalf("push without token must be rejected with 401, got %v", err)
+	}
+
+	snapshot := func() inventory.Snapshot {
+		t.Helper()
+		resp := authed(http.MethodGet, "")
 		defer resp.Body.Close()
 		var s inventory.Snapshot
 		if err := json.NewDecoder(resp.Body).Decode(&s); err != nil {
@@ -122,11 +136,7 @@ func TestLiveSimulatorAgainstComputeHandler(t *testing.T) {
 	}
 
 	// ... while the mistake the design avoids (an empty array) does.
-	resp, err := http.Post(cfg.URL, "application/json", strings.NewReader(`{"cluster_ref":"sim-a","storage":[]}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp.Body.Close()
+	authed(http.MethodPost, `{"cluster_ref":"sim-a","storage":[]}`).Body.Close()
 	if got, ok := storageOf(snapshot()); !ok || got.Reachable {
 		t.Fatalf("control case: an empty storage array should mark targets unreachable: ok=%v %+v", ok, got)
 	}

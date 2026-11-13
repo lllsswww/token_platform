@@ -99,6 +99,15 @@ type Conf struct {
 	ReauthTTL                  time.Duration
 	ReauthEnforce              bool
 	CPAllowedOrigins           string
+	InventoryToken             string
+	InventoryAllowUnauth       bool
+	// Resource-side alert thresholds (batch 2C). All have defaults; see
+	// controlplane.AlertThresholds for what each one drives.
+	AlertProvisioningStuck time.Duration
+	CapacityAlertPct       int
+	InventoryStaleAlert    time.Duration
+	InventoryLowSellable   int
+	KYCBacklogAlert        time.Duration
 }
 
 func Load() Conf {
@@ -193,6 +202,13 @@ func Load() Conf {
 		ReauthTTL:                  duration("REAUTH_TTL", 5*time.Minute),
 		ReauthEnforce:              boolEnv("REAUTH_ENFORCE", false),
 		CPAllowedOrigins:           env("CP_ALLOWED_ORIGINS", "http://127.0.0.1:5173,http://localhost:5173"),
+		InventoryToken:             strings.TrimSpace(env("INVENTORY_TOKEN", "")),
+		InventoryAllowUnauth:       boolEnv("INVENTORY_ALLOW_UNAUTH", false),
+		AlertProvisioningStuck:     duration("ALERT_PROVISIONING_STUCK", 15*time.Minute),
+		CapacityAlertPct:           intEnv("CAPACITY_ALERT_PCT", 90),
+		InventoryStaleAlert:        duration("INVENTORY_STALE_ALERT", 2*time.Minute),
+		InventoryLowSellable:       intEnv("INVENTORY_LOW_SELLABLE_PCT", 10),
+		KYCBacklogAlert:            duration("KYC_BACKLOG_ALERT", 24*time.Hour),
 	}
 }
 

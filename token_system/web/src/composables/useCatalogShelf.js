@@ -1,6 +1,7 @@
 import { computed, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { SKU_TYPES, normalizeView } from '../catalog-util'
+import { priceStatusOf } from '../sku-pricing'
 
 // What is on the shelf right now: the selected tab (kept in `?view=`), the
 // search box, the on-sale/off-sale filter (console only), and the SKUs and
@@ -13,6 +14,8 @@ export function useCatalogShelf(data, surface) {
   const view = ref(normalizeView(route.query.view))
   const keyword = ref('')
   const shelfFilter = ref('on_sale')
+  // price status filter of the console toolbar; '' = every status
+  const priceFilter = ref('')
 
   function setView(next) {
     if (next !== view.value) view.value = next
@@ -57,6 +60,7 @@ export function useCatalogShelf(data, surface) {
   const shelfBundles = computed(() => data.bundles.filter(bundleInShelf))
   const filteredSkus = computed(() => shelfSkus.value.filter((item) => {
     if (skuViewType.value && item.resource_type !== skuViewType.value) return false
+    if (priceFilter.value && priceStatusOf(item) !== priceFilter.value) return false
     return matchesKeyword([item.name, item.sku_code])
   }))
   const filteredBundles = computed(() => shelfBundles.value.filter((item) => {
@@ -99,18 +103,23 @@ export function useCatalogShelf(data, surface) {
     return surface.bundleEmpty(shelfFilter.value)
   })
   const skuEmpty = computed(() => {
-    if (keyword.value.trim() || skuViewType.value) return '没有符合条件的单品。'
+    if (keyword.value.trim() || skuViewType.value || priceFilter.value) return '没有符合条件的单品。'
     return surface.skuEmpty(shelfFilter.value)
   })
 
   function skuCount(type) {
     return shelfSkus.value.filter((item) => item.resource_type === type).length
   }
+  // how many SKUs on the shelf (on/off-sale filter applied) have this price status
+  function priceCount(status) {
+    return shelfSkus.value.filter((item) => priceStatusOf(item) === status).length
+  }
 
   return reactive({
     view,
     keyword,
     shelfFilter,
+    priceFilter,
     setView,
     bundleTabOn,
     showCompose,
@@ -132,5 +141,6 @@ export function useCatalogShelf(data, surface) {
     bundleEmpty,
     skuEmpty,
     skuCount,
+    priceCount,
   })
 }

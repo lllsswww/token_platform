@@ -91,7 +91,8 @@ CREATE TABLE IF NOT EXISTS tenant (
   kyc_status VARCHAR(16) NOT NULL DEFAULT 'none',
   fail_charge_policy VARCHAR(16) NOT NULL DEFAULT 'waive',
   created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
-  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3)
+  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  INDEX idx_tenant_name (name)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE IF NOT EXISTS token (
@@ -486,6 +487,7 @@ CREATE TABLE IF NOT EXISTS price_plan (
   version INT NOT NULL,
   status VARCHAR(16) NOT NULL DEFAULT 'draft', -- draft / published / retired
   effective_from DATETIME(3) NULL,
+  effective_to DATETIME(3) NULL, -- optional end of validity (exclusive); NULL = until retired
   created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
   UNIQUE KEY uk_price_plan_model_tenant_version (public_model, tenant_key, version),
@@ -717,6 +719,7 @@ CREATE TABLE IF NOT EXISTS recon_ticket (
   close_reason VARCHAR(255) NULL,
   INDEX idx_recon_ticket_bill (bill_no, status),
   INDEX idx_recon_ticket_tenant (tenant_id, status),
+  INDEX idx_recon_ticket_created (created_at),
   CONSTRAINT fk_recon_ticket_bill FOREIGN KEY (bill_no) REFERENCES billing_record (bill_no),
   CONSTRAINT fk_recon_ticket_tenant FOREIGN KEY (tenant_id) REFERENCES tenant (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
@@ -786,6 +789,7 @@ CREATE TABLE IF NOT EXISTS compute_instance (
   INDEX idx_compute_instance_pool (pool_id, status),
   INDEX idx_compute_instance_model (model, status),
   INDEX idx_compute_instance_last_active (status, last_active_at),
+  INDEX idx_compute_instance_created (created_at, instance_id),
   CONSTRAINT fk_compute_instance_pool FOREIGN KEY (pool_id) REFERENCES compute_pool (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 

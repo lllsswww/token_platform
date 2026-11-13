@@ -2,6 +2,7 @@ package controlplane
 
 import (
 	"errors"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -25,6 +26,12 @@ type poolDTO struct {
 	IdleTTLSec int    `json:"idle_ttl_sec"`
 	Status     string `json:"status"`
 	NodeReady  bool   `json:"node_ready"`
+	// Reported is true when GPU cards of this pool's cluster and model have
+	// ever been reported. Such a pool's capacity is overwritten by every GPU
+	// report (inventory reconcilePools), so a hand-typed capacity does not stick.
+	// ReportedAt is the newest observation time (RFC3339, UTC).
+	Reported   bool   `json:"reported"`
+	ReportedAt string `json:"reported_at,omitempty"`
 	CreatedAt  string `json:"created_at"`
 	UpdatedAt  string `json:"updated_at"`
 }
@@ -53,17 +60,46 @@ type poolWrite struct {
 }
 
 func (s *Server) listComputePools(c *gin.Context) {
+	if p, paged := pageRequest(c); paged {
+		s.listComputePoolsPaged(c, p)
+		return
+	}
 	items, err := s.Store.ListComputePools()
 	if err != nil {
 		fail(c, http.StatusInternalServerError, err.Error())
 		return
 	}
 	ready := s.computeReady(c)
+	cover := s.gpuCoverage(c)
 	out := make([]poolDTO, 0, len(items))
 	for _, p := range items {
-		out = append(out, toPoolDTO(p, ready))
+		out = append(out, withCoverage(toPoolDTO(p, ready), cover))
 	}
 	c.JSON(http.StatusOK, gin.H{"items": out, "node_ready": ready})
+}
+
+// gpuCoverage loads which (cluster, model) pairs have GPU reports. A failure
+// is logged and treated as "none reported": listing pools must keep working
+// when the inventory tables cannot be read.
+func (s *Server) gpuCoverage(c *gin.Context) map[string]time.Time {
+	book := s.inventoryBook()
+	if book == nil {
+		return nil
+	}
+	cover, err := book.GPUCoverage(c.Request.Context())
+	if err != nil {
+		log.Printf("compute pools: gpu coverage unavailable request_id=%s: %v", requestID(c), err)
+		return nil
+	}
+	return cover
+}
+
+func withCoverage(d poolDTO, cover map[string]time.Time) poolDTO {
+	if at, ok := cover[inventory.CoverageKey(d.ClusterRef, d.GPUType)]; ok {
+		d.Reported = true
+		d.ReportedAt = at.UTC().Format(time.RFC3339)
+	}
+	return d
 }
 
 func (s *Server) createComputePool(c *gin.Context) {
@@ -93,7 +129,7 @@ func (s *Server) createComputePool(c *gin.Context) {
 		fail(c, http.StatusInternalServerError, err.Error())
 		return
 	}
-	c.JSON(http.StatusCreated, toPoolDTO(p, s.computeReady(c)))
+	c.JSON(http.StatusCreated, withCoverage(toPoolDTO(p, s.computeReady(c)), s.gpuCoverage(c)))
 }
 
 func (s *Server) updateComputePool(c *gin.Context) {
@@ -132,7 +168,7 @@ func (s *Server) updateComputePool(c *gin.Context) {
 		fail(c, http.StatusInternalServerError, err.Error())
 		return
 	}
-	c.JSON(http.StatusOK, toPoolDTO(p, s.computeReady(c)))
+	c.JSON(http.StatusOK, withCoverage(toPoolDTO(p, s.computeReady(c)), s.gpuCoverage(c)))
 }
 
 func (s *Server) listComputeInstances(c *gin.Context) {
@@ -147,6 +183,10 @@ func (s *Server) listComputeInstances(c *gin.Context) {
 			return
 		}
 		q.PoolID = id
+	}
+	if p, paged := pageRequest(c); paged {
+		s.listComputeInstancesPaged(c, p, q)
+		return
 	}
 	items, err := s.Store.ListComputeInstances(q)
 	if err != nil {
@@ -315,6 +355,23 @@ func (s *Server) getComputeInventory(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, snap)
+}
+
+// getComputeInventorySummary returns the sellable view of the reported
+// inventory: per target, the physical free amount, open holds, watermark and
+// what is still sellable, plus freshness and GPU counts by node.
+func (s *Server) getComputeInventorySummary(c *gin.Context) {
+	book := s.inventoryBook()
+	if book == nil {
+		failCode(c, http.StatusServiceUnavailable, "inventory is not configured", "INVENTORY_NOT_CONFIGURED")
+		return
+	}
+	sum, err := book.Summary(c.Request.Context())
+	if err != nil {
+		fail(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	c.JSON(http.StatusOK, sum)
 }
 
 func (s *Server) applyComputeInventory(c *gin.Context) {

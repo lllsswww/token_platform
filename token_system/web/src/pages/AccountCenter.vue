@@ -1,7 +1,6 @@
 <template>
   <section class="card ac-page">
     <div v-if="error" class="alert err">{{ error }}</div>
-    <div v-if="notice" class="alert ok">{{ notice }}</div>
 
     <div class="ac-charts">
       <article v-if="showAccounts" class="ac-chart" :class="{ on: section === 'accounts' }" tabindex="0" role="button" @click="openSection('accounts', true)" @keydown.enter="openSection('accounts', true)">
@@ -432,6 +431,11 @@ import SearchSelect from '../components/SearchSelect.vue'
 import { tokenOptions } from '../select-options'
 import { accountKindLabel, portalRoleLabel } from '../role-hints'
 import Usage from './Usage.vue'
+import { useConfirm } from '../composables/useConfirm'
+import { useToast } from '../composables/useToast'
+
+const { ask: askConfirm } = useConfirm()
+const toast = useToast()
 
 const RING = 2 * Math.PI * 46
 const route = useRoute()
@@ -445,7 +449,6 @@ const budgets = ref([])
 const tenants = ref([])
 const tokens = ref([])
 const error = ref('')
-const notice = ref('')
 const saving = ref(false)
 const section = ref('')
 const showCreate = ref(false)
@@ -676,7 +679,6 @@ function onQuotaScopeChange() {
   if (quotaForm.scope === 'token' && tokens.value[0]) quotaForm.scope_id = tokens.value[0].id
 }
 function startQuotaCreate() {
-  notice.value = ''
   budgetEditing.value = false
   Object.assign(quotaForm, emptyQuota())
   onQuotaScopeChange()
@@ -684,7 +686,6 @@ function startQuotaCreate() {
   openSection('quotas')
 }
 function startQuotaEdit(item) {
-  notice.value = ''
   budgetEditing.value = false
   Object.assign(quotaForm, {
     id: item.id,
@@ -697,8 +698,6 @@ function startQuotaEdit(item) {
 }
 async function saveQuota() {
   saving.value = true
-  error.value = ''
-  notice.value = ''
   try {
     const body = {
       scope: quotaForm.scope,
@@ -710,23 +709,31 @@ async function saveQuota() {
     if (quotaForm.id) await api.updateQuota(quotaForm.id, body)
     else await api.createQuota(body)
     quotaEditing.value = false
-    notice.value = '已保存，约 2 秒内对新请求生效'
+    toast.success('已保存，约 2 秒内对新请求生效')
     await load()
   } catch (e) {
-    error.value = e.message
+    toast.error(e)
   } finally {
     saving.value = false
   }
 }
 async function removeQuota(item) {
-  if (!confirm(`删除「${item.scope_name}」的月配额？`)) return
-  error.value = ''
+  const label = String(item.scope_name || item.scope_id)
+  const ok = await askConfirm({
+    level: 'danger',
+    title: '删除月配额',
+    message: `删除「${label}」的月配额。`,
+    impact: ['删除后该对象不再受这条月配额限制', '不能撤销，需要时只能重新创建'],
+    expect: label,
+    confirmText: '确认删除',
+  })
+  if (!ok) return
   try {
     await api.deleteQuota(item.id)
-    notice.value = '已删除'
+    toast.success('已删除')
     await load()
   } catch (e) {
-    error.value = e.message
+    toast.error(e)
   }
 }
 
@@ -739,7 +746,6 @@ function onBudgetScopeChange() {
   else if (tenants.value[0]) budgetForm.tenant_id = tenants.value[0].id
 }
 function startBudgetCreate() {
-  notice.value = ''
   quotaEditing.value = false
   Object.assign(budgetForm, emptyBudget())
   onBudgetScopeChange()
@@ -747,7 +753,6 @@ function startBudgetCreate() {
   openSection('budgets')
 }
 function startBudgetEdit(item) {
-  notice.value = ''
   quotaEditing.value = false
   Object.assign(budgetForm, {
     id: item.id,
@@ -762,8 +767,6 @@ function startBudgetEdit(item) {
 }
 async function saveBudget() {
   saving.value = true
-  error.value = ''
-  notice.value = ''
   try {
     const body = {
       scope: budgetForm.scope,
@@ -778,28 +781,35 @@ async function saveBudget() {
     if (budgetForm.id) await api.updateSpendBudget(budgetForm.id, body)
     else await api.createSpendBudget(body)
     budgetEditing.value = false
-    notice.value = '已保存'
+    toast.success('已保存')
     await load()
   } catch (e) {
-    error.value = e.message
+    toast.error(e)
   } finally {
     saving.value = false
   }
 }
 async function removeBudget(item) {
-  if (!confirm(`删除「${item.scope_name || item.scope_id}」的月消费预算？`)) return
-  error.value = ''
+  const label = String(item.scope_name || item.scope_id)
+  const ok = await askConfirm({
+    level: 'danger',
+    title: '删除月消费预算',
+    message: `删除「${label}」的月消费预算。`,
+    impact: ['删除后该对象不再受这条预算限制', '不能撤销，需要时只能重新创建'],
+    expect: label,
+    confirmText: '确认删除',
+  })
+  if (!ok) return
   try {
     await api.deleteSpendBudget(item.id)
-    notice.value = '已删除'
+    toast.success('已删除')
     await load()
   } catch (e) {
-    error.value = e.message
+    toast.error(e)
   }
 }
 
 function openMemberBudget(row) {
-  error.value = ''
   quotaEditing.value = false
   budgetEditing.value = false
   budgetTarget.value = row
@@ -812,12 +822,11 @@ function openMemberBudget(row) {
 }
 async function createSub() {
   saving.value = true
-  error.value = ''
-  notice.value = ''
   try {
     const data = await api.createSubAccount({ display_name: subName.value, phone: subPhone.value })
     const phone = data.phone || subPhone.value
-    notice.value = `请让员工打开客户门户，用手机号 ${phone} 和初始密码 123456 登录，首次登录必须修改。`
+    // stays on screen until closed: the operator has to pass the initial password on
+    toast.success(`请让员工打开客户门户，用手机号 ${phone} 和初始密码 123456 登录，首次登录必须修改。`, { timeout: 0 })
     const createdId = data.user_id
     subName.value = ''
     subPhone.value = ''
@@ -826,51 +835,51 @@ async function createSub() {
     const created = members.value.find((m) => m.user_id === createdId)
     if (created && canBudget.value) openMemberBudget(created)
   } catch (e) {
-    if (e.code === 'PHONE_TAKEN') error.value = '这个手机号已有账号，请改用邀请员工'
-    else if (e.code === 'SUB_ACCOUNT_DENIED') error.value = '个人主账号不能创建子账号'
-    else if (e.code === 'MAIN_ACCOUNT_REQUIRED') error.value = '只有主账号可以创建子账号'
-    else if (e.message === 'display_name is too long') error.value = '显示名不能超过 128 个字'
-    else if (e.message === 'display_name is required') error.value = '请填写显示名'
-    else if (e.message === 'invalid phone') error.value = '请填写有效的 11 位手机号'
-    else error.value = e.message
+    if (e.code === 'PHONE_TAKEN') toast.error('这个手机号已有账号，请改用邀请员工')
+    else if (e.code === 'SUB_ACCOUNT_DENIED') toast.error('个人主账号不能创建子账号')
+    else if (e.code === 'MAIN_ACCOUNT_REQUIRED') toast.error('只有主账号可以创建子账号')
+    else if (e.message === 'display_name is too long') toast.error('显示名不能超过 128 个字')
+    else if (e.message === 'display_name is required') toast.error('请填写显示名')
+    else if (e.message === 'invalid phone') toast.error('请填写有效的 11 位手机号')
+    else toast.error(e)
   } finally {
     saving.value = false
   }
 }
 async function invite() {
   saving.value = true
-  error.value = ''
-  notice.value = ''
   try {
     await api.inviteMember({ phone: invitePhone.value.trim() })
-    notice.value = '邀请已发给该手机号，对方在通知里选择是否加入。'
+    toast.success('邀请已发给该手机号，对方在通知里选择是否加入。')
     invitePhone.value = ''
     showInvite.value = false
     await load()
   } catch (e) {
-    error.value = inviteError(e)
+    const known = inviteError(e)
+    if (known === e.message) toast.error(e)
+    else toast.error(known)
   } finally {
     saving.value = false
   }
 }
 async function addDomain() {
   saving.value = true
-  error.value = ''
-  notice.value = ''
   try {
     if (domainToken.value) {
       await api.verifyEmailDomain(domainToken.value.trim())
       domainToken.value = ''
-      notice.value = '邮箱域已验证'
+      toast.success('邮箱域已验证')
       await load()
       return
     }
     const data = await api.createEmailDomain({ domain: domain.value })
     if (data.verify_token) domainToken.value = data.verify_token
-    notice.value = data.verify_token ? '请提交验证码完成域名验证' : '已登记，请完成验证'
+    toast.success(data.verify_token ? '请提交验证码完成域名验证' : '已登记，请完成验证')
     await load()
   } catch (e) {
-    error.value = e.code === 'KYC_REQUIRED' ? '企业认证通过后才能开放邮箱域' : (e.code === 'DOMAIN_CONFLICT' ? '这个域名已被其他企业使用' : e.message)
+    if (e.code === 'KYC_REQUIRED') toast.error('企业认证通过后才能开放邮箱域')
+    else if (e.code === 'DOMAIN_CONFLICT') toast.error('这个域名已被其他企业使用')
+    else toast.error(e)
   } finally {
     saving.value = false
   }
@@ -878,8 +887,6 @@ async function addDomain() {
 async function saveMemberBudget() {
   if (!budgetTarget.value) return
   saving.value = true
-  error.value = ''
-  notice.value = ''
   try {
     const body = {
       scope: 'member',
@@ -893,66 +900,82 @@ async function saveMemberBudget() {
     if (budgetTarget.value.budget_id) await api.updateSpendBudget(budgetTarget.value.budget_id, body)
     else await api.createSpendBudget(body)
     const name = budgetTarget.value.display_name || budgetTarget.value.phone || budgetTarget.value.email
-    notice.value = `已保存 ${name} 的本月上限`
+    toast.success(`已保存 ${name} 的本月上限`)
     budgetTarget.value = null
     await load()
   } catch (e) {
-    if (e.message === 'same tenant, scope and period already exists') error.value = '这个成员本月已经有上限，请刷新后再改'
-    else if (e.message === 'limit_amount must be a positive decimal') error.value = '请填写大于 0 的金额'
-    else if (e.message === 'member does not belong to tenant') error.value = '这个成员不在当前企业里'
-    else error.value = e.message
+    if (e.message === 'same tenant, scope and period already exists') toast.error('这个成员本月已经有上限，请刷新后再改')
+    else if (e.message === 'limit_amount must be a positive decimal') toast.error('请填写大于 0 的金额')
+    else if (e.message === 'member does not belong to tenant') toast.error('这个成员不在当前企业里')
+    else toast.error(e)
   } finally {
     saving.value = false
   }
 }
 async function removeSub(row) {
   const name = row.display_name || row.phone || '该子账号'
-  if (!confirm(`删除「${name}」？只有还没完成首次改密的子账号可以删除，手机号会释放，未吊销的 Key 会一并吊销。`)) return
-  error.value = ''
-  notice.value = ''
+  const ok = await askConfirm({
+    level: 'danger',
+    title: '删除子账号',
+    message: `删除「${name}」。`,
+    impact: ['只有还没完成首次改密的子账号可以删除', '手机号会释放', '未吊销的 Key 会一并吊销，不能恢复'],
+    expect: name,
+    confirmText: '确认删除',
+  })
+  if (!ok) return
   try {
     await api.deleteSubAccount(row.user_id)
-    notice.value = '已删除，可以用正确的手机号重新创建'
+    toast.success('已删除，可以用正确的手机号重新创建')
     if (budgetTarget.value?.user_id === row.user_id) budgetTarget.value = null
     await load()
   } catch (e) {
-    if (e.code === 'SUB_ACCOUNT_DELETE_DENIED') error.value = '只有还没完成首次改密的子账号可以删除'
-    else if (e.code === 'MAIN_ACCOUNT_REQUIRED') error.value = '只有主账号可以删除'
-    else error.value = e.message
+    if (e.code === 'SUB_ACCOUNT_DELETE_DENIED') toast.error('只有还没完成首次改密的子账号可以删除')
+    else if (e.code === 'MAIN_ACCOUNT_REQUIRED') toast.error('只有主账号可以删除')
+    else toast.error(e)
   }
 }
 async function revokeInvite(item) {
-  if (!confirm('撤销后对方不能再选择是否加入，确定？')) return
-  error.value = ''
-  notice.value = ''
+  const ok = await askConfirm({
+    level: 'caution',
+    title: '撤销邀请',
+    message: `撤销对「${inviteLabel(item)}」的邀请。`,
+    impact: ['撤销后对方不能再选择是否加入', '需要时可以重新发起邀请'],
+    confirmText: '确认撤销',
+  })
+  if (!ok) return
   try {
     await api.revokeInvite(item.id)
-    notice.value = '邀请已撤销'
+    toast.success('邀请已撤销')
     await load()
   } catch (e) {
-    error.value = e.message
+    toast.error(e)
   }
 }
 async function setStatus(row, status) {
-  error.value = ''
-  notice.value = ''
   if (status === 'disabled') {
     const name = row.display_name || row.phone || row.email
-    if (!confirm(`停用「${name}」？未吊销的 API Key 会被冻结，成员月上限会停用。之后启用账号不会自动恢复这两项。`)) return
+    const ok = await askConfirm({
+      level: 'caution',
+      title: '停用成员账号',
+      message: `停用「${name}」。`,
+      impact: ['未吊销的 API Key 会被冻结', '成员月上限会停用', '之后启用账号不会自动恢复这两项'],
+      confirmText: '确认停用',
+    })
+    if (!ok) return
   }
   try {
     const data = await api.setMemberStatus(row.user_id, { status })
     if (status === 'disabled') {
-      notice.value = `已停用。冻结了 ${data.frozen_keys || 0} 把 Key，停用了 ${data.budgets_disabled || 0} 条成员预算。`
+      toast.success(`已停用。冻结了 ${data.frozen_keys || 0} 把 Key，停用了 ${data.budgets_disabled || 0} 条成员预算。`)
     } else if ((data.frozen_keys_remaining || 0) > 0 || (data.budgets_disabled_remaining || 0) > 0) {
-      notice.value = `已启用。仍有 ${data.frozen_keys_remaining || 0} 把 Key 处于冻结，${data.budgets_disabled_remaining || 0} 条预算处于停用，不会自动恢复。`
+      toast.success(`已启用。仍有 ${data.frozen_keys_remaining || 0} 把 Key 处于冻结，${data.budgets_disabled_remaining || 0} 条预算处于停用，不会自动恢复。`)
     } else {
-      notice.value = '已启用'
+      toast.success('已启用')
     }
     if (budgetTarget.value?.user_id === row.user_id) budgetTarget.value = null
     await load()
   } catch (e) {
-    error.value = e.message
+    toast.error(e)
   }
 }
 

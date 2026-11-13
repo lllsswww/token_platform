@@ -30,58 +30,6 @@ export function shortTime(iso) {
   return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
 }
 
-function dayKey(d) {
-  const pad = (n) => String(n).padStart(2, '0')
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
-}
-
-export function fillDays(items, valueOf, days = 7) {
-  const buckets = []
-  const now = new Date()
-  for (let i = days - 1; i >= 0; i--) {
-    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i)
-    buckets.push({
-      key: dayKey(d),
-      label: `${d.getMonth() + 1}/${d.getDate()}`,
-      value: 0,
-    })
-  }
-  const index = new Map(buckets.map((b, i) => [b.key, i]))
-  for (const item of items || []) {
-    const t = new Date(item.created_at || 0)
-    if (Number.isNaN(t.getTime())) continue
-    const i = index.get(dayKey(t))
-    if (i == null) continue
-    buckets[i].value += Number(valueOf(item)) || 0
-  }
-  return buckets
-}
-
-export function topGroups(items, keyOf, valueOf, n = 5) {
-  const map = new Map()
-  for (const item of items || []) {
-    const key = keyOf(item) || '未命名'
-    map.set(key, (map.get(key) || 0) + (Number(valueOf(item)) || 0))
-  }
-  return [...map.entries()]
-    .map(([label, value]) => ({ label, value }))
-    .sort((a, b) => b.value - a.value)
-    .slice(0, n)
-}
-
-export function usageQuery(days, pageSize = 100) {
-  const to = new Date()
-  const from = new Date(to.getTime() - days * 24 * 3600 * 1000)
-  const q = new URLSearchParams()
-  q.set('page', '1')
-  q.set('page_size', String(pageSize))
-  q.set('from', from.toISOString())
-  q.set('to', to.toISOString())
-  // Dashboard charts / KPIs only count billable successful calls.
-  q.set('success_only', '1')
-  return q.toString()
-}
-
 export function monthUsageQuery() {
   const to = new Date()
   const from = new Date(to.getFullYear(), to.getMonth(), 1)

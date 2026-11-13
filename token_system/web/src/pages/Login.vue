@@ -260,6 +260,7 @@ import { computed, defineComponent, h, onMounted, onUnmounted, ref, watch } from
 import { useRoute, useRouter } from 'vue-router'
 import { api } from '../api'
 import { applyIdentity } from '../auth'
+import { reasonText } from '../session-reason'
 import { menuVisible, pageByPath } from '../ui-registry'
 
 const ArrowIcon = defineComponent({
@@ -639,6 +640,9 @@ function applyQuery() {
     error.value = '账号已停用，请联系主账号启用'
     errorCode.value = 'ACCOUNT_DISABLED'
   }
+  // why the session ended (batch 2D): refresh / expired / idle / other_tab
+  const why = reasonText(route.query.reason)
+  if (why && !error.value) notice.value = why
   if (route.query.notice === 'updated') {
     notice.value = '密码已更新，请用新密码登录'
   }

@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"token_system/internal/catalog"
 
@@ -393,9 +394,21 @@ func (s *Server) listProvisioning(c *gin.Context) {
 	}
 	f := catalog.ListFilter{
 		Status: strings.TrimSpace(c.Query("status")),
+		Query:  strings.TrimSpace(c.Query("q")),
 	}
 	f.Page, _ = strconv.Atoi(c.Query("page"))
 	f.PageSize, _ = strconv.Atoi(c.Query("page_size"))
+	var ok bool
+	if f.From, ok = parseJobTime(c, "from", false); !ok {
+		return
+	}
+	if f.To, ok = parseJobTime(c, "to", true); !ok {
+		return
+	}
+	if !f.From.IsZero() && !f.To.IsZero() && !f.To.After(f.From) {
+		failCode(c, http.StatusBadRequest, "结束时间必须晚于开始时间", "INVALID_FILTER")
+		return
+	}
 	if id, scoped := s.scopeTenantID(c); scoped {
 		f.TenantID = id
 	} else if raw := c.Query("tenant_id"); raw != "" {
@@ -413,7 +426,56 @@ func (s *Server) listProvisioning(c *gin.Context) {
 	for _, it := range items {
 		out = append(out, it.ToDTO())
 	}
-	c.JSON(http.StatusOK, gin.H{"items": out, "total": total})
+	pageSize, _ := f.LimitOffset()
+	page := f.Page
+	if page < 1 {
+		page = 1
+	}
+	c.JSON(http.StatusOK, gin.H{"items": out, "total": total, "page": page, "page_size": pageSize})
+}
+
+// parseJobTime reads an optional time filter. It takes RFC 3339 or a plain
+// date (server local time); an upper bound given as a date covers that whole
+// day. A value that does not parse is a 400, never silently ignored.
+func parseJobTime(c *gin.Context, key string, upper bool) (time.Time, bool) {
+	raw := strings.TrimSpace(c.Query(key))
+	if raw == "" {
+		return time.Time{}, true
+	}
+	if t, err := time.Parse(time.RFC3339, raw); err == nil {
+		return t, true
+	}
+	if d, err := time.ParseInLocation("2006-01-02", raw, time.Local); err == nil {
+		if upper {
+			d = d.AddDate(0, 0, 1)
+		}
+		return d, true
+	}
+	failCode(c, http.StatusBadRequest, "时间格式不正确："+key, "INVALID_FILTER")
+	return time.Time{}, false
+}
+
+// provisioningStats counts jobs per status over everything the caller may see:
+// the whole table for the platform, the own tenant for a tenant session.
+func (s *Server) provisioningStats(c *gin.Context) {
+	cat := s.requireCatalog(c)
+	if cat == nil {
+		return
+	}
+	var tenantID int64
+	if id, scoped := s.scopeTenantID(c); scoped {
+		if id <= 0 { // a tenant session must never fall through to "all tenants"
+			abortJSON(c, http.StatusForbidden, "outside data scope")
+			return
+		}
+		tenantID = id
+	}
+	out, err := cat.Store.JobStats(c.Request.Context(), tenantID)
+	if err != nil {
+		failCatalog(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, out)
 }
 
 func (s *Server) getProvisioning(c *gin.Context) {
@@ -522,7 +584,12 @@ func (s *Server) listResources(c *gin.Context) {
 	for _, it := range items {
 		out = append(out, it.ToDTO())
 	}
-	c.JSON(http.StatusOK, gin.H{"items": out, "total": total})
+	pageSize, _ := f.LimitOffset()
+	page := f.Page
+	if page < 1 {
+		page = 1
+	}
+	c.JSON(http.StatusOK, gin.H{"items": out, "total": total, "page": page, "page_size": pageSize})
 }
 
 func (s *Server) getResource(c *gin.Context) {

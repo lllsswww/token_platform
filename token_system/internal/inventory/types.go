@@ -20,7 +20,8 @@ const (
 )
 
 var (
-	ErrEmptyCluster = errors.New("cluster_ref is required")
+	ErrEmptyCluster    = errors.New("cluster_ref is required")
+	ErrEmptyDeviceUUID = errors.New("every gpus[] entry needs a device_uuid")
 	ErrNoCapacity   = errors.New("no reachable inventory for this request")
 	ErrStale        = errors.New("inventory observation is stale")
 )
