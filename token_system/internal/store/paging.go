@@ -2,6 +2,7 @@ package store
 
 import (
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -22,6 +23,10 @@ type PageQuery struct {
 	Q        string
 	Sort     string
 	Order    string
+	// From (inclusive) and To (exclusive) bound created_at on the lists that
+	// support a creation-time window (the CSV export uses it); zero = no bound.
+	From time.Time
+	To   time.Time
 }
 
 // Norm returns the query with every field in its valid range: page >= 1,

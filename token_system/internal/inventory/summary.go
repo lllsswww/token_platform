@@ -45,15 +45,19 @@ type NetworkSummary struct {
 // GPUGroup counts the cards of one model on one node. Cards are sold whole, so
 // Sellable is the idle count, and zero once the observation is stale.
 type GPUGroup struct {
-	ClusterRef string    `json:"cluster_ref"`
-	NodeName   string    `json:"node_name"`
-	Model      string    `json:"model"`
-	MemoryGB   int       `json:"memory_gb"`
-	Total      int       `json:"total"`
-	Idle       int       `json:"idle"`
-	Allocated  int       `json:"allocated"`
-	Unhealthy  int       `json:"unhealthy"`
-	Draining   int       `json:"draining"`
+	ClusterRef string `json:"cluster_ref"`
+	NodeName   string `json:"node_name"`
+	Model      string `json:"model"`
+	MemoryGB   int    `json:"memory_gb"`
+	Total      int    `json:"total"`
+	Idle       int    `json:"idle"`
+	Allocated  int    `json:"allocated"`
+	Unhealthy  int    `json:"unhealthy"`
+	Draining   int    `json:"draining"`
+	// Held is the cards the platform has already handed to its own instances
+	// on this node. It is only filled with node-level accounting
+	// (GPU_ALLOCATION=node); Sellable is then Idle - Held.
+	Held       int       `json:"held"`
 	Sellable   int       `json:"sellable"`
 	ObservedAt time.Time `json:"observed_at"`
 	Fresh      bool      `json:"fresh"`
@@ -102,7 +106,7 @@ func BuildSummary(snap Snapshot, holds []Hold, now time.Time, maxAge time.Durati
 		row := StorageSummary{
 			StorageTarget: t,
 			ReservedGB:    storageHeld[t.ID],
-			WatermarkGB:   WatermarkOf(t.CapacityFreeGB, watermarkPct),
+			WatermarkGB:   StorageWatermark(t, watermarkPct),
 			Attached:      attached,
 			Fresh:         fresh,
 			AgeSec:        ageSec(t.ObservedAt, now),
@@ -116,7 +120,7 @@ func BuildSummary(snap Snapshot, holds []Hold, now time.Time, maxAge time.Durati
 			row.State = StateDetached
 		default:
 			row.State = StateOK
-			row.SellableGB = Sellable(t.CapacityFreeGB, row.ReservedGB, row.WatermarkGB)
+			row.SellableGB = StorageSellable(t, row.ReservedGB, watermarkPct)
 		}
 		out.Storage = append(out.Storage, row)
 	}
@@ -130,7 +134,7 @@ func BuildSummary(snap Snapshot, holds []Hold, now time.Time, maxAge time.Durati
 		row := NetworkSummary{
 			NetworkTarget: t,
 			ReservedMbps:  networkHeld[t.ID],
-			WatermarkMbps: WatermarkOf(t.BandwidthMbps, watermarkPct),
+			WatermarkMbps: NetworkWatermark(t, watermarkPct),
 			Fresh:         fresh,
 			AgeSec:        ageSec(t.ObservedAt, now),
 		}
@@ -141,7 +145,7 @@ func BuildSummary(snap Snapshot, holds []Hold, now time.Time, maxAge time.Durati
 			row.State = StateUnhealthy
 		default:
 			row.State = StateOK
-			row.SellableMbps = Sellable(t.BandwidthMbps, row.ReservedMbps, row.WatermarkMbps)
+			row.SellableMbps = NetworkSellable(t, row.ReservedMbps, watermarkPct)
 		}
 		out.Network = append(out.Network, row)
 	}
@@ -247,7 +251,15 @@ func (d *DB) Summary(ctx context.Context) (Summary, error) {
 		}
 		holds = append(holds, part...)
 	}
-	return BuildSummary(snap, holds, d.now(), d.maxAge(), d.pct()), nil
+	sum := BuildSummary(snap, holds, d.now(), d.maxAge(), d.pct())
+	if d.NodeGPU {
+		gpuHeld, err := d.GPUHolds(ctx)
+		if err != nil {
+			return Summary{}, err
+		}
+		ApplyGPUHolds(&sum, gpuHeld)
+	}
+	return sum, nil
 }
 
 // CoverageKey is the lookup key used by GPUCoverage: cluster and model, both

@@ -38,7 +38,11 @@ func (s *Server) listSKUs(c *gin.Context) {
 			}
 			it.Refs = nil
 		}
-		out = append(out, it.ToDTO())
+		dto := it.ToDTO()
+		if tenantScoped {
+			dto = dto.ForTenant()
+		}
+		out = append(out, dto)
 	}
 	c.JSON(http.StatusOK, gin.H{"items": out})
 }
@@ -63,6 +67,8 @@ func (s *Server) getSKU(c *gin.Context) {
 			return
 		}
 		item.Refs = nil
+		c.JSON(http.StatusOK, item.ToDTO().ForTenant())
+		return
 	}
 	c.JSON(http.StatusOK, item.ToDTO())
 }
@@ -133,6 +139,9 @@ func (s *Server) catalogTargets(c *gin.Context) {
 		failCatalog(c, err)
 		return
 	}
+	if s.tenantScoped(c) {
+		out = out.ForTenant()
+	}
 	c.JSON(http.StatusOK, out)
 }
 
@@ -148,6 +157,9 @@ func (s *Server) previewPlan(c *gin.Context) {
 	if err != nil {
 		failCatalog(c, err)
 		return
+	}
+	if s.tenantScoped(c) {
+		plan = catalog.ScrubPlanForTenant(plan)
 	}
 	c.JSON(http.StatusOK, gin.H{"items": plan})
 }
@@ -399,14 +411,7 @@ func (s *Server) listProvisioning(c *gin.Context) {
 	f.Page, _ = strconv.Atoi(c.Query("page"))
 	f.PageSize, _ = strconv.Atoi(c.Query("page_size"))
 	var ok bool
-	if f.From, ok = parseJobTime(c, "from", false); !ok {
-		return
-	}
-	if f.To, ok = parseJobTime(c, "to", true); !ok {
-		return
-	}
-	if !f.From.IsZero() && !f.To.IsZero() && !f.To.After(f.From) {
-		failCode(c, http.StatusBadRequest, "结束时间必须晚于开始时间", "INVALID_FILTER")
+	if f.From, f.To, ok = parseCreatedRange(c); !ok {
 		return
 	}
 	if id, scoped := s.scopeTenantID(c); scoped {
@@ -424,7 +429,7 @@ func (s *Server) listProvisioning(c *gin.Context) {
 	}
 	out := make([]catalog.JobDTO, 0, len(items))
 	for _, it := range items {
-		out = append(out, it.ToDTO())
+		out = append(out, s.jobOut(c, it))
 	}
 	pageSize, _ := f.LimitOffset()
 	page := f.Page
@@ -453,6 +458,26 @@ func parseJobTime(c *gin.Context, key string, upper bool) (time.Time, bool) {
 	}
 	failCode(c, http.StatusBadRequest, "时间格式不正确："+key, "INVALID_FILTER")
 	return time.Time{}, false
+}
+
+// parseCreatedRange reads the optional `from` / `to` pair that the list
+// endpoints accept for a creation-time window (also used by the CSV export on
+// the console). The window is half open, [from, to): `to` is exclusive, and a
+// plain date as `to` already means "up to the end of that day". A bad value or
+// an empty or inverted window is a 400, never silently ignored. The response
+// has been written when ok is false.
+func parseCreatedRange(c *gin.Context) (from, to time.Time, ok bool) {
+	if from, ok = parseJobTime(c, "from", false); !ok {
+		return time.Time{}, time.Time{}, false
+	}
+	if to, ok = parseJobTime(c, "to", true); !ok {
+		return time.Time{}, time.Time{}, false
+	}
+	if !from.IsZero() && !to.IsZero() && !to.After(from) {
+		failCode(c, http.StatusBadRequest, "结束时间必须晚于开始时间", "INVALID_FILTER")
+		return time.Time{}, time.Time{}, false
+	}
+	return from, to, true
 }
 
 // provisioningStats counts jobs per status over everything the caller may see:
@@ -491,7 +516,7 @@ func (s *Server) getProvisioning(c *gin.Context) {
 	if s.denyIfOutsideScope(c, item.TenantID) {
 		return
 	}
-	c.JSON(http.StatusOK, item.ToDTO())
+	c.JSON(http.StatusOK, s.jobOut(c, item))
 }
 
 func (s *Server) retryProvisioning(c *gin.Context) {
@@ -512,7 +537,7 @@ func (s *Server) retryProvisioning(c *gin.Context) {
 		failCatalog(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, item.ToDTO())
+	c.JSON(http.StatusOK, s.jobOut(c, item))
 }
 
 func (s *Server) releaseProvisioning(c *gin.Context) {
@@ -541,7 +566,7 @@ func (s *Server) releaseProvisioning(c *gin.Context) {
 		}
 	}
 	if target == "" {
-		c.JSON(http.StatusOK, job.ToDTO())
+		c.JSON(http.StatusOK, s.jobOut(c, job))
 		return
 	}
 	if _, err := cat.ReleaseInstance(c.Request.Context(), target); err != nil {
@@ -553,7 +578,7 @@ func (s *Server) releaseProvisioning(c *gin.Context) {
 		failCatalog(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, out.ToDTO())
+	c.JSON(http.StatusOK, s.jobOut(c, out))
 }
 
 func (s *Server) listResources(c *gin.Context) {
@@ -564,11 +589,20 @@ func (s *Server) listResources(c *gin.Context) {
 	f := catalog.ListFilter{
 		Status:       strings.TrimSpace(c.Query("status")),
 		ResourceType: strings.TrimSpace(c.Query("resource_type")),
+		SKUCode:      strings.TrimSpace(c.Query("sku_code")),
+		Cluster:      strings.TrimSpace(c.Query("cluster")),
+		Query:        strings.TrimSpace(c.Query("q")),
 	}
 	f.Page, _ = strconv.Atoi(c.Query("page"))
 	f.PageSize, _ = strconv.Atoi(c.Query("page_size"))
+	var ok bool
+	if f.From, f.To, ok = parseCreatedRange(c); !ok {
+		return
+	}
 	if id, scoped := s.scopeTenantID(c); scoped {
 		f.TenantID = id
+		// Filtering by cluster would tell a tenant which cluster names exist.
+		f.Cluster = ""
 	} else if raw := c.Query("tenant_id"); raw != "" {
 		f.TenantID, _ = strconv.ParseInt(raw, 10, 64)
 		if s.denyIfOutsideScope(c, f.TenantID) {
@@ -582,7 +616,7 @@ func (s *Server) listResources(c *gin.Context) {
 	}
 	out := make([]catalog.InstanceDTO, 0, len(items))
 	for _, it := range items {
-		out = append(out, it.ToDTO())
+		out = append(out, s.instanceOut(c, it))
 	}
 	pageSize, _ := f.LimitOffset()
 	page := f.Page
@@ -605,7 +639,7 @@ func (s *Server) getResource(c *gin.Context) {
 	if s.denyIfOutsideScope(c, item.TenantID) {
 		return
 	}
-	c.JSON(http.StatusOK, item.ToDTO())
+	c.JSON(http.StatusOK, s.instanceOut(c, item))
 }
 
 func (s *Server) releaseResource(c *gin.Context) {
@@ -626,7 +660,25 @@ func (s *Server) releaseResource(c *gin.Context) {
 		failCatalog(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, item.ToDTO())
+	c.JSON(http.StatusOK, s.instanceOut(c, item))
+}
+
+// jobOut and instanceOut are the DTOs a caller may read: tenants get them
+// without cluster or node names (internal/redact), the platform gets all of it.
+func (s *Server) jobOut(c *gin.Context, j catalog.Job) catalog.JobDTO {
+	dto := j.ToDTO()
+	if s.tenantScoped(c) {
+		return dto.ForTenant()
+	}
+	return dto
+}
+
+func (s *Server) instanceOut(c *gin.Context, i catalog.Instance) catalog.InstanceDTO {
+	dto := i.ToDTO()
+	if s.tenantScoped(c) {
+		return dto.ForTenant()
+	}
+	return dto
 }
 
 func failCatalog(c *gin.Context, err error) {

@@ -61,3 +61,13 @@ func TestResourceAlertThresholds(t *testing.T) {
 		t.Fatalf("bad values: %+v", b)
 	}
 }
+
+func TestInventorySourceDefaultsToLegacy(t *testing.T) {
+	cases := map[string]string{"": "legacy", "legacy": "legacy", "report": "report", " REPORT ": "report", "reprot": "legacy", "quota": "legacy"}
+	for in, want := range cases {
+		t.Setenv("INVENTORY_SOURCE", in)
+		if got := Load().InventorySource; got != want {
+			t.Errorf("INVENTORY_SOURCE=%q -> %q want %q", in, got, want)
+		}
+	}
+}

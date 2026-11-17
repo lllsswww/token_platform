@@ -78,6 +78,9 @@ type AuditQuery struct {
 	Action      string
 	Page        int
 	PageSize    int
+	// From (inclusive) and To (exclusive) bound created_at; zero means no bound.
+	From time.Time
+	To   time.Time
 }
 
 func (s *Store) ListAudit(q AuditQuery) ([]AuditRow, int, error) {
@@ -96,6 +99,14 @@ func (s *Store) ListAudit(q AuditQuery) ([]AuditRow, int, error) {
 	if strings.TrimSpace(q.Action) != "" {
 		where = append(where, "a.action = ?")
 		args = append(args, strings.TrimSpace(q.Action))
+	}
+	if !q.From.IsZero() {
+		where = append(where, "a.created_at >= ?")
+		args = append(args, q.From)
+	}
+	if !q.To.IsZero() {
+		where = append(where, "a.created_at < ?")
+		args = append(args, q.To)
 	}
 	clause := strings.Join(where, " AND ")
 	var total int

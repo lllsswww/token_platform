@@ -95,9 +95,22 @@
         <label>带宽（Mbps）</label>
         <input v-model.number="form.bandwidth_mbps" type="number" min="1" step="1" required />
       </div>
-      <div v-if="form.resource_type === 'storage' || form.resource_type === 'network'">
+      <div v-if="(form.resource_type === 'storage' || form.resource_type === 'network') && !reportMode">
         <label>可售数量</label>
         <input v-model.number="form.stock" type="number" min="0" step="1" required />
+      </div>
+      <div v-if="(form.resource_type === 'storage' || form.resource_type === 'network') && reportMode" data-live-stock>
+        <label>实时可售份数</label>
+        <p class="mono" data-live-total>{{ live.anyLive ? `${live.total} 份` : '库存未上报或已过期' }}</p>
+        <ul class="muted tiny" style="margin:6px 0 0; padding-left:18px;">
+          <li v-for="r in live.rows" :key="r.key" data-live-row>
+            {{ r.cluster_ref }} · {{ r.name || '默认' }} · {{ r.accounting }}{{ r.overcommit ? ` ×${r.overcommit}` : '' }}：
+            <template v-if="r.units == null">{{ r.stateText || '未上报' }}（不是售罄）</template>
+            <template v-else>{{ r.units }} 份</template>
+          </li>
+          <li v-if="!live.rows.length" data-live-empty>还没有任何集群上报这类资源，上架前需要先接入采集上报。</li>
+        </ul>
+        <p class="muted tiny" style="margin-top:6px;">可售份数按上报实时计算，不再手工填写。</p>
       </div>
       <div v-if="form.resource_type === 'storage' || form.resource_type === 'network'">
         <label class="inline-filter">
@@ -120,7 +133,7 @@ import { computed, ref } from 'vue'
 import { api } from '../api'
 import SearchSelect from './SearchSelect.vue'
 import { BILL_UNITS, defaultBillUnit } from '../bill-unit'
-import { specOf } from '../catalog-util'
+import { sellableRows, specOf } from '../catalog-util'
 import { priceStatusLabel, priceStatusOf } from '../sku-pricing'
 
 // Create or edit one SKU. `item` is null to create. The page keeps the
@@ -224,7 +237,17 @@ const poolOptions = computed(() => {
   }
   return opts
 })
+// Report mode (INVENTORY_SOURCE=report): storage / network stock is computed
+// from collector reports, so the form shows it instead of asking for a number.
+const reportMode = computed(() => props.targets.inventory_source === 'report')
+const live = computed(() => {
+  const f = form.value
+  const isStorage = f.resource_type === 'storage'
+  return sellableRows(isStorage ? props.targets.storage : props.targets.network, isStorage ? f.capacity_gb : f.bandwidth_mbps)
+})
 const linkHint = computed(() => {
+  if (reportMode.value && form.value.resource_type === 'storage') return '开通时按这里的容量创建，可售份数按集群上报实时计算。在售时至少要有一个匹配的存储目标。模拟交付默认不能下单。'
+  if (reportMode.value && form.value.resource_type === 'network') return '开通时按这里的带宽创建，可售份数按集群上报实时计算。在售时至少要有一个匹配的网络目标。模拟交付默认不能下单。'
   if (form.value.resource_type === 'compute') return '在售时要关联启用中的资源池和模型。下单时再按资源池剩余卡数核对。'
   if (form.value.resource_type === 'storage') return '平台没有独立存储池，开通时按这里的容量创建。在售时容量和可售数量都要填。模拟交付默认不能下单。'
   return '平台没有独立带宽池，开通时按这里的带宽创建。在售时带宽和可售数量都要填。模拟交付默认不能下单。'
@@ -292,10 +315,12 @@ function buildSpec() {
   }
   if (f.resource_type === 'storage') {
     if (selling && !(Number(f.capacity_gb) > 0)) throw new Error('请填写大于 0 的存储容量')
+    if (reportMode.value) return { capacity_gb: Number(f.capacity_gb) || 0 }
     if (selling && (f.stock == null || Number(f.stock) < 0)) throw new Error('请填写大于等于 0 的可售数量')
     return { capacity_gb: Number(f.capacity_gb) || 0, stock: Number(f.stock) || 0 }
   }
   if (selling && !(Number(f.bandwidth_mbps) > 0)) throw new Error('请填写大于 0 的带宽')
+  if (reportMode.value) return { bandwidth_mbps: Number(f.bandwidth_mbps) || 0 }
   if (selling && (f.stock == null || Number(f.stock) < 0)) throw new Error('请填写大于等于 0 的可售数量')
   return { bandwidth_mbps: Number(f.bandwidth_mbps) || 0, stock: Number(f.stock) || 0 }
 }

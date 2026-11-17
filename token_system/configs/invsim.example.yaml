@@ -32,6 +32,8 @@ storage:
     throughput_mbps: 80000
     replication: 1
     encrypted: true
+    # accounting: quota        # 只在控制面 INVENTORY_SOURCE=report 时生效；默认 observed（按物理读数）
+    # overcommit_ratio: 1.0    # quota 口径的超配比，默认 1.0，上限 10
 
 network:
   - fabric: ib-a

@@ -55,11 +55,20 @@ func (provStmt) Exec([]driver.Value) (driver.Result, error) {
 	return driver.RowsAffected(0), nil
 }
 
-var jobCols = []string{"provisioning_id", "order_id", "tenant_id", "plan_json", "status", "retry_count", "rollback_reason", "started_at", "finished_at", "created_at", "updated_at"}
+var jobCols = []string{"provisioning_id", "order_id", "tenant_id", "plan_json", "status", "retry_count", "rollback_reason", "started_at", "finished_at", "created_at", "updated_at", "cluster_ref"}
+
+// provNamed makes jobRow put cluster names into every field a job can carry
+// them in, to check what a tenant is shown.
+var provNamed bool
 
 func jobRow(id string, tenant int64, status string) []driver.Value {
 	now := time.Now()
-	return []driver.Value{id, "ord-" + id, tenant, `{"items":[]}`, status, int64(0), "", nil, nil, now, now}
+	if provNamed {
+		return []driver.Value{id, "ord-" + id, tenant,
+			`{"items":[{"sku_code":"gpu-4","spec":{"gpu_count":4,"cluster_ref":"secret-cluster"}}]}`,
+			status, int64(0), "没有任何集群能提供存储。【集群明细】集群 secret-cluster 缺 存储", nil, nil, now, now, "secret-cluster"}
+	}
+	return []driver.Value{id, "ord-" + id, tenant, `{"items":[]}`, status, int64(0), "", nil, nil, now, now, ""}
 }
 
 func (s provStmt) Query(args []driver.Value) (driver.Rows, error) {

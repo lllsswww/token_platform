@@ -326,8 +326,11 @@ describe('Compute pools page: where the capacity comes from', () => {
     const input = wrapper.find('[data-capacity]')
     expect(input.attributes('disabled')).toBeDefined()
     expect(wrapper.find('[data-capacity-note]').text()).toContain('由上报覆盖')
-    // saving keeps the capacity the pool already has
+    // saving (another field changed, and the change is confirmed) keeps the capacity the pool already has
+    await wrapper.find('[data-pool-name]').setValue('reported-pool-2')
     await wrapper.find('form').trigger('submit')
+    await flushPromises()
+    await wrapper.find('.dlg-actions button.btn:not(.secondary)').trigger('click')
     await flushPromises()
     expect(mocks.updateComputePool).toHaveBeenCalledTimes(1)
     expect(mocks.updateComputePool.mock.calls[0][1].capacity).toBe(8)
@@ -337,7 +340,7 @@ describe('Compute pools page: where the capacity comes from', () => {
     await mountPage(ComputePools)
     await card('reported-pool').findAll('button').find((b) => b.text() === '编辑').trigger('click')
     expect(wrapper.find('[data-capacity]').attributes('disabled')).toBeDefined()
-    const type = wrapper.findAll('form input').find((i) => i.element.placeholder === 'sim-A100')
+    const type = wrapper.find('[data-pool-model]')
     await type.setValue('H100')
     expect(wrapper.find('[data-capacity]').attributes('disabled')).toBeUndefined()
     expect(wrapper.find('[data-capacity-note]').exists()).toBe(false)

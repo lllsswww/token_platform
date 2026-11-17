@@ -62,9 +62,13 @@ func main() {
 		log.Fatalf("catalog seed: %v", err)
 	}
 	cat := catalog.NewService(catStore)
-	book := &inventory.DB{SQL: st.DB}
+	book := &inventory.DB{SQL: st.DB, NodeGPU: cfg.GPUAllocation == "node"}
 	cat.Storage = catalog.ObservedStorage{Book: book}
 	cat.Network = catalog.ObservedNetwork{Book: book}
+	cat.Inventory = book
+	cat.InventorySource = cfg.InventorySource
+	cat.NodeGPU = cfg.GPUAllocation == "node"
+	log.Printf("inventory source for storage/network stock: %s; GPU allocation: %s", cfg.InventorySource, cfg.GPUAllocation)
 	mailer := &controlplane.FakeMailer{}
 	notes := notify.New(st.DB, mailer, cfg.NotifyFeishuURL)
 	cat.Notices = notes
@@ -194,6 +198,7 @@ func main() {
 		Alerts:               alerts,
 		Tracer:               tracer,
 		KafkaLagAlert:        cfg.KafkaLagAlert,
+		NodeGPU:              cfg.GPUAllocation == "node",
 		AlertRules: controlplane.AlertThresholds{
 			ProvisioningStuck: cfg.AlertProvisioningStuck,
 			CapacityPct:       cfg.CapacityAlertPct,

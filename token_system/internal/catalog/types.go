@@ -108,6 +108,13 @@ type InventoryView struct {
 	Used      int    `json:"used"`
 	Available int    `json:"available"`
 	Unlimited bool   `json:"unlimited,omitempty"`
+	// Source is "report" when the numbers come from collector reports
+	// (INVENTORY_SOURCE=report); empty for the legacy counters.
+	Source string `json:"source,omitempty"`
+	// State is empty when Available is live. unreported / stale / unavailable
+	// mean the stock is unknown, which is not the same as sold out.
+	State   string                `json:"state,omitempty"`
+	Targets []InventoryTargetView `json:"targets,omitempty"`
 }
 
 type SKUDTO struct {
@@ -440,6 +447,10 @@ type Instance struct {
 	CreatedAt        time.Time
 	UpdatedAt        time.Time
 	Bindings         []Binding
+	// ClusterRef is derived, not stored: the cluster in the spec, or the
+	// cluster of the compute pool for a GPU instance. Filled by the list and
+	// get queries only.
+	ClusterRef string
 }
 
 type Binding struct {
@@ -462,6 +473,7 @@ type InstanceDTO struct {
 	ResourceType     string          `json:"resource_type"`
 	Spec             json.RawMessage `json:"spec,omitempty"`
 	Status           string          `json:"status"`
+	ClusterRef       string          `json:"cluster_ref,omitempty"`
 	BoundInstanceIDs []string        `json:"bound_instance_ids,omitempty"`
 	ReleasedAt       string          `json:"released_at,omitempty"`
 	CreatedAt        string          `json:"created_at"`
@@ -480,6 +492,7 @@ func (i Instance) ToDTO() InstanceDTO {
 		ResourceType:     i.ResourceType,
 		Spec:             i.SpecJSON,
 		Status:           i.Status,
+		ClusterRef:       i.ClusterRef,
 		BoundInstanceIDs: i.BoundInstanceIDs,
 		CreatedAt:        i.CreatedAt.Format(time.RFC3339Nano),
 		UpdatedAt:        i.UpdatedAt.Format(time.RFC3339Nano),
@@ -499,13 +512,16 @@ type Job struct {
 	Status         string
 	RetryCount     int
 	RollbackReason string
-	StartedAt      time.Time
-	HasStarted     bool
-	FinishedAt     time.Time
-	HasFinished    bool
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
-	Instances      []Instance
+	// ClusterRef is the cluster every resource of the order was placed in
+	// (batch 1G). Empty for jobs from before 1G, or while it is not yet decided.
+	ClusterRef  string
+	StartedAt   time.Time
+	HasStarted  bool
+	FinishedAt  time.Time
+	HasFinished bool
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
+	Instances   []Instance
 }
 
 type JobDTO struct {
@@ -516,6 +532,7 @@ type JobDTO struct {
 	Status         string          `json:"status"`
 	RetryCount     int             `json:"retry_count"`
 	RollbackReason string          `json:"rollback_reason,omitempty"`
+	ClusterRef     string          `json:"cluster_ref,omitempty"`
 	StartedAt      string          `json:"started_at,omitempty"`
 	FinishedAt     string          `json:"finished_at,omitempty"`
 	CreatedAt      string          `json:"created_at"`
@@ -532,6 +549,7 @@ func (j Job) ToDTO() JobDTO {
 		Status:         j.Status,
 		RetryCount:     j.RetryCount,
 		RollbackReason: j.RollbackReason,
+		ClusterRef:     j.ClusterRef,
 		CreatedAt:      j.CreatedAt.Format(time.RFC3339Nano),
 		UpdatedAt:      j.UpdatedAt.Format(time.RFC3339Nano),
 		Instances:      make([]InstanceDTO, 0, len(j.Instances)),
@@ -554,13 +572,18 @@ type TenantScope struct {
 }
 
 // ListFilter narrows the job and instance lists. Status may hold several
-// comma separated values for jobs ("FAILED,PARTIAL"). From, To and Query are
-// only applied to jobs: From is inclusive and To exclusive, both on created_at;
-// Query is a case-insensitive substring of the order id or the provisioning id.
+// comma separated values ("FAILED,PARTIAL"). From and To apply to both lists:
+// From is inclusive and To exclusive, both on created_at. Query is a
+// case-insensitive substring: of the order id or the provisioning id for jobs,
+// of the instance id or the provisioning id for instances. SKUCode and Cluster
+// only apply to instances (ResourceType too): SKUCode is an exact match, Cluster
+// is the cluster the instance lives in (see instanceWhere).
 type ListFilter struct {
 	TenantID     int64
 	Status       string
 	ResourceType string
+	SKUCode      string
+	Cluster      string
 	From         time.Time
 	To           time.Time
 	Query        string

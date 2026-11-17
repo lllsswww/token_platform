@@ -223,6 +223,10 @@ func (s *Server) listAudit(c *gin.Context) {
 		}
 		q.ActorUserID = id
 	}
+	var ok bool
+	if q.From, q.To, ok = parseCreatedRange(c); !ok {
+		return
+	}
 	items, total, err := s.Store.ListAudit(q)
 	if err != nil {
 		fail(c, http.StatusInternalServerError, err.Error())

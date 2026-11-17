@@ -38,7 +38,7 @@
       <div class="filter-actions">
         <button class="btn" type="submit" :disabled="loading">筛选</button>
         <button class="btn secondary" type="button" :disabled="loading" @click="resetFilters">重置</button>
-        <CsvExportButton filename="计量" :columns="exportColumns" :rows="items" />
+        <CsvExportButton filename="计量" :columns="exportColumns" :rows="items" :fetch-page="fetchExportPage" date-label="计量窗口开始时间" />
       </div>
     </form>
 
@@ -217,10 +217,24 @@ function toRFC3339(local) {
   return d.toISOString()
 }
 
-function buildQuery(nextPage) {
+// One page of the CSV export. The tenant / model / channel filters are the page's;
+// the time window is the one chosen in the export panel (by the window's start),
+// or, when the panel has no dates, the page's own 开始 / 结束 filter.
+function fetchExportPage({ page: pageNo, pageSize: size, from, to }) {
+  const q = new URLSearchParams(buildQuery(pageNo, size))
+  if (from || to) {
+    q.delete('from')
+    q.delete('to')
+    if (from) q.set('from', from)
+    if (to) q.set('to', to)
+  }
+  return api.listMeteringRecords(q.toString())
+}
+
+function buildQuery(nextPage, size = pageSize) {
   const q = new URLSearchParams()
   q.set('page', String(nextPage || page.value))
-  q.set('page_size', String(pageSize))
+  q.set('page_size', String(size))
   if (filters.tenant_id) q.set('tenant_id', filters.tenant_id)
   if (filters.model.trim()) q.set('model', filters.model.trim())
   if (filters.channel_id) q.set('channel_id', String(filters.channel_id))

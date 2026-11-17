@@ -573,6 +573,8 @@ func (h *HTTPAPI) reconTickets(w http.ResponseWriter, r *http.Request) {
 		Query:    q.Get("q"),
 		Sort:     q.Get("sort"),
 		Order:    q.Get("order"),
+		From:     parseFilterTime(q.Get("from")),
+		To:       parseFilterTime(q.Get("to")),
 	}
 	items, total, err := h.Svc.ListReconTickets(r.Context(), filter)
 	if err != nil {

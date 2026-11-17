@@ -47,7 +47,11 @@ func (s *Server) billingGuide(c *gin.Context) {
 		items, err := s.Catalog.ListCatalog(c.Request.Context(), "", "on_sale")
 		if err == nil {
 			for _, sku := range items {
-				skus = append(skus, sku.ToDTO())
+				dto := sku.ToDTO()
+				if scoped {
+					dto = dto.ForTenant()
+				}
+				skus = append(skus, dto)
 			}
 		}
 	}

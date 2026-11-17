@@ -148,3 +148,61 @@ export function bundlePriceHint(quote) {
   if (quote.metered) return '这套按用量计费，开通时不收费。'
   return '这是已发布价格加总的开通参考，以确认订单时的金额为准。'
 }
+// Live stock of a storage / network SKU in report mode (INVENTORY_SOURCE=report)
+// comes from collector reports. "Not reported" and "expired" are not "sold out":
+// the amount is unknown, so the shop says so instead of showing 0.
+export const STOCK_STATE_LABELS = {
+  unreported: '库存未上报',
+  stale: '库存已过期',
+  unavailable: '库存暂不可用',
+}
+
+export function isReportStock(item) {
+  return item?.inventory?.source === 'report'
+}
+
+// kind: none | ok | soldout | unreported | stale | unavailable
+export function stockState(item) {
+  const inv = item?.inventory
+  if (!inv || inv.unlimited) return { kind: 'none', text: '', blocks: false }
+  const label = STOCK_STATE_LABELS[inv.state]
+  if (label) return { kind: inv.state, text: label, blocks: true }
+  const n = Number(inv.available) || 0
+  if (n <= 0) return { kind: 'soldout', text: '售罄', blocks: true }
+  const text = isReportStock(item) ? `实时可售 ${n} 份` : `还可卖 ${n} / ${inv.capacity}`
+  return { kind: 'ok', text, blocks: false }
+}
+
+const TARGET_STATE_TEXT = {
+  ok: '',
+  stale: '已过期',
+  unreachable: '不可达',
+  unhealthy: '不健康',
+  detached: '未挂载',
+}
+
+// The read-only "实时可售份数" list in the SKU form (report mode): one row per
+// reported target with floor(sellable / unit), plus the total. A target that is
+// not fresh has `units: null` (unknown), never 0. `briefs` are the
+// storage / network rows of GET /catalog/targets; `unit` is the SKU's
+// capacity_gb or bandwidth_mbps.
+export function sellableRows(briefs, unit) {
+  const size = Number(unit) || 0
+  const rows = (briefs || []).map((b) => {
+    const live = (b.state || 'ok') === 'ok'
+    const units = live && size > 0 ? Math.floor((Number(b.sellable) || 0) / size) : null
+    return {
+      key: `${b.cluster_ref}|${b.name}`,
+      cluster_ref: b.cluster_ref,
+      name: b.name || '',
+      accounting: b.accounting === 'quota' ? '配额' : '实测',
+      overcommit: b.accounting === 'quota' && b.overcommit_ratio ? b.overcommit_ratio : 0,
+      state: b.state || 'ok',
+      stateText: TARGET_STATE_TEXT[b.state || 'ok'] ?? b.state,
+      units,
+    }
+  })
+  const total = rows.reduce((n, r) => n + (r.units || 0), 0)
+  const anyLive = rows.some((r) => r.units != null)
+  return { rows, total, anyLive }
+}

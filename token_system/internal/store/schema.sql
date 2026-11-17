@@ -781,6 +781,7 @@ CREATE TABLE IF NOT EXISTS compute_instance (
   model VARCHAR(128) NOT NULL,
   status VARCHAR(16) NOT NULL DEFAULT 'creating',
   gpu_count INT NOT NULL DEFAULT 1,
+  node_name VARCHAR(256) NOT NULL DEFAULT '',
   started_at DATETIME(3) NULL,
   released_at DATETIME(3) NULL,
   last_active_at DATETIME(3) NULL,
@@ -1001,6 +1002,7 @@ CREATE TABLE IF NOT EXISTS provisioning_job (
   order_id VARCHAR(64) NOT NULL,
   tenant_id BIGINT NOT NULL,
   plan_json JSON NOT NULL,
+  cluster_ref VARCHAR(256) NOT NULL DEFAULT '',
   status VARCHAR(16) NOT NULL DEFAULT 'PENDING',
   retry_count INT NOT NULL DEFAULT 0,
   rollback_reason VARCHAR(512) NULL,
@@ -1246,6 +1248,8 @@ CREATE TABLE IF NOT EXISTS cluster_storage (
   encrypted TINYINT(1) NOT NULL DEFAULT 0,
   reachable TINYINT(1) NOT NULL DEFAULT 1,
   observed_at DATETIME(3) NOT NULL,
+  accounting VARCHAR(16) NOT NULL DEFAULT 'observed',
+  overcommit_ratio DECIMAL(6,3) NOT NULL DEFAULT 1.000,
   UNIQUE KEY uk_cluster_storage (cluster_ref, storage_class, protocol),
   INDEX idx_cluster_storage_obs (cluster_ref, reachable, observed_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
@@ -1258,6 +1262,8 @@ CREATE TABLE IF NOT EXISTS cluster_network (
   bandwidth_mbps INT NOT NULL DEFAULT 0,
   healthy TINYINT(1) NOT NULL DEFAULT 1,
   observed_at DATETIME(3) NOT NULL,
+  accounting VARCHAR(16) NOT NULL DEFAULT 'observed',
+  overcommit_ratio DECIMAL(6,3) NOT NULL DEFAULT 1.000,
   UNIQUE KEY uk_cluster_network (cluster_ref, fabric, network_id),
   INDEX idx_cluster_network_obs (cluster_ref, healthy, observed_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

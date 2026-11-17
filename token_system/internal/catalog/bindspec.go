@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+
+	"token_system/internal/inventory"
 )
 
 // PoolTarget is an active compute pool a GPU SKU can be sold against.
@@ -21,6 +23,18 @@ type PoolTarget struct {
 // the provisioner writes onto the instance, plus an explicit sellable stock.
 // Unknown spec keys are kept. Off-sale writes do not call this.
 func BindOnSaleSpec(resourceType string, raw json.RawMessage, models []string, pools []PoolTarget) (json.RawMessage, error) {
+	return bindOnSaleSpec(resourceType, raw, models, pools, nil)
+}
+
+// BindOnSaleSpecReport is BindOnSaleSpec for INVENTORY_SOURCE=report. Storage and
+// network SKUs no longer carry a stock counter; instead the spec must match at
+// least one collector target (any freshness: a stale target is still a target).
+// The targets come from the caller so this stays a pure function.
+func BindOnSaleSpecReport(resourceType string, raw json.RawMessage, models []string, pools []PoolTarget, targets BindTargets) (json.RawMessage, error) {
+	return bindOnSaleSpec(resourceType, raw, models, pools, &targets)
+}
+
+func bindOnSaleSpec(resourceType string, raw json.RawMessage, models []string, pools []PoolTarget, report *BindTargets) (json.RawMessage, error) {
 	obj := specObject(raw)
 	spec := ParseSpec(raw)
 	switch resourceType {
@@ -67,19 +81,31 @@ func BindOnSaleSpec(resourceType string, raw json.RawMessage, models []string, p
 		if spec.CapacityGB <= 0 {
 			return nil, fmt.Errorf("%w: 存储 SKU 必须填写大于 0 的容量（GB）", ErrInvalid)
 		}
+		obj["capacity_gb"] = spec.CapacityGB
+		if report != nil {
+			if !anyStorageTarget(report.Storage, spec) {
+				return nil, fmt.Errorf("%w: 没有匹配的存储目标：集群里还没有上报符合这个商品（集群、存储类型、网络）的存储，请先接入采集器或手工上报后再上架", ErrInvalid)
+			}
+			break
+		}
 		if spec.Stock == nil || *spec.Stock < 0 {
 			return nil, fmt.Errorf("%w: 存储 SKU 必须填写大于等于 0 的可售库存", ErrInvalid)
 		}
-		obj["capacity_gb"] = spec.CapacityGB
 		obj["stock"] = *spec.Stock
 	case TypeNetwork:
 		if spec.BandwidthMbps <= 0 {
 			return nil, fmt.Errorf("%w: 网络 SKU 必须填写大于 0 的带宽（Mbps）", ErrInvalid)
 		}
+		obj["bandwidth_mbps"] = spec.BandwidthMbps
+		if report != nil {
+			if !anyNetworkTarget(report.Network, spec) {
+				return nil, fmt.Errorf("%w: 没有匹配的网络目标：集群里还没有上报符合这个商品（集群、网络类型、网络标识）的网络，请先接入采集器或手工上报后再上架", ErrInvalid)
+			}
+			break
+		}
 		if spec.Stock == nil || *spec.Stock < 0 {
 			return nil, fmt.Errorf("%w: 网络 SKU 必须填写大于等于 0 的可售库存", ErrInvalid)
 		}
-		obj["bandwidth_mbps"] = spec.BandwidthMbps
 		obj["stock"] = *spec.Stock
 	default:
 		return nil, fmt.Errorf("%w: resource_type must be token/compute/storage/network", ErrInvalid)
@@ -89,6 +115,24 @@ func BindOnSaleSpec(resourceType string, raw json.RawMessage, models []string, p
 		return nil, err
 	}
 	return out, nil
+}
+
+func anyStorageTarget(list []inventory.StorageTarget, spec Spec) bool {
+	for _, t := range list {
+		if inventory.MatchStorage(t, spec.ClusterRef, spec.StorageClass, spec.Fabric, spec.NetworkID) {
+			return true
+		}
+	}
+	return false
+}
+
+func anyNetworkTarget(list []inventory.NetworkTarget, spec Spec) bool {
+	for _, t := range list {
+		if inventory.MatchNetwork(t, spec.ClusterRef, spec.Fabric, spec.NetworkID) {
+			return true
+		}
+	}
+	return false
 }
 
 func firstModel(spec Spec) string {

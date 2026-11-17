@@ -76,3 +76,35 @@ func reservedQty(plan []PlanItem, inst Instance) decimal.Decimal {
 	}
 	return decimal.NewFromInt(1)
 }
+
+// carryStock copies the legacy "stock" counter from the stored spec into an
+// incoming one that does not carry its own, for storage and network SKUs.
+// Anything unparsable is left as the caller sent it.
+func carryStock(next, cur json.RawMessage, resourceType string) json.RawMessage {
+	if resourceType != TypeStorage && resourceType != TypeNetwork {
+		return next
+	}
+	var curObj map[string]json.RawMessage
+	if err := json.Unmarshal(bytesTrim(cur), &curObj); err != nil {
+		return next
+	}
+	stock, ok := curObj["stock"]
+	if !ok || len(stock) == 0 || string(stock) == "null" {
+		return next
+	}
+	obj := map[string]json.RawMessage{}
+	if t := bytesTrim(next); len(t) > 0 && string(t) != "null" {
+		if err := json.Unmarshal(t, &obj); err != nil || obj == nil {
+			return next
+		}
+	}
+	if v, has := obj["stock"]; has && len(v) > 0 && string(v) != "null" {
+		return next
+	}
+	obj["stock"] = stock
+	out, err := json.Marshal(obj)
+	if err != nil {
+		return next
+	}
+	return out
+}

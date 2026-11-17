@@ -76,114 +76,111 @@
       <p class="mono">{{ provider.base_url }}</p>
     </div>
 
-    <div class="toolbar">
-      <Can cap="channel.write">
-        <button class="btn" type="button" @click="startCreate">导入渠道</button>
-      </Can>
-    </div>
+    <DataTable
+      :columns="columns"
+      v-bind="list.bind"
+      row-key="id"
+      search-placeholder="搜索渠道名称、厂商或 Base URL"
+      empty-text="还没有渠道"
+      @page="list.goPage"
+      @sort="list.sortBy"
+      @search="list.search"
+      @retry="list.reload"
+    >
+      <template #toolbar>
+        <Can cap="channel.write">
+          <button class="btn" type="button" @click="startCreate">导入渠道</button>
+        </Can>
+      </template>
 
-    <form v-if="editing" class="inset-form" @submit.prevent="save">
-      <div class="grid2">
-        <div>
-          <label>名称</label>
-          <input v-model="form.name" required placeholder="local-vllm" />
-        </div>
-        <div>
-          <label>状态</label>
-          <select v-model="form.status">
-            <option value="enabled">启用</option>
-            <option value="offline">下架</option>
-            <option value="disabled">停用</option>
-          </select>
-        </div>
-        <div style="grid-column: 1 / -1;">
-          <label>Base URL</label>
-          <input v-model="form.base_url" required placeholder="http://127.0.0.1:18080/v1" />
-        </div>
-        <div>
-          <label>上游密钥{{ form.id ? '（留空则不修改）' : '' }}</label>
-          <textarea v-if="form.adapter === 'volc_visual'" v-model="form.credential" rows="3" :required="!form.id" :placeholder="form.id ? '留空则不修改' : '第一行 Access Key ID\n第二行 Secret Access Key'" autocomplete="new-password"></textarea>
-          <input v-else v-model="form.credential" :required="!form.id" :placeholder="form.id ? '••••••••' : 'sk-...'" type="password" autocomplete="new-password" />
-        </div>
-        <div>
-          <label>探活路径</label>
-          <input v-model="form.health_path" placeholder="/healthz ，留空则探活站点根路径" />
-        </div>
-        <div>
-          <label>协议适配</label>
-          <select v-model="form.adapter">
-            <option value="">OpenAI 兼容透传</option>
-            <option value="volc_visual">即梦视觉 volc_visual</option>
-          </select>
-          <p v-if="form.adapter === 'volc_visual'" class="muted tiny">即梦走火山引擎签名，不接受单个 Bearer 密钥。密钥分两行：Access Key ID，Secret Access Key。不探测站点根路径。超时为 0 时保存为 300 秒。</p>
-        </div>
-        <div>
-          <label>转发超时（毫秒，0 用全局默认）</label>
-          <input v-model.number="form.timeout_ms" type="number" min="0" max="300000" step="100" />
-        </div>
-        <div style="grid-column: 1 / -1;">
-          <label>额外请求头 JSON（可选）</label>
-          <input v-model="form.extra_headers_text" placeholder='{"X-Foo":"bar"}' />
-        </div>
-        <div style="grid-column: 1 / -1;">
-          <label>熔断策略 JSON（可选，留空用全局默认）</label>
-          <input v-model="form.breaker_text" placeholder='{"fail_rate":0.5,"min_requests":5,"open_seconds":30}' />
-        </div>
-        <div v-if="!form.id" style="grid-column: 1 / -1;">
-          <label>模型名称</label>
-          <p class="muted tiny">上游模型留空则与模型名称相同。保存后写成公共映射，即可调用。</p>
-          <div v-for="(row, i) in form.models" :key="i" class="grid2" style="margin-top: 8px;">
-            <input v-model="row.id" placeholder="模型名称" />
-            <input v-model="row.upstream" placeholder="上游模型，可空" />
+      <template #above>
+        <form v-if="editing" class="inset-form" @submit.prevent="save">
+          <div class="grid2">
+            <div>
+              <label>名称</label>
+              <input v-model="form.name" required placeholder="local-vllm" />
+            </div>
+            <div>
+              <label>状态</label>
+              <select v-model="form.status">
+                <option value="enabled">启用</option>
+                <option value="offline">下架</option>
+                <option value="disabled">停用</option>
+              </select>
+            </div>
+            <div style="grid-column: 1 / -1;">
+              <label>Base URL</label>
+              <input v-model="form.base_url" required placeholder="http://127.0.0.1:18080/v1" />
+            </div>
+            <div>
+              <label>上游密钥{{ form.id ? '（留空则不修改）' : '' }}</label>
+              <textarea v-if="form.adapter === 'volc_visual'" v-model="form.credential" rows="3" :required="!form.id" :placeholder="form.id ? '留空则不修改' : '第一行 Access Key ID\n第二行 Secret Access Key'" autocomplete="new-password"></textarea>
+              <input v-else v-model="form.credential" :required="!form.id" :placeholder="form.id ? '••••••••' : 'sk-...'" type="password" autocomplete="new-password" />
+            </div>
+            <div>
+              <label>探活路径</label>
+              <input v-model="form.health_path" placeholder="/healthz ，留空则探活站点根路径" />
+            </div>
+            <div>
+              <label>协议适配</label>
+              <select v-model="form.adapter">
+                <option value="">OpenAI 兼容透传</option>
+                <option value="volc_visual">即梦视觉 volc_visual</option>
+              </select>
+              <p v-if="form.adapter === 'volc_visual'" class="muted tiny">即梦走火山引擎签名，不接受单个 Bearer 密钥。密钥分两行：Access Key ID，Secret Access Key。不探测站点根路径。超时为 0 时保存为 300 秒。</p>
+            </div>
+            <div>
+              <label>转发超时（毫秒，0 用全局默认）</label>
+              <input v-model.number="form.timeout_ms" type="number" min="0" max="300000" step="100" />
+            </div>
+            <div style="grid-column: 1 / -1;">
+              <label>额外请求头 JSON（可选）</label>
+              <input v-model="form.extra_headers_text" placeholder="{&quot;X-Foo&quot;:&quot;bar&quot;}" />
+            </div>
+            <div style="grid-column: 1 / -1;">
+              <label>熔断策略 JSON（可选，留空用全局默认）</label>
+              <input v-model="form.breaker_text" placeholder="{&quot;fail_rate&quot;:0.5,&quot;min_requests&quot;:5,&quot;open_seconds&quot;:30}" />
+            </div>
+            <div v-if="!form.id" style="grid-column: 1 / -1;">
+              <label>模型名称</label>
+              <p class="muted tiny">上游模型留空则与模型名称相同。保存后写成公共映射，即可调用。</p>
+              <div v-for="(row, i) in form.models" :key="i" class="grid2" style="margin-top: 8px;">
+                <input v-model="row.id" placeholder="模型名称" />
+                <input v-model="row.upstream" placeholder="上游模型，可空" />
+              </div>
+              <button class="btn link" type="button" @click="form.models.push({ id: '', upstream: '' })">添加一行</button>
+            </div>
           </div>
-          <button class="btn link" type="button" @click="form.models.push({ id: '', upstream: '' })">添加一行</button>
-        </div>
-      </div>
-      <div class="actions" style="margin-top: 14px;">
-        <button class="btn secondary" type="button" @click="editing = false">取消</button>
-        <button class="btn" type="submit" :disabled="saving">保存</button>
-      </div>
-    </form>
+          <div class="actions" style="margin-top: 14px;">
+            <button class="btn secondary" type="button" @click="editing = false">取消</button>
+            <button class="btn" type="submit" :disabled="saving">保存</button>
+          </div>
+        </form>
+      </template>
 
-    <table>
-      <thead>
-        <tr>
-          <th>渠道</th>
-          <th>Base URL</th>
-          <th>探活</th>
-          <th>状态</th>
-          <th>健康</th>
-          <th v-if="canWrite">操作</th>
-        </tr>
-      </thead>
-      <tbody>
-        <tr v-if="items.length === 0">
-          <td :colspan="canWrite ? 6 : 5" class="muted">还没有渠道</td>
-        </tr>
-        <tr v-for="item in items" :key="item.id">
-          <td>
-            <span class="name-with-dot">
-              <VendorMark v-if="item.provider_code" :code="item.provider_code" />
-              <span class="dot" :class="item.health?.color || 'gray'" :title="healthTitle(item)"></span>
-              {{ item.name }}
-            </span>
-          </td>
-          <td class="mono">{{ item.base_url }}</td>
-          <td class="mono muted">{{ probeLabel(item) }}</td>
-          <td><span class="badge" :class="statusClass(item.status)">{{ statusLabel(item.status) }}</span></td>
-          <td>
-            <span class="health-label">
-              <span class="dot" :class="item.health?.color || 'gray'"></span>
-              {{ healthText(item) }}
-            </span>
-          </td>
-          <td v-if="canWrite">
-            <button class="btn link" type="button" @click="startEdit(item)">编辑</button>
-            <button class="btn link" type="button" @click="remove(item)">删除</button>
-          </td>
-        </tr>
-      </tbody>
-    </table>
+      <template #cell-name="{ row: item }">
+        <span class="name-with-dot">
+          <VendorMark v-if="item.provider_code" :code="item.provider_code" />
+          <span class="dot" :class="item.health?.color || 'gray'" :title="healthTitle(item)"></span>
+          {{ item.name }}
+        </span>
+      </template>
+      <template #cell-base_url="{ row: item }"><span class="mono">{{ item.base_url }}</span></template>
+      <template #cell-probe="{ row: item }"><span class="mono muted">{{ probeLabel(item) }}</span></template>
+      <template #cell-status="{ row: item }">
+        <span class="badge" :class="statusClass(item.status)">{{ statusLabel(item.status) }}</span>
+      </template>
+      <template #cell-health="{ row: item }">
+        <span class="health-label">
+          <span class="dot" :class="item.health?.color || 'gray'"></span>
+          {{ healthText(item) }}
+        </span>
+      </template>
+      <template #cell-actions="{ row: item }">
+        <button class="btn link" type="button" @click="startEdit(item)">编辑</button>
+        <button class="btn link" type="button" @click="remove(item)">删除</button>
+      </template>
+    </DataTable>
   </section>
 </template>
 
@@ -194,6 +191,8 @@ import { hasCap } from '../auth'
 import Can from '../components/Can.vue'
 import SearchSelect from '../components/SearchSelect.vue'
 import VendorMark from '../components/VendorMark.vue'
+import DataTable from '../components/DataTable.vue'
+import { usePagedList } from '../composables/usePagedList'
 import { useConfirm } from '../composables/useConfirm'
 import { useToast } from '../composables/useToast'
 import { FormError, isInputProblem } from '../form-error'
@@ -201,7 +200,8 @@ import { FormError, isInputProblem } from '../form-error'
 const { ask: askConfirm } = useConfirm()
 const toast = useToast()
 
-const items = ref([])
+// server-paged; q searches name, provider and base URL
+const list = usePagedList((params) => api.listChannels(params))
 const providers = ref([])
 const routes = ref([])
 const routesReady = ref(false)
@@ -209,6 +209,14 @@ const error = ref('')
 const editing = ref(false)
 const saving = ref(false)
 const canWrite = computed(() => hasCap('channel.write'))
+const columns = computed(() => [
+  { key: 'name', title: '渠道', sortable: true },
+  { key: 'base_url', title: 'Base URL', optional: true },
+  { key: 'probe', title: '探活', optional: true },
+  { key: 'status', title: '状态', sortable: true },
+  { key: 'health', title: '健康' },
+  ...(canWrite.value ? [{ key: 'actions', title: '操作' }] : []),
+])
 const form = reactive(emptyForm())
 const provider = ref(null)
 const selectedCode = ref('')
@@ -282,10 +290,13 @@ function statusClass(status) {
   return 'off'
 }
 
+// reload the channel table (current page) and what the provider form needs
 async function load() {
+  await Promise.all([list.reload(), loadAux()])
+}
+
+async function loadAux() {
   error.value = ''
-  const data = await api.listChannels()
-  items.value = data.items || []
   try {
     providers.value = (await api.listChannelProviders()).items || []
   } catch {
@@ -360,7 +371,7 @@ function applyProvider(p) {
   provider.value = p
   testResult.value = ''
   if (p.channel) {
-    const ch = items.value.find((item) => item.id === p.channel.id) || p.channel
+    const ch = list.items.find((item) => item.id === p.channel.id) || p.channel
     providerForm.name = ch.name
     providerForm.credential = ''
     providerForm.status = ch.status || 'enabled'
@@ -603,7 +614,5 @@ async function remove(item) {
   }
 }
 
-onMounted(async () => {
-  try { await load() } catch (e) { error.value = e.message }
-})
+onMounted(() => load())
 </script>

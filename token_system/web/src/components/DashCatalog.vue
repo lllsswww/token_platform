@@ -18,6 +18,7 @@
 import { computed } from 'vue'
 import { session, hasAny } from '../auth'
 import { registry, menuVisible } from '../ui-registry'
+import { buildGroups } from '../nav-groups'
 
 const props = defineProps({
   portal: { type: Boolean, default: false },
@@ -25,21 +26,7 @@ const props = defineProps({
 
 const groups = computed(() => {
   const allowed = registry.filter((p) => p.menu && hasAny(p.caps) && menuVisible(p, session.data_scope?.type))
-  const out = []
-  for (const item of allowed) {
-    const name = props.portal ? (item.portalGroup || '其它') : (item.group || '其它')
-    let g = out.find((x) => x.name === name)
-    if (!g) {
-      g = { name, items: [] }
-      out.push(g)
-    }
-    g.items.push(item)
-  }
-  if (props.portal) {
-    const order = ['探索', '体验中心', '账户管理', '选购', '费用', '资源', '通知']
-    out.sort((a, b) => order.indexOf(a.name) - order.indexOf(b.name))
-  }
-  return out
+  return buildGroups(allowed, { portal: props.portal })
 })
 
 function colCount(n) {

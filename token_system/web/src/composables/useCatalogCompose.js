@@ -1,5 +1,5 @@
 import { computed, reactive, ref, watch } from 'vue'
-import { outsideSaleWindow } from '../catalog-util'
+import { outsideSaleWindow, stockState } from '../catalog-util'
 
 export const COMPOSE_LABELS = ['GPU', '存储', '网络', '确认']
 const COMPOSE_TYPES = ['compute', 'storage', 'network']
@@ -18,7 +18,9 @@ export function useCatalogCompose(data, co, shelf, { setView }) {
     if (!item || item.status !== 'on_sale' || outsideSaleWindow(item)) return '未上架'
     if (!item.delivery_ready) return '还不能交付'
     if (item.billing_mode !== 'metered' && !item.price?.has_published) return '未发布价格'
-    if (item.inventory && !item.inventory.unlimited && Number(item.inventory.available) <= 0) return '库存为 0'
+    const stock = stockState(item)
+    if (stock.kind === 'soldout') return '库存为 0'
+    if (stock.blocks) return stock.text
     if (!data.bindingOk(item)) return '关联的模型或资源没启用'
     return ''
   }
@@ -27,7 +29,7 @@ export function useCatalogCompose(data, co, shelf, { setView }) {
   }
   function emptyReason(type) {
     const all = data.items.filter((item) => item.resource_type === type)
-    if (!all.length) return '这一步没有可选商品。可能是未上架、受众不符、还不能交付、未发布价格，或库存为 0。'
+    if (!all.length) return '这一步没有可选商品。可能是未上架、受众不符、还不能交付、未发布价格，库存为 0，或库存未上报、已过期。'
     const reasons = [...new Set(all.map(reason).filter(Boolean))]
     return reasons.length ? `这一步没有可选商品：${reasons.join('、')}。` : '这一步没有可选商品。'
   }

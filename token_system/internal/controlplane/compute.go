@@ -340,7 +340,7 @@ func (s *Server) inventoryBook() *inventory.DB {
 	if s == nil || s.Store == nil || s.Store.DB == nil {
 		return nil
 	}
-	return &inventory.DB{SQL: s.Store.DB}
+	return &inventory.DB{SQL: s.Store.DB, NodeGPU: s.NodeGPU}
 }
 
 func (s *Server) getComputeInventory(c *gin.Context) {

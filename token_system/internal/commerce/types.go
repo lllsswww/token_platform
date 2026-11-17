@@ -547,6 +547,11 @@ func (b Bill) ToDTO() BillDTO {
 	return dto
 }
 
+// ListFilter is the paging and filter of the commerce lists. From and To are a
+// creation-time window with BOTH ends inclusive; ListOrders and ListRecharges
+// apply it (the other lists take the fields but ignore them). created_at is
+// DATETIME(3), so a caller that wants "up to, not including, T" sends T minus
+// one millisecond.
 type ListFilter struct {
 	TenantID int64
 	Status   string

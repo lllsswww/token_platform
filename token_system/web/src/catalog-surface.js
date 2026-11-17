@@ -12,16 +12,20 @@ export const consoleSurface = {
   name: 'console',
   // may pick the tenant an order is created for (still needs tenant.read)
   pickTenant: true,
-  // `filter` is the on-sale / off-sale selector of the toolbar
-  skuInShelf: (item, filter) => item.status === filter,
-  bundleInShelf: (item, filter) => item.status === filter,
+  // `filter` is the status selector of the toolbar: on_sale, off_sale or all
+  skuInShelf: (item, filter) => filter === 'all' || item.status === filter,
+  bundleInShelf: (item, filter) => filter === 'all' || item.status === filter,
   // headline counters on top of the page
   skuOnSale: (item) => item.status === 'on_sale',
   bundleTabOn: (view) => view === 'bundle',
   showBundles: (view) => view === 'all' || view === 'bundle',
   showSkus: (view) => view === 'all' || view === 'sku' || SKU_TYPES.includes(view),
   bundleEmpty: (filter) => (filter === 'off_sale' ? '没有已下架的套餐。' : '还没有套餐。点「编排套餐」，把几件单品配成一套。'),
-  skuEmpty: (filter) => (filter === 'off_sale' ? '没有已下架的单品。' : '还没有在售单品。点「上架单品」添加。'),
+  skuEmpty: (filter) => {
+    if (filter === 'off_sale') return '没有已下架的单品。'
+    if (filter === 'all') return '还没有商品。点「上架单品」添加。'
+    return '还没有在售单品。点「上架单品」添加。'
+  },
 }
 
 // The shop has three tabs (bundles, compose, single products); every other

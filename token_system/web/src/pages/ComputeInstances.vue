@@ -4,94 +4,90 @@
     <div v-if="error" class="alert err">{{ error }}</div>
     <div v-if="notice" class="alert ok">{{ notice }}</div>
 
-    <div class="toolbar">
-      <Can cap="compute.instance.write">
-        <button class="btn" type="button" @click="startCreate">发布常驻副本</button>
-        <button class="btn secondary" type="button" :disabled="sampling" @click="sampleNow">立即上报时长</button>
-      </Can>
-      <label class="inline-filter">
-        状态
-        <select v-model="statusFilter" @change="load">
-          <option value="">全部</option>
-          <option value="running">running</option>
-          <option value="creating">creating</option>
-          <option value="failed">failed</option>
-          <option value="released">released</option>
-        </select>
-      </label>
-    </div>
+    <DataTable
+      :columns="columns"
+      v-bind="list.bind"
+      row-key="instance_id"
+      search-placeholder="搜索实例、模型或计算池"
+      empty-text="还没有实例。启动推理进程会为 INFERENCE_MODELS 自动 Allocate，或在这里手动发布。"
+      @page="list.goPage"
+      @sort="list.sortBy"
+      @search="list.search"
+      @retry="list.reload"
+    >
+      <template #toolbar>
+        <Can cap="compute.instance.write">
+          <button class="btn" type="button" @click="startCreate">发布常驻副本</button>
+          <button class="btn secondary" type="button" :disabled="sampling" @click="sampleNow">立即上报时长</button>
+        </Can>
+        <label class="inline-filter">
+          状态
+          <select v-model="list.filters.status" data-filter-status @change="list.refilter()">
+            <option value="">全部</option>
+            <option value="running">running</option>
+            <option value="creating">creating</option>
+            <option value="failed">failed</option>
+            <option value="released">released</option>
+          </select>
+        </label>
+      </template>
 
-    <form v-if="editing" class="inset-form" @submit.prevent="allocate">
-      <div class="grid2">
-        <div>
-          <label>模型名</label>
-          <input v-model="form.model" required placeholder="demo-gpu" class="mono" />
-        </div>
-        <div>
-          <label>计算池</label>
-          <SearchSelect
-            v-model="form.pool_id"
-            :options="poolOptions"
-            placeholder="自动选择可用池"
-            search-placeholder="搜索计算池"
-            clearable
-            empty-label="自动选择可用池"
-          />
-        </div>
-        <div>
-          <label>占用卡数</label>
-          <input v-model.number="form.gpu_count" type="number" min="1" max="64" />
-        </div>
-      </div>
-      <p class="muted tiny" style="margin-top:10px;">同一模型在同一池里重复发布会复用已 running 的实例。</p>
-      <div class="actions" style="margin-top: 14px;">
-        <button class="btn secondary" type="button" @click="editing = false">取消</button>
-        <button class="btn" type="submit" :disabled="saving">Allocate</button>
-      </div>
-    </form>
+      <template #above>
+        <form v-if="editing" class="inset-form" @submit.prevent="allocate">
+          <div class="grid2">
+            <div>
+              <label>模型名</label>
+              <input v-model="form.model" required placeholder="demo-gpu" class="mono" />
+            </div>
+            <div>
+              <label>计算池</label>
+              <SearchSelect
+                v-model="form.pool_id"
+                :options="poolOptions"
+                placeholder="自动选择可用池"
+                search-placeholder="搜索计算池"
+                clearable
+                empty-label="自动选择可用池"
+              />
+            </div>
+            <div>
+              <label>占用卡数</label>
+              <input v-model.number="form.gpu_count" type="number" min="1" max="64" />
+            </div>
+          </div>
+          <p class="muted tiny" style="margin-top:10px;">同一模型在同一池里重复发布会复用已 running 的实例。</p>
+          <div class="actions" style="margin-top: 14px;">
+            <button class="btn secondary" type="button" @click="editing = false">取消</button>
+            <button class="btn" type="submit" :disabled="saving">Allocate</button>
+          </div>
+        </form>
+      </template>
 
-    <div class="table-wrap">
-      <table>
-        <thead>
-          <tr>
-            <th>实例</th>
-            <th>模型</th>
-            <th>计算池</th>
-            <th class="num">卡数</th>
-            <th>状态</th>
-            <th>开始</th>
-            <th v-if="canWrite">操作</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-if="!loading && items.length === 0">
-            <td :colspan="canWrite ? 7 : 6" class="muted">还没有实例。启动推理进程会为 INFERENCE_MODELS 自动 Allocate，或在这里手动发布。</td>
-          </tr>
-          <tr v-for="item in items" :key="item.instance_id">
-            <td>
-              <div class="mono">{{ shortId(item.instance_id) }}</div>
-              <div class="muted tiny">{{ item.gpu_type || '—' }}</div>
-            </td>
-            <td class="mono">{{ item.model }}</td>
-            <td>{{ item.pool_name || ('#' + item.pool_id) }}</td>
-            <td class="num mono">{{ item.gpu_count }}</td>
-            <td><span class="badge" :class="statusClass(item.status)">{{ statusLabel(item.status) }}</span></td>
-            <td>
-              <div>{{ formatTime(item.started_at) }}</div>
-              <div class="muted tiny" v-if="item.released_at">释放 {{ formatTime(item.released_at) }}</div>
-            </td>
-            <td v-if="canWrite">
-              <button
-                v-if="item.status === 'running' || item.status === 'creating' || item.status === 'failed'"
-                class="btn link"
-                type="button"
-                @click="release(item)"
-              >释放</button>
-            </td>
-          </tr>
-        </tbody>
-      </table>
-    </div>
+      <template #cell-instance="{ row: item }">
+        <div class="mono">{{ shortId(item.instance_id) }}</div>
+        <div class="muted tiny">{{ item.gpu_type || '—' }}</div>
+      </template>
+      <template #cell-model="{ row: item }"><span class="mono">{{ item.model }}</span></template>
+      <template #cell-pool="{ row: item }">{{ item.pool_name || ('#' + item.pool_id) }}</template>
+      <template #cell-gpu_count="{ row: item }"><span class="mono">{{ item.gpu_count }}</span></template>
+      <template #cell-status="{ row: item }">
+        <span class="badge" :class="statusClass(item.status)">{{ statusLabel(item.status) }}</span>
+      </template>
+      <template #cell-started="{ row: item }">
+        <div>{{ formatTime(item.started_at) }}</div>
+        <div v-if="item.released_at" class="muted tiny">释放 {{ formatTime(item.released_at) }}</div>
+      </template>
+      <template #cell-actions="{ row: item }">
+        <button
+          v-if="item.status === 'running' || item.status === 'creating' || item.status === 'failed'"
+          class="btn link"
+          type="button"
+          @click="release(item)"
+        >
+          释放
+        </button>
+      </template>
+    </DataTable>
   </section>
 </template>
 
@@ -101,6 +97,8 @@ import { api } from '../api'
 import { hasCap } from '../auth'
 import Can from '../components/Can.vue'
 import SearchSelect from '../components/SearchSelect.vue'
+import DataTable from '../components/DataTable.vue'
+import { usePagedList } from '../composables/usePagedList'
 import { namedOptions } from '../select-options'
 import { useConfirm } from '../composables/useConfirm'
 import { useToast } from '../composables/useToast'
@@ -108,16 +106,27 @@ import { useToast } from '../composables/useToast'
 const { ask } = useConfirm()
 const toast = useToast()
 
-const items = ref([])
+// server-paged; status is a server filter, q searches instance, model and pool name
+const list = usePagedList((params) => api.listComputeInstances(params), {
+  filters: { status: '' },
+  isFiltered: (f) => f.status !== '',
+})
 const pools = ref([])
 const error = ref('')
 const notice = ref('')
 const editing = ref(false)
 const saving = ref(false)
 const sampling = ref(false)
-const loading = ref(false)
-const statusFilter = ref('')
 const canWrite = computed(() => hasCap('compute.instance.write'))
+const columns = computed(() => [
+  { key: 'instance', title: '实例', sortable: true, sortKey: 'instance_id' },
+  { key: 'model', title: '模型', sortable: true },
+  { key: 'pool', title: '计算池', sortable: true },
+  { key: 'gpu_count', title: '卡数', sortable: true, align: 'num' },
+  { key: 'status', title: '状态', sortable: true },
+  { key: 'started', title: '开始', sortable: true, sortKey: 'created_at' },
+  ...(canWrite.value ? [{ key: 'actions', title: '操作' }] : []),
+])
 const poolOptions = computed(() => namedOptions(pools.value, (p) => `${p.name} · 余 ${p.available}/${p.capacity}`))
 const form = reactive({ model: 'demo-gpu', pool_id: '', gpu_count: 1 })
 
@@ -143,20 +152,6 @@ function formatTime(iso) {
   if (Number.isNaN(d.getTime())) return iso
   const pad = (n) => String(n).padStart(2, '0')
   return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
-}
-
-async function load() {
-  loading.value = true
-  error.value = ''
-  try {
-    const qs = statusFilter.value ? `status=${encodeURIComponent(statusFilter.value)}` : ''
-    const data = await api.listComputeInstances(qs)
-    items.value = data.items || []
-  } catch (e) {
-    error.value = e.message
-  } finally {
-    loading.value = false
-  }
 }
 
 async function loadPools() {
@@ -190,7 +185,7 @@ async function allocate() {
     await api.allocateCompute(body)
     editing.value = false
     notice.value = '已保持 running'
-    await load()
+    await list.reload()
   } catch (e) {
     error.value = e.message
   } finally {
@@ -212,7 +207,7 @@ async function release(item) {
   try {
     await api.releaseCompute(item.instance_id)
     notice.value = '已释放'
-    await load()
+    await list.reload()
   } catch (e) {
     toast.error(e)
   }
@@ -232,11 +227,8 @@ async function sampleNow() {
   }
 }
 
-onMounted(async () => {
-  try {
-    await Promise.all([load(), loadPools()])
-  } catch (e) {
-    error.value = e.message
-  }
+onMounted(() => {
+  list.load()
+  loadPools()
 })
 </script>

@@ -109,6 +109,7 @@
       </label>
       <div class="filter-actions">
         <button class="btn" type="submit" :disabled="loading">筛选</button>
+        <CsvExportButton filename="充值记录" :columns="exportColumns" :rows="items" :fetch-page="fetchExportPage" date-label="创建时间" />
       </div>
     </form>
 
@@ -184,6 +185,8 @@ import Can from '../components/Can.vue'
 import TenantSelect from '../components/TenantSelect.vue'
 import SearchSelect from '../components/SearchSelect.vue'
 import PspMark from '../components/PspMark.vue'
+import CsvExportButton from '../components/CsvExportButton.vue'
+import { dateTimeText, inclusiveWindow, overrideWindow } from '../export-range'
 import { PSP_OPTIONS, pspLabel } from '../psp-options'
 import { useConfirm } from '../composables/useConfirm'
 import { useToast } from '../composables/useToast'
@@ -257,6 +260,29 @@ function query() {
   if (filters.status) q.set('status', filters.status)
   q.set('page_size', '50')
   return q.toString()
+}
+
+// CSV export. Amounts are the server's exact decimal strings.
+const exportColumns = [
+  { title: '充值单号', key: 'recharge_no' },
+  { title: '租户', get: (r) => r.tenant_name || (r.tenant_id ? `#${r.tenant_id}` : '') },
+  { title: '金额', key: 'amount' },
+  { title: '币种', key: 'currency' },
+  { title: '渠道', get: (r) => (r.payment?.psp ? pspLabel(r.payment.psp) : '') },
+  { title: '状态', get: (r) => statusLabel(r.status) },
+  { title: '创建时间', get: (r) => dateTimeText(r.created_at) },
+  { title: '入账时间', get: (r) => dateTimeText(r.confirmed_at) },
+  { title: '支付单号', get: (r) => r.payment?.payment_no || r.payment_no || '' },
+]
+
+// One page of the export: the page's tenant / status filter and the window
+// chosen in the export panel. Recharges read `to` as inclusive.
+function fetchExportPage({ page: pageNo, pageSize: size, from, to }) {
+  const q = new URLSearchParams(query())
+  q.set('page', String(pageNo))
+  q.set('page_size', String(size))
+  overrideWindow(q, inclusiveWindow({ from, to }))
+  return api.listRecharges(q.toString())
 }
 
 async function reload() {

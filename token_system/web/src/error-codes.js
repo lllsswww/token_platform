@@ -7,6 +7,7 @@ const CODES = {
   // step-up and audit (batch 0A)
   REAUTH_REQUIRED: { message: null, hint: '输入当前登录密码后会自动继续刚才的操作。' },
   REAUTH_INVALID_PASSWORD: { message: '密码不正确', hint: '请重新输入当前登录账号的密码。' },
+  REAUTH_SSO_ONLY: { message: null, hint: '单点登录账号没有本地密码，需由有本地账号的管理员操作。' },
   REAUTH_UNAVAILABLE: { message: null, hint: '当前部署没有启用二次验证，请联系平台管理员。' },
   REASON_REQUIRED: { message: null, hint: '这类操作会写入审计，请填写操作原因。' },
   LOGIN_LOCKED: { message: '密码错误次数过多', hint: '请 15 分钟后再试。' },
@@ -26,11 +27,21 @@ const CODES = {
   // catalog (catalog.MapError and httperr)
   BUNDLE_BINDING_VIOLATION: { message: null, hint: '套餐里的资源绑定关系不满足，请先调整组合。' },
   INSUFFICIENT_RESOURCE_INVENTORY: { message: '资源库存不足', hint: '到“库存”确认可售量，或换一个集群、规格。' },
+  INVENTORY_UNREPORTED: { message: null, hint: '这类资源还没有集群上报。到“库存”确认采集是否接入，这不是售罄。' },
+  INVENTORY_STALE: { message: null, hint: '上报已过期，数据恢复后才能下单。到“库存”查看最后上报时间，这不是售罄。' },
+  NO_JOINT_CLUSTER: { message: null, hint: '订单里的资源没有一个集群能同时提供。按提示补齐缺的那类资源，或到“库存”查看各集群的上报。' },
   SKU_OFF_SHELF: { message: '商品已下架', hint: '重新上架后再试。' },
   DELIVERY_NOT_READY: { message: '商品还不能交付', hint: '先到商品里补齐交付配置并标记可交付。' },
   SKU_PRICE_MISSING: { message: null, hint: '包月商品要先有生效中的价格才能上架。到商品卡片的「定价」发布价格后再上架。' },
   ALREADY_RELEASED: { message: '资源已经释放过了', hint: '刷新列表查看最新状态。' },
   SKU_IN_USE: { message: '商品仍被订单或资源引用', hint: '先释放关联的资源，再删除商品。' },
+
+  // force release (batch 2B)
+  FORCE_RELEASE_NOT_ALLOWED: { message: null, hint: '只有失败、已回滚或部分回滚的开通任务可以强制释放；已开通的资源属于租户，请由租户自己释放。' },
+  FORCE_RELEASE_IN_PROGRESS: { message: null, hint: '任务正在处理中，等它结束后刷新再试。' },
+  FORCE_RELEASE_PROVIDER_FAILED: { message: null, hint: '底层资源没有释放成功，任务和资源保持原样。修复后可以再次强制释放。' },
+  JOB_FORCE_RELEASED: { message: null, hint: '这个任务已被平台强制释放，不能再重试；需要的话请租户重新下单。' },
+  CONFIRM_MISMATCH: { message: null, hint: '输入的编号要和对象编号完全一致。' },
 
   // not configured (batch 0A)
   STUDIO_UNAVAILABLE: { message: null, hint: '试炼场服务未就绪。' },

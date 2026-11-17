@@ -13,6 +13,7 @@ import (
 	"token_system/internal/compute"
 	"token_system/internal/inventory"
 	"token_system/internal/notify"
+	"token_system/internal/redact"
 
 	"github.com/google/uuid"
 	"github.com/shopspring/decimal"
@@ -55,6 +56,12 @@ func (s *Service) RunProvisioning(ctx context.Context, order PaidOrder) error {
 		case JobActive:
 			return nil
 		case JobProvisioning:
+			return nil
+		}
+		if isForceReleased(existing) {
+			// A redelivered "order paid" event must not hand the resources back
+			// that the platform has just taken away.
+			log.Printf("provision %s: order %s was force-released by the platform, not provisioning again", existing.ProvisioningID, order.OrderNo)
 			return nil
 		}
 		return s.retryLocked(ctx, existing)
@@ -129,10 +136,30 @@ func (s *Service) Retry(ctx context.Context, provisioningID string) (Job, error)
 	if job.Status != JobFailed && job.Status != JobRolledBack && job.Status != JobPending && job.Status != JobPartial {
 		return Job{}, fmt.Errorf("%w: status=%s", ErrJobStatus, job.Status)
 	}
+	if isForceReleased(job) {
+		return Job{}, fmt.Errorf("%w: 该任务的资源已被平台强制释放，不能再重试；如需重新开通，请客户重新下单", ErrForceReleased)
+	}
 	if err := s.retryLocked(ctx, job); err != nil {
 		return Job{}, err
 	}
 	return s.Store.GetJob(ctx, provisioningID)
+}
+
+// hydratedPlan reads a stored plan and rebuilds the decimal quantity that the
+// JSON does not carry (PlanItem.Quantity is json:"-"; QuantityStr is stored).
+// Every path that works from a saved plan (retry, release, force release) must
+// go through it, or a multi-unit order would reserve and give back 1 unit.
+func hydratedPlan(raw json.RawMessage) []PlanItem {
+	var plan []PlanItem
+	_ = json.Unmarshal(raw, &plan)
+	for i := range plan {
+		if d, err := decimal.NewFromString(strings.TrimSpace(plan[i].QuantityStr)); err == nil && d.GreaterThan(decimal.Zero) {
+			plan[i].Quantity = d
+		} else {
+			plan[i].Quantity = decimal.NewFromInt(1)
+		}
+	}
+	return plan
 }
 
 type provisionLockKey struct{}
@@ -153,8 +180,7 @@ func (s *Service) retryLocked(ctx context.Context, job Job) error {
 	if job.Status == JobActive || job.Status == JobProvisioning {
 		return nil
 	}
-	var plan []PlanItem
-	_ = json.Unmarshal(job.PlanJSON, &plan)
+	plan := hydratedPlan(job.PlanJSON)
 	skus, err := s.Store.ListSKUs(ctx, "", "")
 	if err != nil {
 		return err
@@ -193,7 +219,7 @@ func (s *Service) withProvisionLock(ctx context.Context, id string, fn func(cont
 		return err
 	}
 	if got.Int64 != 1 {
-		return fmt.Errorf("%w: provisioning is already running", ErrJobStatus)
+		return fmt.Errorf("%w: %w", ErrJobStatus, ErrProvisioningBusy)
 	}
 	defer conn.ExecContext(context.Background(), `SELECT RELEASE_LOCK(?)`, "prov:"+id)
 	return fn(ctx)
@@ -258,7 +284,9 @@ func (s *Service) execute(ctx context.Context, job Job, plan []PlanItem, byCode 
 	undos := make([]func() error, 0)
 	var held []heldStock
 	fail := func(err error) error {
-		reason := err.Error()
+		// rollback_reason is VARCHAR(512); the part every audience may read comes
+		// first, so a cut loses platform detail before it loses anything else.
+		reason := redact.Truncate(err.Error(), 400)
 		saveCtx := context.WithoutCancel(ctx)
 		undoErr := applyUndos(undos)
 		if undoErr != nil {
@@ -293,6 +321,18 @@ func (s *Service) execute(ctx context.Context, job Job, plan []PlanItem, byCode 
 	cluster, err := s.planCluster(ctx, plan)
 	if err != nil {
 		return fail(err)
+	}
+	// The platform picks the cluster every resource of the order is placed in
+	// (D12) and writes it on the job before anything is reserved.
+	cluster, err = s.selectCluster(ctx, plan, byCode, cluster)
+	if err != nil {
+		return fail(err)
+	}
+	if cluster != "" && job.ClusterRef != cluster {
+		job.ClusterRef = cluster
+		if err := s.Store.UpdateJob(ctx, job); err != nil {
+			return fail(err)
+		}
 	}
 	ctx = inventory.WithCluster(ctx, cluster)
 	for _, item := range orderedPlan(plan) {
@@ -377,7 +417,8 @@ func (s *Service) emitFailed(ctx context.Context, job Job) {
 	if s == nil || s.Notices == nil {
 		return
 	}
-	ev, ok := notify.ProvisionEvent(job.TenantID, job.ProvisioningID, job.OrderID, job.RollbackReason)
+	// the notice goes to the tenant: no cluster or node names in it
+	ev, ok := notify.ProvisionEvent(job.TenantID, job.ProvisioningID, job.OrderID, redact.PublicText(job.RollbackReason))
 	if !ok {
 		return
 	}
@@ -421,6 +462,12 @@ func (s *Service) createOne(ctx context.Context, job Job, item PlanItem, sku SKU
 			PoolID:   spec.PoolID,
 			GPUCount: gpu,
 			GPUType:  spec.GPUType,
+			// The cluster the order was placed in: every resource is
+			// allocated inside it.
+			ClusterRef: inventory.ClusterFrom(ctx),
+			// A customer order is a dedicated deployment, never a seat on a
+			// resident replica that other callers use.
+			Exclusive: true,
 		})
 		if err != nil {
 			if errors.Is(err, compute.ErrCapacity) || strings.Contains(strings.ToLower(err.Error()), "insufficient") {
@@ -430,6 +477,15 @@ func (s *Service) createOne(ctx context.Context, job Job, item PlanItem, sku SKU
 		}
 		cid := id
 		undo = func() error { return s.Compute.Release(context.Background(), cid) }
+		// An allocator that ignores cluster_ref (an older compute service)
+		// must not leave a GPU in another cluster than the rest of the order.
+		var placed struct {
+			PoolID int64 `json:"pool_id"`
+		}
+		_ = json.Unmarshal(out, &placed)
+		if perr := s.verifyPlacement(ctx, inventory.ClusterFrom(ctx), placed.PoolID); perr != nil {
+			return Instance{}, undo, perr
+		}
 	case TypeStorage:
 		prov := s.Storage
 		if prov == nil {
@@ -470,6 +526,13 @@ func (s *Service) createOne(ctx context.Context, job Job, item PlanItem, sku SKU
 		Status:         InstCreating,
 	}
 	if err := s.Store.InsertInstance(ctx, s.Store.DB, inst); err != nil {
+		if isDup(err) && sku.ResourceType == TypeCompute {
+			// The allocator handed back an instance that already backs another
+			// resource row (an old compute service ignoring "exclusive"). It is
+			// not ours: refuse it and do NOT release it, or the other order's
+			// running instance would be stopped by this job's rollback.
+			return Instance{}, nil, fmt.Errorf("%w: 算力实例 %s 已被其他开通任务占用，不能共享，请重试或联系平台", ErrInventory, id)
+		}
 		if undo == nil {
 			return Instance{}, nil, err
 		}
@@ -600,7 +663,7 @@ func (s *Service) saveFailedJob(ctx context.Context, job Job, held []heldStock, 
 	}
 	defer func() { _ = tx.Rollback() }()
 	if restoreStock {
-		if err := restoreStockTx(ctx, tx, held); err != nil {
+		if err := restoreStockTx(ctx, tx, s.legacyHeld(held)); err != nil {
 			return err
 		}
 	}
@@ -627,7 +690,7 @@ func (s *Service) restorePartialStock(ctx context.Context, job Job, plan []PlanI
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err := restoreStockTx(ctx, tx, held); err != nil {
+	if err := restoreStockTx(ctx, tx, s.legacyHeld(held)); err != nil {
 		return err
 	}
 	res, err := tx.ExecContext(ctx, `
@@ -641,6 +704,19 @@ func (s *Service) restorePartialStock(ctx context.Context, job Job, plan []PlanI
 		return fmt.Errorf("%w: partial job changed before stock was restored", ErrJobStatus)
 	}
 	return tx.Commit()
+}
+
+// legacyHeld keeps the holds whose stock lives in spec.stock. In report mode a
+// storage or network hold is an inventory_hold row that its provider releases,
+// so there is no spec.stock counter to give back.
+func (s *Service) legacyHeld(held []heldStock) []heldStock {
+	out := make([]heldStock, 0, len(held))
+	for _, h := range held {
+		if s.usesLegacyStock(h.sku) {
+			out = append(out, h)
+		}
+	}
+	return out
 }
 
 func restoreStockTx(ctx context.Context, tx *sql.Tx, held []heldStock) error {
@@ -670,14 +746,14 @@ func restoreStockTx(ctx context.Context, tx *sql.Tx, held []heldStock) error {
 }
 
 func (s *Service) reserveStock(ctx context.Context, sku SKU, item PlanItem) error {
-	if sku.ResourceType == TypeCompute {
+	if !s.usesLegacyStock(sku) {
 		return nil
 	}
 	return s.adjustSKUStock(ctx, sku.ID, -stockNeed(item.Quantity))
 }
 
 func (s *Service) releaseStock(ctx context.Context, sku SKU, item PlanItem) error {
-	if sku.ResourceType == TypeCompute {
+	if !s.usesLegacyStock(sku) {
 		return nil
 	}
 	return s.adjustSKUStock(ctx, sku.ID, stockNeed(item.Quantity))

@@ -76,6 +76,9 @@ type ReconTicketFilter struct {
 	Query string
 	Sort  string
 	Order string
+	// From (inclusive) and To (exclusive) bound created_at; zero = no bound.
+	From time.Time
+	To   time.Time
 }
 
 func (f ReconTicketFilter) LimitOffset() (int, int) {
@@ -197,6 +200,14 @@ func (s *Store) ListReconTickets(ctx context.Context, f ReconTicketFilter) ([]Re
 	if c, a := reconSearchClause(f.Query); c != "" {
 		where = append(where, c)
 		args = append(args, a...)
+	}
+	if !f.From.IsZero() {
+		where = append(where, "t.created_at >= ?")
+		args = append(args, f.From)
+	}
+	if !f.To.IsZero() {
+		where = append(where, "t.created_at < ?")
+		args = append(args, f.To)
 	}
 	clause := strings.Join(where, " AND ")
 	var total int

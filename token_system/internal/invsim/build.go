@@ -35,6 +35,9 @@ type StorageRow struct {
 	Replication     int    `json:"replication"`
 	Encrypted       bool   `json:"encrypted"`
 	Reachable       bool   `json:"reachable"`
+	// Left out of the report when empty, so the platform keeps its setting.
+	Accounting      string  `json:"accounting,omitempty"`
+	OvercommitRatio float64 `json:"overcommit_ratio,omitempty"`
 }
 
 type NetworkRow struct {
@@ -42,6 +45,9 @@ type NetworkRow struct {
 	NetworkID     string `json:"network_id"`
 	BandwidthMbps int    `json:"bandwidth_mbps"`
 	Healthy       bool   `json:"healthy"`
+
+	Accounting      string  `json:"accounting,omitempty"`
+	OvercommitRatio float64 `json:"overcommit_ratio,omitempty"`
 }
 
 type GPURow struct {
@@ -94,6 +100,8 @@ func Build(c Config, omit Omit) Payload {
 				Replication:     s.Replication,
 				Encrypted:       s.Encrypted,
 				Reachable:       boolOr(s.Reachable, true),
+				Accounting:      s.Accounting,
+				OvercommitRatio: s.OvercommitRatio,
 			})
 		}
 	}
@@ -105,6 +113,9 @@ func Build(c Config, omit Omit) Payload {
 				NetworkID:     n.NetworkID,
 				BandwidthMbps: n.BandwidthMbps,
 				Healthy:       boolOr(n.Healthy, true),
+
+				Accounting:      n.Accounting,
+				OvercommitRatio: n.OvercommitRatio,
 			})
 		}
 	}

@@ -107,6 +107,15 @@ func (s *Store) ListRecharges(ctx context.Context, f ListFilter) ([]Recharge, in
 		where = append(where, "r.status = ?")
 		args = append(args, f.Status)
 	}
+	// Same window as ListOrders: created_at, both ends inclusive.
+	if !f.From.IsZero() {
+		where = append(where, "r.created_at >= ?")
+		args = append(args, f.From.UTC())
+	}
+	if !f.To.IsZero() {
+		where = append(where, "r.created_at <= ?")
+		args = append(args, f.To.UTC())
+	}
 	clause := strings.Join(where, " AND ")
 	var total int
 	if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM recharge r WHERE `+clause, args...).Scan(&total); err != nil {

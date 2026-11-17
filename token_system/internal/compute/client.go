@@ -40,10 +40,12 @@ func (c *Client) Health(ctx context.Context) (bool, error) {
 func (c *Client) Allocate(ctx context.Context, model string, hints Hints) (store.ComputeInstance, error) {
 	var out store.ComputeInstance
 	err := c.do(ctx, http.MethodPost, "/v1/allocate", allocateBody{
-		Model:    model,
-		PoolID:   hints.PoolID,
-		GPUCount: hints.GPUCount,
-		GPUType:  hints.GPUType,
+		Model:      model,
+		PoolID:     hints.PoolID,
+		GPUCount:   hints.GPUCount,
+		GPUType:    hints.GPUType,
+		Exclusive:  hints.Exclusive,
+		ClusterRef: hints.ClusterRef,
 	}, &out)
 	return out, err
 }

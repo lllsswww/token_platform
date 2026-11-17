@@ -29,7 +29,7 @@
       <div class="filter-actions">
         <button class="btn" type="submit" :disabled="loading">筛选</button>
         <button class="btn secondary" type="button" @click="reset">重置</button>
-        <CsvExportButton filename="审计" :columns="exportColumns" :rows="items" />
+        <CsvExportButton filename="审计" :columns="exportColumns" :rows="items" :fetch-page="fetchExportPage" date-label="操作时间" />
       </div>
     </form>
     <div v-if="error" class="alert err">{{ error }}</div>
@@ -117,16 +117,27 @@ const actions = [
   'tenant.create', 'tenant.update',
 ]
 
+function auditQuery(pageNo, size, from, to) {
+  const q = new URLSearchParams()
+  q.set('page', String(pageNo))
+  q.set('page_size', String(size))
+  if (filters.value.actor_user_id) q.set('actor_user_id', filters.value.actor_user_id)
+  if (filters.value.action) q.set('action', filters.value.action)
+  if (from) q.set('from', from)
+  if (to) q.set('to', to)
+  return q.toString()
+}
+
+// one page of the CSV export: the same operator and action filters, the chosen dates
+function fetchExportPage({ page: pageNo, pageSize: size, from, to }) {
+  return api.listAudit(auditQuery(pageNo, size, from, to))
+}
+
 async function load() {
   loading.value = true
   error.value = ''
   try {
-    const q = new URLSearchParams()
-    q.set('page', String(page.value))
-    q.set('page_size', String(pageSize))
-    if (filters.value.actor_user_id) q.set('actor_user_id', filters.value.actor_user_id)
-    if (filters.value.action) q.set('action', filters.value.action)
-    const data = await api.listAudit(q.toString())
+    const data = await api.listAudit(auditQuery(page.value, pageSize))
     items.value = data.items || []
     total.value = data.total || 0
   } catch (e) {

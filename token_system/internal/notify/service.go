@@ -14,6 +14,27 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
+// ErrEventDropped means the database refused the event row (for instance the
+// tenant does not exist), so nobody was or will be notified. It is permanent:
+// retrying the same event cannot succeed.
+var ErrEventDropped = errors.New("notify event was not recorded")
+
+// checkDedupHit runs when INSERT IGNORE wrote no row. That is success only if
+// the event already exists under its dedup key (a repeat). It also happens when
+// the database refused the row, e.g. the tenant does not exist; that must not
+// look like a delivered notice.
+func checkDedupHit(ctx context.Context, q querier, ev Event) error {
+	var have int
+	if err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM notify_event WHERE dedup_key = ?`, ev.DedupKey).Scan(&have); err != nil {
+		return err
+	}
+	if have == 0 {
+		log.Printf("notify event dropped: tenant=%d type=%s key=%s (row refused, tenant missing?)", ev.TenantID, ev.Type, ev.DedupKey)
+		return ErrEventDropped
+	}
+	return nil
+}
+
 type NoticeMailer interface {
 	SendNotice(to, subject, body string) error
 }
@@ -110,6 +131,9 @@ func (s *Service) Emit(ctx context.Context, ev Event) (err error) {
 	}
 	n, _ := res.RowsAffected()
 	if n == 0 {
+		if err := checkDedupHit(ctx, tx, ev); err != nil {
+			return err
+		}
 		return tx.Commit()
 	}
 	eventID, err := res.LastInsertId()
@@ -178,6 +202,9 @@ func (s *Service) EmitTo(ctx context.Context, ev Event, people []Recipient, emai
 	}
 	n, _ := res.RowsAffected()
 	if n == 0 {
+		if err := checkDedupHit(ctx, tx, ev); err != nil {
+			return err
+		}
 		return tx.Commit()
 	}
 	eventID, err := res.LastInsertId()
@@ -295,6 +322,9 @@ func (s *Service) DrainIngress(ctx context.Context, rdb *redis.Client, n int) {
 			continue
 		}
 		if err := s.Emit(ctx, ev); err != nil {
+			if errors.Is(err, ErrEventDropped) {
+				continue
+			}
 			log.Printf("notify emit: %v", err)
 			_ = PushIngress(ctx, rdb, ev)
 			return

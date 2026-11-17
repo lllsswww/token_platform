@@ -65,6 +65,11 @@ type Storage struct {
 	// Reachable defaults to true; set it to false to simulate a storage
 	// system the collector can see but cannot attach.
 	Reachable *bool `yaml:"reachable"`
+	// Accounting is "observed" (default; empty leaves what the platform has) or
+	// "quota"; OvercommitRatio is the quota multiplier (default 1.0). Both are
+	// only used when the platform runs with INVENTORY_SOURCE=report.
+	Accounting      string  `yaml:"accounting"`
+	OvercommitRatio float64 `yaml:"overcommit_ratio"`
 }
 
 type Network struct {
@@ -73,6 +78,9 @@ type Network struct {
 	BandwidthMbps int    `yaml:"bandwidth_mbps"`
 	// Healthy defaults to true.
 	Healthy *bool `yaml:"healthy"`
+	// Accounting / OvercommitRatio: see Storage.
+	Accounting      string  `yaml:"accounting"`
+	OvercommitRatio float64 `yaml:"overcommit_ratio"`
 }
 
 // Parse reads and validates a YAML config. Unknown keys are errors so a typo
@@ -190,6 +198,9 @@ func (c Config) Validate() error {
 		if s.ThroughputMbps < 0 {
 			bad("%s: throughput_mbps must not be negative", at)
 		}
+		if _, err := inventory.ValidateAccounting(s.Accounting, s.OvercommitRatio); err != nil {
+			bad("%s: %v", at, err)
+		}
 	}
 
 	seenNetwork := map[string]bool{}
@@ -205,6 +216,9 @@ func (c Config) Validate() error {
 		seenNetwork[key] = true
 		if n.BandwidthMbps <= 0 {
 			bad("%s: bandwidth_mbps must be positive", at)
+		}
+		if _, err := inventory.ValidateAccounting(n.Accounting, n.OvercommitRatio); err != nil {
+			bad("%s: %v", at, err)
 		}
 	}
 	return errors.Join(errs...)

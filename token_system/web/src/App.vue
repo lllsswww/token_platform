@@ -1,6 +1,6 @@
 <template>
   <div class="app-root" :class="{ 'is-auth': isPublic, 'is-app': !isPublic }">
-    <div ref="ambientEl" class="ambient" aria-hidden="true">
+    <div v-if="ambientOn" ref="ambientEl" class="ambient" aria-hidden="true" data-ambient>
       <div class="layer layer-a"><span class="orb orb-a"></span></div>
       <div class="layer layer-b"><span class="orb orb-b"></span></div>
       <div class="layer layer-c"><span class="orb orb-c"></span></div>
@@ -33,11 +33,20 @@
       </nav>
       <div class="side-foot">
         <router-link v-if="hasCap('token.read') || hasCap('playground.execute')" to="/api-guide">文档中心</router-link>
+        <label class="side-setting">
+          <span>界面动效</span>
+          <select :value="motionPref" aria-label="界面动效" :title="motionHint" data-motion-select @change="setMotion($event.target.value)">
+            <option v-for="p in MOTION_PREFS" :key="p" :value="p">{{ MOTION_LABELS[p] }}</option>
+          </select>
+        </label>
       </div>
     </aside>
     <div class="portal-main">
       <header class="portal-top">
         <h1 class="portal-title">{{ pageTitle }}</h1>
+        <button type="button" class="nav-search nav-search-top" data-nav-search aria-label="搜索页面" @click="openSearch">
+          <span>搜索</span><kbd aria-hidden="true">{{ shortcutLabel }}</kbd>
+        </button>
         <div class="who" @mouseenter="menuOpen = true" @mouseleave="menuOpen = false" @focusout="onMenuFocusOut">
           <button
             type="button"
@@ -84,6 +93,9 @@
           <div class="brand-sub">管理控制台</div>
         </div>
       </router-link>
+      <button type="button" class="nav-search" data-nav-search @click="openSearch">
+        <span>搜索页面、租户、商品</span><kbd aria-hidden="true">{{ shortcutLabel }}</kbd>
+      </button>
       <nav class="nav" aria-label="主导航">
         <div class="nav-home-group">
           <router-link to="/home">仪表盘</router-link>
@@ -92,25 +104,32 @@
           v-for="g in menuGroups"
           :key="g.name"
           class="nav-group"
-          :class="{ open: isGroupOpen(g.name) }"
+          :class="{ open: nav.isOpen(g.name), 'has-current': g.name === currentGroup }"
+          :data-nav-group="g.name"
         >
           <button
             class="nav-group-toggle"
             type="button"
-            :aria-expanded="isGroupOpen(g.name)"
+            :aria-expanded="nav.isOpen(g.name)"
             :aria-controls="'nav-' + g.name"
-            @click="toggleGroup(g.name)"
+            @click="nav.toggle(g.name)"
           >
             <span>{{ g.name }}</span>
             <span class="nav-chevron" aria-hidden="true"></span>
           </button>
-          <div :id="'nav-' + g.name" class="nav-group-panel" :inert="!isGroupOpen(g.name)">
+          <div :id="'nav-' + g.name" class="nav-group-panel" :inert="!nav.isOpen(g.name)">
             <div class="nav-group-items">
               <router-link v-for="item in g.items" :key="item.path" :to="item.path">{{ item.name }}</router-link>
             </div>
           </div>
         </div>
       </nav>
+      <label class="side-setting">
+        <span>界面动效</span>
+        <select :value="motionPref" aria-label="界面动效" :title="motionHint" data-motion-select @change="setMotion($event.target.value)">
+          <option v-for="p in MOTION_PREFS" :key="p" :value="p">{{ MOTION_LABELS[p] }}</option>
+        </select>
+      </label>
       <div class="userchip">
         <span class="avatar">{{ initial }}</span>
         <span class="userchip-meta">
@@ -124,8 +143,12 @@
       <div v-if="currentPage && currentPage.path !== '/home' && currentPage.path !== '/forbidden'" class="page-head">
         <nav class="crumb" aria-label="面包屑">
           <router-link to="/home">仪表盘</router-link>
+          <template v-if="currentPage.group">
+            <span class="crumb-sep" aria-hidden="true">/</span>
+            <span class="crumb-group" data-crumb-group>{{ currentPage.group }}</span>
+          </template>
           <span class="crumb-sep" aria-hidden="true">/</span>
-          <span>{{ currentPage.name }}</span>
+          <span aria-current="page">{{ currentPage.name }}</span>
         </nav>
         <h1>{{ currentPage.name }}</h1>
         <p v-if="currentPage.blurb" class="lead">{{ currentPage.blurb }}</p>
@@ -138,16 +161,23 @@
   <PromptDialog />
   <ReauthDialog />
   <IdleDialog />
+  <GlobalSearch v-if="!isPublic && !mustChangePassword && session.user" />
   </div>
 </template>
 
 <script setup>
-import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api } from './api'
 import { session, hasAny, hasCap, clearSession, scopeLabel, loginPath } from './auth'
 import { sessionRoleLabel } from './role-hints'
 import { registry, pageByPath, menuVisible } from './ui-registry'
+import { buildGroups, createNavState } from './nav-groups'
+import { createAmbient } from './ambient'
+import { MOTION_LABELS, MOTION_PREFS, ambientWanted } from './motion-pref'
+import { useMotion } from './composables/useMotion'
+import { installSearchShortcut, openSearch } from './composables/useGlobalSearch'
+import GlobalSearch from './components/GlobalSearch.vue'
 import Toast from './components/Toast.vue'
 import ConfirmDialog from './components/ConfirmDialog.vue'
 import PromptDialog from './components/PromptDialog.vue'
@@ -157,10 +187,8 @@ import { usePolling } from './composables/usePolling'
 import { startIdleWatch, stopIdleWatch } from './composables/useIdleSession'
 import { expireIdleSession } from './session-flow'
 
-const NAV_OPEN_KEY = 'nav-open-groups'
 const route = useRoute()
 const router = useRouter()
-const openGroups = reactive({})
 const ambientEl = ref(null)
 const menuOpen = ref(false)
 const unread = ref(0)
@@ -192,141 +220,96 @@ function stopUnread() {
   unreadPoll.stop()
 }
 
-const pointer = {
-  tx: 0.5,
-  ty: 0.38,
-  x: 0.5,
-  y: 0.38,
-  lastX: 0.5,
-  lastY: 0.38,
-  raf: 0,
-}
-
-function prefersReducedMotion() {
-  return window.matchMedia('(prefers-reduced-motion: reduce)').matches
-}
-
-function setAmbientVars() {
-  const el = ambientEl.value
-  if (!el) return
-  const px = (pointer.x - 0.5) * 2
-  const py = (pointer.y - 0.5) * 2
-  const vx = (pointer.x - pointer.lastX) * 28
-  const vy = (pointer.y - pointer.lastY) * 28
-  const speed = Math.min(1, Math.hypot(vx, vy) * 1.4)
-  el.style.setProperty('--mx', `${(pointer.x * 100).toFixed(3)}%`)
-  el.style.setProperty('--my', `${(pointer.y * 100).toFixed(3)}%`)
-  el.style.setProperty('--px', px.toFixed(4))
-  el.style.setProperty('--py', py.toFixed(4))
-  el.style.setProperty('--speed', speed.toFixed(4))
-}
-
-function tickAmbient() {
-  pointer.x += (pointer.tx - pointer.x) * 0.28
-  pointer.y += (pointer.ty - pointer.y) * 0.28
-  setAmbientVars()
-  pointer.lastX = pointer.x
-  pointer.lastY = pointer.y
-  pointer.raf = requestAnimationFrame(tickAmbient)
-}
-
-function onPointerMove(ev) {
-  if (ev.pointerType === 'touch') return
-  pointer.tx = ev.clientX / Math.max(1, window.innerWidth)
-  pointer.ty = ev.clientY / Math.max(1, window.innerHeight)
-  ambientEl.value?.classList.add('is-live')
-}
-
-function onPointerLeave() {
-  pointer.tx = 0.5
-  pointer.ty = 0.38
-  ambientEl.value?.classList.remove('is-live')
-}
-
-onMounted(() => {
-  window.addEventListener('cp:unread', onUnreadEvent)
-  startUnread()
-  if (prefersReducedMotion()) return
-  window.addEventListener('pointermove', onPointerMove, { passive: true })
-  document.documentElement.addEventListener('mouseleave', onPointerLeave)
-  pointer.raf = requestAnimationFrame(tickAmbient)
-})
-
-onUnmounted(() => {
-  stopUnread()
-  window.removeEventListener('cp:unread', onUnreadEvent)
-  window.removeEventListener('pointermove', onPointerMove)
-  document.documentElement.removeEventListener('mouseleave', onPointerLeave)
-  if (pointer.raf) cancelAnimationFrame(pointer.raf)
-})
-
 const isPublic = computed(() => !!route.meta.public)
 const mustChangePassword = computed(() => session.mustChangePassword)
 const portal = computed(() => session.data_scope?.type === 'tenant')
 const menuItems = computed(() => registry.filter((p) => p.menu && hasAny(p.caps) && menuVisible(p, session.data_scope?.type)))
-const portalGroups = computed(() => {
-  const order = ['探索', '体验中心', '账户管理', '选购', '费用', '资源', '通知']
-  return order
-    .map((name) => ({ name, items: menuItems.value.filter((item) => item.portalGroup === name) }))
-    .filter((g) => g.items.length)
-})
+const portalGroups = computed(() => buildGroups(menuItems.value, { portal: true, strict: true }))
 const pageTitle = computed(() => {
   if (route.path === '/home') return '概览'
   const page = currentPage.value
   return page?.portalName || page?.name || ''
 })
-const menuGroups = computed(() => {
-  const groups = []
-  for (const item of menuItems.value) {
-    const name = item.group || '其它'
-    let g = groups.find((x) => x.name === name)
-    if (!g) {
-      g = { name, items: [] }
-      groups.push(g)
-    }
-    g.items.push(item)
-  }
-  return groups
-})
+const menuGroups = computed(() => buildGroups(menuItems.value))
 const currentPage = computed(() => pageByPath(route.path))
+const currentGroup = computed(() => currentPage.value?.group || '')
 const initial = computed(() => (session.user?.name || '?').slice(0, 1).toUpperCase())
 const scopeText = computed(() => scopeLabel())
 const roleText = computed(() => sessionRoleLabel(session.roles))
 
-function resetOpenGroups() {
-  for (const name of Object.keys(openGroups)) {
-    delete openGroups[name]
+// ---- ambient background (batch 4C) -----------------------------------------------
+// Off in the console, on for the login pages and the customer portal's home,
+// and the user can change that ("界面动效"). While it is on it only draws frames
+// while the pointer moves (ambient.js). The OS "reduce motion" setting wins.
+const { pref: motionPref, set: setMotion } = useMotion()
+const motionHint = '默认：登录页和客户门户首页开启，管理控制台关闭。系统开启「减少动态效果」时一律关闭。'
+const reducedMotion = ref(false)
+let reducedQuery = null
+function onReducedChange(ev) {
+  reducedMotion.value = !!ev.matches
+}
+let ambient = null
+
+const ambientOn = computed(() => ambientWanted({
+  pref: motionPref.value,
+  reduced: reducedMotion.value,
+  authPage: isPublic.value || mustChangePassword.value,
+  portalHome: portal.value && route.path === '/home',
+}))
+
+watch([ambientOn, ambientEl], ([on, el]) => {
+  ambient?.stop()
+  ambient = null
+  if (on && el) {
+    ambient = createAmbient({ el })
+    ambient.start()
   }
-  try {
-    sessionStorage.removeItem(NAV_OPEN_KEY)
-  } catch {
-    /* ignore */
+}, { flush: 'post' })
+
+const shortcutLabel = /Mac|iPhone|iPad/i.test(globalThis.navigator?.platform || '') ? '⌘K' : 'Ctrl K'
+let removeShortcut = null
+
+onMounted(() => {
+  window.addEventListener('cp:unread', onUnreadEvent)
+  startUnread()
+  if (typeof window.matchMedia === 'function') {
+    reducedQuery = window.matchMedia('(prefers-reduced-motion: reduce)')
+    reducedMotion.value = reducedQuery.matches
+    reducedQuery.addEventListener?.('change', onReducedChange)
   }
-}
+  removeShortcut = installSearchShortcut(() => !isPublic.value && !mustChangePassword.value && !!session.user)
+})
 
-resetOpenGroups()
+onUnmounted(() => {
+  stopUnread()
+  window.removeEventListener('cp:unread', onUnreadEvent)
+  reducedQuery?.removeEventListener?.('change', onReducedChange)
+  removeShortcut?.()
+  ambient?.stop()
+  ambient = null
+})
 
-function isGroupOpen(name) {
-  return !!openGroups[name]
-}
-
-function toggleGroup(name) {
-  openGroups[name] = !openGroups[name]
-}
+// ---- sidebar groups (batch 4C) ----------------------------------------------------
+// The page you are on opens its own group, on every navigation and on the
+// first one after sign-in (a refresh signs out; coming back lands on the page
+// with its group already open). Groups opened or closed by hand are remembered
+// per account for this tab and forgotten on sign-out.
+const nav = createNavState()
 
 watch(
-  () => route.path,
-  (path, prev) => {
-    if (isPublic.value) return
-    if (!prev || prev === '/login') return
-    const group = currentPage.value?.group
-    if (group) openGroups[group] = true
-  },
+  () => session.user?.name || '',
+  (name) => nav.setOwner(name),
+  { immediate: true },
 )
 
-watch(isPublic, (pub) => {
-  if (pub) resetOpenGroups()
-})
+watch(
+  [() => route.path, () => session.user?.name || ''],
+  () => {
+    if (isPublic.value || portal.value || !session.user) return
+    nav.reveal(currentGroup.value)
+  },
+  { immediate: true, flush: 'post' },
+)
 
 watch(portal, () => {
   startUnread()
@@ -344,14 +327,6 @@ watch(
 )
 onUnmounted(stopIdleWatch)
 
-watch(
-  () => session.user?.name || '',
-  (cur, prev) => {
-    if (cur === prev) return
-    resetOpenGroups()
-  },
-)
-
 function onMenuFocusOut(ev) {
   if (!ev.currentTarget.contains(ev.relatedTarget)) menuOpen.value = false
 }
@@ -364,7 +339,7 @@ async function onLogout() {
   } catch {
     /* still leave */
   }
-  resetOpenGroups()
+  nav.reset()
   clearSession()
   session.loaded = true
   if (/^https?:\/\//.test(dest)) {

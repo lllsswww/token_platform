@@ -1,7 +1,7 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { api } from '../api'
 import { hasCap, session } from '../auth'
-import { specOf } from '../catalog-util'
+import { STOCK_STATE_LABELS, isReportStock, specOf, stockState } from '../catalog-util'
 
 // Data and sellability rules shared by the console shelf (ConsoleCatalog) and
 // the customer shop (PortalShop): what is loaded, and whether one SKU or one
@@ -14,7 +14,7 @@ export function useCatalogData(surface) {
   const bundles = ref([])
   const scenarios = ref([])
   const tenants = ref([])
-  const targets = ref({ models: [], pools: [] })
+  const targets = ref({ models: [], pools: [], inventory_source: 'legacy', storage: [], network: [] })
   const targetsLoaded = ref(false)
   const error = ref('')
   const notice = ref('')
@@ -57,10 +57,16 @@ export function useCatalogData(surface) {
   async function loadTargets() {
     try {
       const data = await api.catalogTargets()
-      targets.value = { models: data.models || [], pools: data.pools || [] }
+      targets.value = {
+        models: data.models || [],
+        pools: data.pools || [],
+        inventory_source: data.inventory_source || 'legacy',
+        storage: data.storage || [],
+        network: data.network || [],
+      }
       targetsLoaded.value = true
     } catch (e) {
-      targets.value = { models: [], pools: [] }
+      targets.value = { models: [], pools: [], inventory_source: 'legacy', storage: [], network: [] }
       targetsLoaded.value = false
       if (!error.value) error.value = e.message
     }
@@ -90,6 +96,18 @@ export function useCatalogData(surface) {
     return (targets.value.pools || []).some((p) => String(p.id) === String(id))
   }
 
+  // Report mode: storage / network stock is the live sellable count from the
+  // collector reports; the old `stock` counter is not used (and not required).
+  function reportShelf(item) {
+    return isReportStock(item) || targets.value.inventory_source === 'report'
+  }
+
+  function stockText(item, s) {
+    if (reportShelf(item) && item.inventory) return stockState(item).text || '库存未上报'
+    if (reportShelf(item)) return '库存未上报'
+    return `还可卖 ${s.stock ?? '—'}`
+  }
+
   function bindingLabel(item) {
     const s = specOf(item)
     if (item.resource_type === 'token') {
@@ -107,10 +125,10 @@ export function useCatalogData(surface) {
     }
     if (item.resource_type === 'storage') {
       if (!s.capacity_gb) return '还没填写存储容量'
-      return `容量 ${s.capacity_gb} GB · 还可卖 ${s.stock ?? '—'}`
+      return `容量 ${s.capacity_gb} GB · ${stockText(item, s)}`
     }
     if (!s.bandwidth_mbps) return '还没填写带宽'
-    return `带宽 ${s.bandwidth_mbps} Mbps · 还可卖 ${s.stock ?? '—'}`
+    return `带宽 ${s.bandwidth_mbps} Mbps · ${stockText(item, s)}`
   }
 
   function bindingOk(item) {
@@ -124,8 +142,8 @@ export function useCatalogData(surface) {
       const model = s.model || s.public_model
       return !!s.pool_id && listedPool(s.pool_id) && !!model && listedModel(model) && Number(s.gpu_count) > 0
     }
-    if (item.resource_type === 'storage') return Number(s.capacity_gb) > 0 && s.stock != null
-    if (item.resource_type === 'network') return Number(s.bandwidth_mbps) > 0 && s.stock != null
+    if (item.resource_type === 'storage') return Number(s.capacity_gb) > 0 && (s.stock != null || reportShelf(item))
+    if (item.resource_type === 'network') return Number(s.bandwidth_mbps) > 0 && (s.stock != null || reportShelf(item))
     return true
   }
 
@@ -135,6 +153,8 @@ export function useCatalogData(surface) {
     const needsModel = item.resource_type === 'token' || item.resource_type === 'compute'
     if (needsModel && !targetsLoaded.value) return '正在核对已启用的模型'
     if (!bindingOk(item)) return '关联的模型或资源没启用，暂时不能下单'
+    const stock = stockState(item)
+    if (STOCK_STATE_LABELS[stock.kind]) return `${stock.text}，暂时不能下单（不是售罄）`
     const blocked = []
     for (const hint of item.bind_hints || []) {
       if (hint.relation !== 'must_bind') continue

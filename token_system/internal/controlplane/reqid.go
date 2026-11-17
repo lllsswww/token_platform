@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"strings"
 
+	"token_system/internal/redact"
+
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 )
@@ -61,6 +63,13 @@ func errPayload(c *gin.Context, status int, msg, code string, deliberate bool) g
 			if status != http.StatusInternalServerError {
 				code = "SERVICE_UNAVAILABLE"
 			}
+		}
+	}
+	// Failure texts may carry cluster and node names after redact.DetailMark
+	// (placement and allocation errors). A tenant session never gets that part.
+	if ident, ok := identityFrom(c); ok {
+		if _, scoped := ident.TenantScoped(); scoped {
+			msg = redact.PublicText(msg)
 		}
 	}
 	body := gin.H{"error": msg}

@@ -5,11 +5,15 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 )
 
 func (s *Server) listRecharges(c *gin.Context) {
+	if !normalizeBillingWindow(c) {
+		return
+	}
 	s.proxyBillingGet(c, "/internal/v1/recharges", true)
 }
 
@@ -121,6 +125,9 @@ func (s *Server) pspCallback(c *gin.Context) {
 }
 
 func (s *Server) listOrders(c *gin.Context) {
+	if !normalizeBillingWindow(c) {
+		return
+	}
 	s.proxyBillingGet(c, "/internal/v1/orders", true)
 }
 
@@ -363,7 +370,34 @@ func (s *Server) syncInvoiceProfile(c *gin.Context) {
 	c.JSON(http.StatusOK, out)
 }
 
+// normalizeBillingWindow checks the optional `from` / `to` of a list that is
+// proxied to the billing service and rewrites them as RFC 3339 UTC. The billing
+// service only reads RFC 3339 and silently ignores anything else, which would
+// turn a mistyped window into an unfiltered list (and an export of everything).
+// A bad value, or a window that is empty or backwards, is a 400 INVALID_FILTER
+// and the request goes no further. It returns false when it has answered.
+func normalizeBillingWindow(c *gin.Context) bool {
+	from, to, ok := parseCreatedRange(c)
+	if !ok {
+		return false
+	}
+	q := c.Request.URL.Query()
+	q.Del("from")
+	q.Del("to")
+	if !from.IsZero() {
+		q.Set("from", from.UTC().Format(time.RFC3339Nano))
+	}
+	if !to.IsZero() {
+		q.Set("to", to.UTC().Format(time.RFC3339Nano))
+	}
+	c.Request.URL.RawQuery = q.Encode()
+	return true
+}
+
 func (s *Server) listReconTickets(c *gin.Context) {
+	if !normalizeBillingWindow(c) {
+		return
+	}
 	s.proxyBillingGet(c, "/internal/v1/recon-tickets", true)
 }
 

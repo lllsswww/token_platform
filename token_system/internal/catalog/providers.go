@@ -78,6 +78,7 @@ func (a ComputeClientAlloc) Allocate(ctx context.Context, model string, hints co
 		"gpu_type":  inst.GPUType,
 		"gpu_count": inst.GPUCount,
 		"model":     inst.Model,
+		"node_name": inst.NodeName,
 	})
 	return inst.InstanceID, spec, nil
 }

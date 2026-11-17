@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"token_system/internal/inventory"
 	"token_system/internal/notify"
 
 	"github.com/shopspring/decimal"
@@ -27,6 +28,17 @@ type Service struct {
 	Now     func() time.Time
 	// Prices overrides where price versions are read from (tests); nil = Store.
 	Prices PriceVersionSource
+	// Inventory is the book of collector reports. It is only read when
+	// InventorySource is SourceReport.
+	Inventory InventoryReader
+	// InventorySource is SourceLegacy (spec.stock counters, the default) or
+	// SourceReport (storage and network stock from collector reports).
+	InventorySource string
+	// NodeGPU turns on node-level GPU accounting (GPU_ALLOCATION=node): the
+	// stock of a GPU SKU is counted per node from the reports, and an order is
+	// placed in one cluster that can sell all of its resources. Off (default),
+	// GPU stock is the pool capacity as before.
+	NodeGPU bool
 }
 
 func NewService(store *Store) *Service {
@@ -75,6 +87,7 @@ func (s *Service) ListCatalog(ctx context.Context, resourceType, status string) 
 		return nil, err
 	}
 	now := s.now()
+	ctx = withSummaryCache(ctx)
 	kept := items[:0]
 	for i := range items {
 		if items[i].ResourceType == TypeToken {
@@ -176,6 +189,12 @@ func (s *Service) UpdateSKU(ctx context.Context, id int64, in SKUWrite) (SKU, er
 		return SKU{}, fmt.Errorf("%w: 已有订单或实例，不能修改类型或计费方式", ErrInUse)
 	}
 	s.applyDeliveryReady(&sku, &cur, in.DeliveryReady)
+	if s.reportMode() {
+		// The report-mode SKU form has no stock field. Keep the legacy counter
+		// that is already on the row, so switching back to legacy does not turn
+		// the SKU into an unlimited one.
+		sku.SpecJSON = carryStock(sku.SpecJSON, cur.SpecJSON, sku.ResourceType)
+	}
 	if err := s.bindSaleSpec(ctx, &sku); err != nil {
 		return SKU{}, err
 	}
@@ -241,6 +260,12 @@ type SaleTargets struct {
 	Models          []string        `json:"models"`
 	ModelModalities []ModelModality `json:"model_modalities,omitempty"`
 	Pools           []PoolTarget    `json:"pools"`
+	// InventorySource is "legacy" or "report". In report mode Storage and
+	// Network list the collector targets a SKU can match, with their sellable
+	// amount, so the SKU form can show live stock instead of asking for one.
+	InventorySource string            `json:"inventory_source"`
+	Storage         []SaleTargetBrief `json:"storage,omitempty"`
+	Network         []SaleTargetBrief `json:"network,omitempty"`
 }
 
 func (s *Service) SaleTargets(ctx context.Context) (SaleTargets, error) {
@@ -265,7 +290,38 @@ func (s *Service) SaleTargets(ctx context.Context) (SaleTargets, error) {
 	if pools == nil {
 		pools = []PoolTarget{}
 	}
-	return SaleTargets{Models: models, ModelModalities: modalities, Pools: pools}, nil
+	out := SaleTargets{Models: models, ModelModalities: modalities, Pools: pools, InventorySource: SourceLegacy}
+	if s.reportMode() {
+		out.InventorySource = SourceReport
+		sum, err := s.Inventory.Summary(ctx)
+		if err != nil {
+			return SaleTargets{}, err
+		}
+		out.Storage, out.Network = briefTargets(sum)
+	}
+	return out, nil
+}
+
+func briefTargets(sum inventory.Summary) ([]SaleTargetBrief, []SaleTargetBrief) {
+	storage := make([]SaleTargetBrief, 0, len(sum.Storage))
+	for _, t := range sum.Storage {
+		storage = append(storage, SaleTargetBrief{
+			ClusterRef: t.ClusterRef, Name: joinName(t.StorageClass, t.Protocol, t.NetworkID),
+			Class: t.StorageClass, Fabric: t.Fabric, NetworkID: t.NetworkID,
+			Accounting: accountingOf(t.Accounting), Overcommit: ratioView(t.Accounting, t.OvercommitRatio),
+			State: t.State, Sellable: t.SellableGB,
+		})
+	}
+	network := make([]SaleTargetBrief, 0, len(sum.Network))
+	for _, t := range sum.Network {
+		network = append(network, SaleTargetBrief{
+			ClusterRef: t.ClusterRef, Name: joinName(t.Fabric, t.NetworkID),
+			Fabric: t.Fabric, NetworkID: t.NetworkID,
+			Accounting: accountingOf(t.Accounting), Overcommit: ratioView(t.Accounting, t.OvercommitRatio),
+			State: t.State, Sellable: t.SellableMbps,
+		})
+	}
+	return storage, network
 }
 
 func (s *Service) bindSaleSpec(ctx context.Context, sku *SKU) error {
@@ -283,7 +339,16 @@ func (s *Service) bindSaleSpec(ctx context.Context, sku *SKU) error {
 	if err != nil {
 		return err
 	}
-	bound, err := BindOnSaleSpec(sku.ResourceType, sku.SpecJSON, models, pools)
+	var bound json.RawMessage
+	if s.reportMode() && (sku.ResourceType == TypeStorage || sku.ResourceType == TypeNetwork) {
+		snap, snapErr := s.Inventory.Snapshot(ctx)
+		if snapErr != nil {
+			return snapErr
+		}
+		bound, err = BindOnSaleSpecReport(sku.ResourceType, sku.SpecJSON, models, pools, BindTargets{Storage: snap.Storage, Network: snap.Network})
+	} else {
+		bound, err = BindOnSaleSpec(sku.ResourceType, sku.SpecJSON, models, pools)
+	}
 	if err != nil {
 		return err
 	}
@@ -482,6 +547,7 @@ func (s *Service) parseBundleWrite(ctx context.Context, in BundleWrite, keepScen
 		b.DurationMonths = in.DurationMonths
 		b.HasDuration = true
 	}
+	var pitems []placementItem
 	for _, it := range in.Items {
 		sku, err := s.resolveSKU(ctx, it.SKUID, it.SKUCode)
 		if err != nil {
@@ -515,6 +581,7 @@ func (s *Service) parseBundleWrite(ctx context.Context, in BundleWrite, keepScen
 			row.HasPrice = true
 		}
 		b.Items = append(b.Items, row)
+		pitems = append(pitems, placementItem{SKUCode: sku.SKUCode, Type: sku.ResourceType, Spec: ParseSpec(sku.SpecJSON), Qty: 1})
 	}
 	if len(b.Items) == 0 {
 		return Bundle{}, fmt.Errorf("%w: bundle items required", ErrInvalid)
@@ -525,6 +592,12 @@ func (s *Service) parseBundleWrite(ctx context.Context, in BundleWrite, keepScen
 			labels = append(labels, resourceTypeLabel(typ))
 		}
 		return Bundle{}, fmt.Errorf("%w: 场景「%s」还需要%s", ErrInvalid, scenario.Name, strings.Join(labels, "、"))
+	}
+	if b.Status == StatusOnSale {
+		// A bundle is one order: its resources have to fit in a common cluster.
+		if err := s.checkBundleCluster(ctx, pitems); err != nil {
+			return Bundle{}, err
+		}
 	}
 	return b, nil
 }
@@ -614,6 +687,7 @@ func (s *Service) PreviewPlanWithQty(ctx context.Context, codes []string, qtyByC
 	if compose && bundleID > 0 {
 		return nil, fmt.Errorf("%w: 自由搭配不能同时指定套餐", ErrInvalid)
 	}
+	ctx = withSummaryCache(ctx)
 	skus, err := s.Store.ListSKUs(ctx, "", "")
 	if err != nil {
 		return nil, err
@@ -679,7 +753,10 @@ func (s *Service) PreviewPlanWithQty(ctx context.Context, codes []string, qtyByC
 				return nil, fmt.Errorf("%w: %s", ErrNotDeliveryReady, sku.SKUCode)
 			}
 			inv := s.inventoryOf(ctx, sku)
-			if inv != nil && !inv.Unlimited && inv.Available < capacityNeed(sku, plan[i].Quantity) {
+			if err := stockBlock(sku, inv); err != nil {
+				return nil, err
+			}
+			if inv != nil && !inv.Unlimited && inv.Available < unitsNeeded(sku, inv, plan[i].Quantity) {
 				return nil, fmt.Errorf("%w: %s", ErrInventory, sku.SKUCode)
 			}
 		}
@@ -695,6 +772,10 @@ func (s *Service) PreviewPlanWithQty(ctx context.Context, codes []string, qtyByC
 			return nil, fmt.Errorf("%w: %s has no published price", ErrOffShelf, plan[i].SKUCode)
 		}
 		plan[i].QuantityStr = plan[i].Quantity.String()
+	}
+	// Every resource of the order has to be sellable in one common cluster.
+	if err := s.checkJointCluster(ctx, plan, byCode); err != nil {
+		return nil, err
 	}
 	return plan, nil
 }
@@ -725,10 +806,27 @@ func capacityNeed(sku SKU, qty decimal.Decimal) int {
 	return n
 }
 
+// unitsNeeded is how many units of a SKU's stock view an order uses up. A
+// node-level GPU view already counts whole instances, so it takes one per
+// quantity; the pool view counts cards.
+func unitsNeeded(sku SKU, inv *InventoryView, qty decimal.Decimal) int {
+	if sku.ResourceType == TypeCompute && inv != nil && inv.Source == SourceReport {
+		n := 1
+		if qty.GreaterThan(decimal.NewFromInt(1)) {
+			n = int(qty.IntPart())
+		}
+		return n
+	}
+	return capacityNeed(sku, qty)
+}
+
 func (s *Service) inventoryOf(ctx context.Context, sku SKU) *InventoryView {
 	spec := ParseSpec(sku.SpecJSON)
 	switch sku.ResourceType {
 	case TypeCompute:
+		if v := s.gpuNodeView(ctx, sku); v != nil {
+			return v
+		}
 		view := &InventoryView{Kind: "gpu"}
 		var row *sql.Row
 		if spec.PoolID > 0 {
@@ -760,6 +858,9 @@ func (s *Service) inventoryOf(ctx context.Context, sku SKU) *InventoryView {
 		}
 		return view
 	default:
+		if (sku.ResourceType == TypeStorage || sku.ResourceType == TypeNetwork) && s.reportMode() {
+			return s.reportedInventoryOf(ctx, sku)
+		}
 		if spec.Stock == nil {
 			return &InventoryView{Kind: "stock", Unlimited: true}
 		}

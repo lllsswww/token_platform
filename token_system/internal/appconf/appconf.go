@@ -101,6 +101,13 @@ type Conf struct {
 	CPAllowedOrigins           string
 	InventoryToken             string
 	InventoryAllowUnauth       bool
+	// InventorySource picks where storage/network stock comes from: "legacy"
+	// (SKU spec.stock, the default) or "report" (collector reports in cluster_*).
+	InventorySource            string
+	// GPUAllocation picks how GPU instances are placed and counted: "pool"
+	// (the pool's capacity, the default) or "node" (reported idle cards per
+	// node; an instance must fit on one node). Batch 1G.
+	GPUAllocation string
 	// Resource-side alert thresholds (batch 2C). All have defaults; see
 	// controlplane.AlertThresholds for what each one drives.
 	AlertProvisioningStuck time.Duration
@@ -204,6 +211,8 @@ func Load() Conf {
 		CPAllowedOrigins:           env("CP_ALLOWED_ORIGINS", "http://127.0.0.1:5173,http://localhost:5173"),
 		InventoryToken:             strings.TrimSpace(env("INVENTORY_TOKEN", "")),
 		InventoryAllowUnauth:       boolEnv("INVENTORY_ALLOW_UNAUTH", false),
+		InventorySource:            oneOf(env("INVENTORY_SOURCE", "legacy"), "legacy", "report"),
+		GPUAllocation:              oneOf(env("GPU_ALLOCATION", "pool"), "pool", "node"),
 		AlertProvisioningStuck:     duration("ALERT_PROVISIONING_STUCK", 15*time.Minute),
 		CapacityAlertPct:           intEnv("CAPACITY_ALERT_PCT", 90),
 		InventoryStaleAlert:        duration("INVENTORY_STALE_ALERT", 2*time.Minute),

@@ -367,3 +367,34 @@ func TestOnlyOneSimulatorPerCluster(t *testing.T) {
 	}
 	again()
 }
+
+func TestAccountingFieldsRoundTripAndStayOutWhenEmpty(t *testing.T) {
+	c := mustParse(t, "cluster_ref: x\nstorage:\n  - {storage_class: s, protocol: nfs, capacity_total_gb: 1000, capacity_free_gb: 500, accounting: quota, overcommit_ratio: 1.5}\nnetwork:\n  - {fabric: f, network_id: n, bandwidth_mbps: 10}\n")
+	raw, _ := json.Marshal(Build(c, nil))
+	var r inventory.Report
+	if err := json.Unmarshal(raw, &r); err != nil {
+		t.Fatal(err)
+	}
+	if r.Storage[0].Accounting != inventory.AccountingQuota || r.Storage[0].OvercommitRatio != 1.5 {
+		t.Fatalf("storage accounting lost: %+v", r.Storage[0])
+	}
+	// An unset accounting is not sent at all, so a report never resets what the platform stored.
+	if strings.Contains(string(raw), `"network":[{"fabric":"f","network_id":"n","bandwidth_mbps":10,"healthy":true,"accounting"`) {
+		t.Fatalf("empty accounting must be omitted: %s", raw)
+	}
+	if r.Network[0].Accounting != "" || r.Network[0].OvercommitRatio != 0 {
+		t.Fatalf("network accounting should be empty: %+v", r.Network[0])
+	}
+}
+
+func TestParseRejectsBadAccounting(t *testing.T) {
+	for name, y := range map[string]string{
+		"unknown mode":    "cluster_ref: x\nstorage:\n  - {storage_class: s, protocol: nfs, capacity_total_gb: 10, capacity_free_gb: 1, accounting: weird}\n",
+		"ratio above max": "cluster_ref: x\nnetwork:\n  - {fabric: f, network_id: n, bandwidth_mbps: 10, accounting: quota, overcommit_ratio: 99}\n",
+		"negative ratio":  "cluster_ref: x\nstorage:\n  - {storage_class: s, protocol: nfs, capacity_total_gb: 10, capacity_free_gb: 1, overcommit_ratio: -1}\n",
+	} {
+		if _, err := Parse([]byte(y)); err == nil {
+			t.Errorf("%s: expected an error", name)
+		}
+	}
+}

@@ -108,6 +108,14 @@ func (s *Store) migrateColumns() error {
 		{"admin_audit", "reason", "ALTER TABLE admin_audit ADD COLUMN reason VARCHAR(255) NOT NULL DEFAULT ''"},
 		{"admin_audit", "before_json", "ALTER TABLE admin_audit ADD COLUMN before_json JSON NULL"},
 		{"admin_audit", "after_json", "ALTER TABLE admin_audit ADD COLUMN after_json JSON NULL"},
+		{"cluster_storage", "accounting", "ALTER TABLE cluster_storage ADD COLUMN accounting VARCHAR(16) NOT NULL DEFAULT 'observed'"},
+		{"cluster_storage", "overcommit_ratio", "ALTER TABLE cluster_storage ADD COLUMN overcommit_ratio DECIMAL(6,3) NOT NULL DEFAULT 1.000"},
+		{"cluster_network", "accounting", "ALTER TABLE cluster_network ADD COLUMN accounting VARCHAR(16) NOT NULL DEFAULT 'observed'"},
+		{"cluster_network", "overcommit_ratio", "ALTER TABLE cluster_network ADD COLUMN overcommit_ratio DECIMAL(6,3) NOT NULL DEFAULT 1.000"},
+		// Batch 1G: the node a GPU instance was placed on (empty for instances
+		// placed at pool level) and the cluster a provisioning job was placed in.
+		{"compute_instance", "node_name", "ALTER TABLE compute_instance ADD COLUMN node_name VARCHAR(256) NOT NULL DEFAULT ''"},
+		{"provisioning_job", "cluster_ref", "ALTER TABLE provisioning_job ADD COLUMN cluster_ref VARCHAR(256) NOT NULL DEFAULT ''"},
 	}
 	for _, a := range adds {
 		ok, err := s.hasColumn(a.table, a.column)

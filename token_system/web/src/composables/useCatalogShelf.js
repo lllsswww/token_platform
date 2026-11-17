@@ -3,6 +3,17 @@ import { useRoute, useRouter } from 'vue-router'
 import { SKU_TYPES, normalizeView } from '../catalog-util'
 import { priceStatusOf } from '../sku-pricing'
 
+function queryText(v) {
+  return typeof v === 'string' ? v : ''
+}
+function statusFromQuery(v) {
+  return v === 'off_sale' || v === 'all' ? v : 'on_sale'
+}
+function poolFromQuery(v) {
+  const n = Number(typeof v === 'string' ? v : 0)
+  return Number.isInteger(n) && n > 0 ? n : 0
+}
+
 // What is on the shelf right now: the selected tab (kept in `?view=`), the
 // search box, the on-sale/off-sale filter (console only), and the SKUs and
 // bundles that pass them. `surface` (catalog-surface.js) holds every rule that
@@ -12,8 +23,12 @@ export function useCatalogShelf(data, surface) {
   const router = useRouter()
 
   const view = ref(normalizeView(route.query.view))
-  const keyword = ref('')
-  const shelfFilter = ref('on_sale')
+  // deep links: /catalog?q=<text>&status=off_sale|all&pool=<compute pool id>
+  // (quick search, compute pools page)
+  const keyword = ref(queryText(route.query.q))
+  const shelfFilter = ref(statusFromQuery(route.query.status))
+  // only SKUs that reference this compute pool (and bundles holding one); 0 = off
+  const poolFilter = ref(poolFromQuery(route.query.pool))
   // price status filter of the console toolbar; '' = every status
   const priceFilter = ref('')
 
@@ -31,6 +46,17 @@ export function useCatalogShelf(data, surface) {
     const next = normalizeView(v)
     if (next !== view.value) view.value = next
   })
+  // the same page opened again with other deep-link values (quick search)
+  watch(() => route.query.q, (v) => { keyword.value = queryText(v) })
+  watch(() => route.query.status, (v) => { shelfFilter.value = statusFromQuery(v) })
+  watch(() => route.query.pool, (v) => { poolFilter.value = poolFromQuery(v) })
+
+  function clearPoolFilter() {
+    poolFilter.value = 0
+    const query = { ...route.query }
+    delete query.pool
+    router.replace({ path: '/catalog', query }).catch(() => {})
+  }
 
   const bundleTabOn = computed(() => surface.bundleTabOn(view.value))
   const showCompose = computed(() => view.value === 'compose')
@@ -58,12 +84,18 @@ export function useCatalogShelf(data, surface) {
 
   const shelfSkus = computed(() => data.items.filter(skuInShelf))
   const shelfBundles = computed(() => data.bundles.filter(bundleInShelf))
+  const poolSkuIds = computed(() => new Set(data.items.filter(refsPool).map((item) => item.id)))
+  function refsPool(item) {
+    return poolFilter.value > 0 && Number(item.spec?.pool_id) === poolFilter.value
+  }
   const filteredSkus = computed(() => shelfSkus.value.filter((item) => {
+    if (poolFilter.value && !refsPool(item)) return false
     if (skuViewType.value && item.resource_type !== skuViewType.value) return false
     if (priceFilter.value && priceStatusOf(item) !== priceFilter.value) return false
     return matchesKeyword([item.name, item.sku_code])
   }))
   const filteredBundles = computed(() => shelfBundles.value.filter((item) => {
+    if (poolFilter.value && !(item.items || []).some((it) => poolSkuIds.value.has(it.sku_id))) return false
     if (!bundleMatchesScenario(item)) return false
     const parts = [item.name, item.scenario_name]
     for (const it of item.items || []) parts.push(it.sku_name, it.sku_code)
@@ -99,11 +131,11 @@ export function useCatalogShelf(data, surface) {
     network: '网络按带宽卖。卖完就不能再下单。',
   }[view.value] || ''))
   const bundleEmpty = computed(() => {
-    if (keyword.value.trim()) return '没有名称对得上的套餐。'
+    if (keyword.value.trim() || poolFilter.value) return '没有符合条件的套餐。'
     return surface.bundleEmpty(shelfFilter.value)
   })
   const skuEmpty = computed(() => {
-    if (keyword.value.trim() || skuViewType.value || priceFilter.value) return '没有符合条件的单品。'
+    if (keyword.value.trim() || skuViewType.value || priceFilter.value || poolFilter.value) return '没有符合条件的单品。'
     return surface.skuEmpty(shelfFilter.value)
   })
 
@@ -120,6 +152,8 @@ export function useCatalogShelf(data, surface) {
     keyword,
     shelfFilter,
     priceFilter,
+    poolFilter,
+    clearPoolFilter,
     setView,
     bundleTabOn,
     showCompose,

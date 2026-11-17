@@ -24,7 +24,7 @@
         </select>
       </label>
       <router-link class="usage-link" to="/provisioning">开通任务</router-link>
-      <CsvExportButton filename="资源" :columns="exportColumns" :rows="items" />
+      <CsvExportButton filename="资源" :columns="exportColumns" :rows="items" :fetch-page="fetchExportPage" />
     </div>
     <div v-if="!items.length" class="empty-board" style="padding:28px 8px;">
       <p class="lead">{{ statusFilter === 'RUNNING' ? '没有运行中的资源。已释放的实例在状态下拉里选「已释放」或「全部」。' : '还没有资源。先到商品广场下单 GPU 或 Token 能力，支付后会自动出现在这里。' }}</p>
@@ -66,6 +66,7 @@ import { onMounted, ref } from 'vue'
 import { api } from '../api'
 import Can from '../components/Can.vue'
 import CsvExportButton from '../components/CsvExportButton.vue'
+import { dateTimeText } from '../export-range'
 import { useConfirm } from '../composables/useConfirm'
 import { useToast } from '../composables/useToast'
 
@@ -103,15 +104,31 @@ const exportColumns = [
   { title: '状态', get: (r) => statusLabel(r.status) },
   { title: '开通任务', key: 'provisioning_id' },
   { title: '绑定', get: (r) => (r.bindings || []).map((b) => `${b.bind_type}→${b.bind_instance_id}`).join('; ') },
+  { title: '创建时间', get: (r) => dateTimeText(r.created_at) },
 ]
+
+function resourceQuery() {
+  const q = new URLSearchParams()
+  if (typeFilter.value) q.set('resource_type', typeFilter.value)
+  if (statusFilter.value) q.set('status', statusFilter.value)
+  return q
+}
+
+// One page of the CSV export: the type and status filters of the page, the
+// chosen dates, and explicit paging (the page itself loads without `page`).
+function fetchExportPage({ page, pageSize, from, to }) {
+  const q = resourceQuery()
+  q.set('page', String(page))
+  q.set('page_size', String(pageSize))
+  if (from) q.set('from', from)
+  if (to) q.set('to', to)
+  return api.listResources(q.toString())
+}
 
 async function reload() {
   error.value = ''
   try {
-    const q = new URLSearchParams()
-    if (typeFilter.value) q.set('resource_type', typeFilter.value)
-    if (statusFilter.value) q.set('status', statusFilter.value)
-    const data = await api.listResources(q.toString())
+    const data = await api.listResources(resourceQuery().toString())
     items.value = data.items || []
   } catch (e) {
     error.value = e.message

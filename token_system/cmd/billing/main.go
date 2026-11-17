@@ -49,9 +49,13 @@ func main() {
 		log.Printf("catalog seed: %v", err)
 	}
 	cat := catalog.NewService(catStore)
-	book := &inventory.DB{SQL: st.DB}
+	book := &inventory.DB{SQL: st.DB, NodeGPU: cfg.GPUAllocation == "node"}
 	cat.Storage = catalog.ObservedStorage{Book: book}
 	cat.Network = catalog.ObservedNetwork{Book: book}
+	cat.Inventory = book
+	cat.InventorySource = cfg.InventorySource
+	cat.NodeGPU = cfg.GPUAllocation == "node"
+	log.Printf("inventory source for storage/network stock: %s; GPU allocation: %s", cfg.InventorySource, cfg.GPUAllocation)
 	cat.Compute = catalog.ComputeClientAlloc{Client: compute.NewClient(cfg.ComputeURL)}
 	cat.Billing = catalog.ChargeFunc(func(ctx context.Context, in catalog.DirectChargeReq) error {
 		return svc.DirectCharge(ctx, billing.DirectChargeReq{

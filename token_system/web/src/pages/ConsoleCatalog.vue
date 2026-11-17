@@ -24,9 +24,10 @@
       </Can>
       <label class="inline-filter">
         状态
-        <select v-model="shelf.shelfFilter">
+        <select v-model="shelf.shelfFilter" aria-label="上架状态">
           <option value="on_sale">在售</option>
           <option value="off_sale">已下架{{ shelf.offShelfCount ? `（${shelf.offShelfCount}）` : '' }}</option>
+          <option value="all">全部</option>
         </select>
       </label>
       <label class="inline-filter">
@@ -41,6 +42,10 @@
         <input v-model="shelf.keyword" placeholder="搜索名称或商品编码" autocomplete="off" />
       </label>
     </div>
+    <p v-if="shelf.poolFilter" class="plaza-note" data-pool-filter>
+      只显示引用算力池 #{{ shelf.poolFilter }} 的商品和含这些商品的套餐。
+      <button type="button" class="btn secondary btn-sm" data-pool-filter-clear @click="shelf.clearPoolFilter()">查看全部</button>
+    </p>
 
     <div ref="editorEl">
       <CatalogSkuEditor

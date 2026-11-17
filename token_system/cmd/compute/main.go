@@ -33,7 +33,10 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	alloc := &compute.Local{Book: st}
+	nodeGPU := cfg.GPUAllocation == "node"
+	book := &inventory.DB{SQL: st.DB, NodeGPU: nodeGPU}
+	alloc := &compute.Local{Book: st, Nodes: book, NodeMode: nodeGPU}
+	log.Printf("GPU allocation: %s", cfg.GPUAllocation)
 	reporter := &compute.Reporter{
 		Book:     st,
 		Meter:    compute.NewMeterClient(cfg.MeteringURL),
@@ -55,7 +58,7 @@ func main() {
 		Book:      st,
 		Reporter:  reporter,
 		Cluster:   "local",
-		Inventory: &inventory.DB{SQL: st.DB},
+		Inventory: book,
 
 		InventoryToken:       cfg.InventoryToken,
 		InventoryAllowUnauth: cfg.InventoryAllowUnauth,

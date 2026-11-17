@@ -93,6 +93,10 @@ type allocateBody struct {
 	PoolID   int64  `json:"pool_id"`
 	GPUCount int    `json:"gpu_count"`
 	GPUType  string `json:"gpu_type"`
+	// Exclusive: see Hints.Exclusive. Omitted by old callers = false.
+	Exclusive bool `json:"exclusive,omitempty"`
+	// ClusterRef: see Hints.ClusterRef. Omitted by old callers = any cluster.
+	ClusterRef string `json:"cluster_ref,omitempty"`
 }
 
 func (a *HTTPAPI) allocate(w http.ResponseWriter, r *http.Request) {
@@ -110,9 +114,11 @@ func (a *HTTPAPI) allocate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out, err := a.Alloc.Allocate(r.Context(), in.Model, Hints{
-		PoolID:   in.PoolID,
-		GPUCount: in.GPUCount,
-		GPUType:  in.GPUType,
+		PoolID:     in.PoolID,
+		GPUCount:   in.GPUCount,
+		GPUType:    in.GPUType,
+		Exclusive:  in.Exclusive,
+		ClusterRef: in.ClusterRef,
 	})
 	if err != nil {
 		writeAllocErr(w, err)

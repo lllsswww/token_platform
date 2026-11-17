@@ -31,6 +31,39 @@ func TestLocalAllocateKeepsResidentReplica(t *testing.T) {
 	}
 }
 
+// A customer order asks for an instance of its own: it must not land on the
+// resident replica other callers use, and it still counts against capacity.
+func TestLocalAllocateExclusiveNeverSharesAReplica(t *testing.T) {
+	book := newMemBook(store.ComputePool{
+		ID: 1, Name: "local", ClusterRef: "local", GPUType: "sim-A100", Capacity: 2, Status: store.PoolActive,
+	})
+	n := 0
+	a := &Local{Book: book, ID: func() string {
+		n++
+		return "ci-" + string(rune('a'+n-1))
+	}}
+	shared, err := a.Allocate(context.Background(), "demo-gpu", Hints{PoolID: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	own, err := a.Allocate(context.Background(), "demo-gpu", Hints{PoolID: 1, Exclusive: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if own.InstanceID == shared.InstanceID {
+		t.Fatalf("exclusive allocation reused the shared replica %s", shared.InstanceID)
+	}
+	// both GPUs are taken now: a second dedicated order is refused, not squeezed in
+	if _, err := a.Allocate(context.Background(), "demo-gpu", Hints{PoolID: 1, Exclusive: true}); !errors.Is(err, ErrCapacity) {
+		t.Fatalf("err=%v, want capacity", err)
+	}
+	// non-exclusive callers still reuse the resident replica
+	again, err := a.Allocate(context.Background(), "demo-gpu", Hints{PoolID: 1})
+	if err != nil || again.InstanceID == "" {
+		t.Fatalf("again=%+v err=%v", again, err)
+	}
+}
+
 func TestLocalAllocateRespectsCapacity(t *testing.T) {
 	book := newMemBook(store.ComputePool{
 		ID: 2, Name: "tiny", ClusterRef: "local", GPUType: "sim-A100", Capacity: 1, Status: store.PoolActive,

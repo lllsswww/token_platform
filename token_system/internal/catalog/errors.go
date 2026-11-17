@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"database/sql"
 	"errors"
 	"net/http"
 	"strings"
@@ -19,7 +20,37 @@ var (
 	ErrInUse            = errors.New("sku is still referenced")
 	ErrAlreadyReleased  = errors.New("instance already released")
 	ErrPriceMissing     = errors.New("subscription sku has no price in force")
+
+	// ErrProvisioningBusy is the lock-timeout cause inside ErrJobStatus: another
+	// request is running this provisioning job right now.
+	ErrProvisioningBusy = errors.New("provisioning is already running")
+
+	// Force release (platform only, see force_release.go).
+	ErrForceReleaseActive     = errors.New("force release refused: the job is active")
+	ErrForceReleaseInProgress = errors.New("force release refused: the job is still running")
+	ErrForceReleaseProvider   = errors.New("force release stopped: a resource could not be released")
+	ErrForceReleased          = errors.New("job was force-released by the platform")
 )
+
+const (
+	// Codes of the force release errors, as sent to the client.
+	CodeForceReleaseNotAllowed = "FORCE_RELEASE_NOT_ALLOWED"
+	CodeForceReleaseInProgress = "FORCE_RELEASE_IN_PROGRESS"
+	CodeForceReleaseProvider   = "FORCE_RELEASE_PROVIDER_FAILED"
+	CodeJobForceReleased       = "JOB_FORCE_RELEASED"
+)
+
+// inventoryText drops the English sentinel in front of the Chinese sentence the
+// report-mode errors carry.
+func inventoryText(err error) string {
+	return strings.TrimPrefix(err.Error(), ErrInventory.Error()+": ")
+}
+
+// forceText drops the English sentinel in front of the Chinese sentence the
+// force release errors carry.
+func forceText(err, sentinel error) string {
+	return strings.TrimPrefix(err.Error(), sentinel.Error()+": ")
+}
 
 func MapError(err error) (int, string, string) {
 	switch {
@@ -27,6 +58,12 @@ func MapError(err error) (int, string, string) {
 		return 200, "", ""
 	case errors.Is(err, ErrBindingViolation):
 		return http.StatusBadRequest, httperr.CodeBundleBindingViolation, err.Error()
+	case errors.Is(err, ErrNoJointCluster):
+		return http.StatusBadRequest, httperr.CodeNoJointCluster, inventoryText(err)
+	case errors.Is(err, ErrInventoryUnreported):
+		return http.StatusBadRequest, httperr.CodeInventoryUnreported, inventoryText(err)
+	case errors.Is(err, ErrInventoryStale):
+		return http.StatusBadRequest, httperr.CodeInventoryStale, inventoryText(err)
 	case errors.Is(err, ErrInventory):
 		return http.StatusBadRequest, httperr.CodeInsufficientInventory, err.Error()
 	case errors.Is(err, ErrOffShelf):
@@ -38,6 +75,17 @@ func MapError(err error) (int, string, string) {
 		return http.StatusBadRequest, httperr.CodeSKUPriceMissing, strings.TrimPrefix(err.Error(), ErrPriceMissing.Error()+": ")
 	case errors.Is(err, ErrNotFound):
 		return http.StatusNotFound, "NOT_FOUND", err.Error()
+	case errors.Is(err, sql.ErrNoRows):
+		// A lookup by id that found nothing is a 404, not a server fault.
+		return http.StatusNotFound, "NOT_FOUND", "not found"
+	case errors.Is(err, ErrForceReleaseActive):
+		return http.StatusConflict, CodeForceReleaseNotAllowed, forceText(err, ErrForceReleaseActive)
+	case errors.Is(err, ErrForceReleaseInProgress):
+		return http.StatusConflict, CodeForceReleaseInProgress, forceText(err, ErrForceReleaseInProgress)
+	case errors.Is(err, ErrForceReleaseProvider):
+		return http.StatusBadGateway, CodeForceReleaseProvider, forceText(err, ErrForceReleaseProvider)
+	case errors.Is(err, ErrForceReleased):
+		return http.StatusConflict, CodeJobForceReleased, forceText(err, ErrForceReleased)
 	case errors.Is(err, ErrAlreadyReleased):
 		return http.StatusConflict, "ALREADY_RELEASED", err.Error()
 	case errors.Is(err, ErrJobStatus), errors.Is(err, ErrInvalid):

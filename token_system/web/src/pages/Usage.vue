@@ -59,6 +59,7 @@
       <div class="filter-actions">
         <button class="btn" type="submit" :disabled="loading">筛选</button>
         <button class="btn secondary" type="button" :disabled="loading" @click="resetFilters">重置</button>
+        <CsvExportButton filename="用量明细" :columns="exportColumns" :rows="items" :fetch-page="fetchExportPage" date-label="请求时间" />
       </div>
     </form>
 
@@ -198,6 +199,8 @@ import { api } from '../api'
 import { hasCap, session } from '../auth'
 import TenantSelect from '../components/TenantSelect.vue'
 import SearchSelect from '../components/SearchSelect.vue'
+import CsvExportButton from '../components/CsvExportButton.vue'
+import { dateTimeText, inclusiveWindow, overrideWindow } from '../export-range'
 import { channelOptions, stringOptions } from '../select-options'
 
 const props = defineProps({
@@ -286,6 +289,34 @@ function buildQuery(nextPage) {
   if (from) q.set('from', from)
   if (to) q.set('to', to)
   return q.toString()
+}
+
+// CSV export. The request-detail table only (not the member summary above it);
+// `extra_usage` (nested JSON) is not flattened into the file.
+const exportColumns = [
+  { title: '时间', get: (r) => dateTimeText(r.created_at) },
+  { title: '租户', get: (r) => r.tenant_name || (r.tenant_id ? `#${r.tenant_id}` : '平台资源') },
+  { title: '持有人', get: (r) => holderText(r) },
+  { title: 'API Key', get: (r) => (r.token_prefix ? `sk-${r.token_prefix}…` : '') },
+  { title: '模型', key: 'model' },
+  { title: '渠道', get: (r) => r.channel_name || (r.channel_id ? `#${r.channel_id}` : '') },
+  { title: '输入 tokens', key: 'prompt_tokens' },
+  { title: '输出 tokens', key: 'completion_tokens' },
+  { title: '总 tokens', key: 'total_tokens' },
+  { title: '耗时(ms)', key: 'latency_ms' },
+  { title: 'HTTP 状态', key: 'status_code' },
+  { title: '用量不完整', key: 'usage_incomplete' },
+  { title: 'request_id', key: 'request_id' },
+]
+
+// One page of the export: the page's tenant / member / model / channel /
+// request_id filters, and the time window chosen in the export panel (or, with
+// no date there, the page's own 开始 / 结束). Usage reads `to` as inclusive.
+function fetchExportPage({ page: pageNo, pageSize: size, from, to }) {
+  const q = new URLSearchParams(buildQuery(pageNo))
+  q.set('page_size', String(size))
+  overrideWindow(q, inclusiveWindow({ from, to }))
+  return api.listUsage(q.toString())
 }
 
 async function loadLookups() {

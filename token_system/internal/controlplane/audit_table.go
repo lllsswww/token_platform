@@ -94,6 +94,7 @@ POST /price-plans price.create price_plan
 POST /price-plans/:id/publish price.publish price_plan
 POST /price-plans/:id/restore price.restore price_plan
 POST /price-plans/:id/retire price.retire price_plan
+POST /provisioning/:id/force-release resource.force_release provisioning_job
 POST /provisioning/:id/release provisioning.release provisioning_job
 POST /provisioning/:id/retry provisioning.retry provisioning_job
 POST /quotas quota.create quota
@@ -101,6 +102,7 @@ POST /rate-limits ratelimit.create rate_limit
 POST /recharges recharge.create recharge
 POST /recharges/:no/confirm payment.settle recharge
 POST /recon-tickets/:no/close recon.ticket.close recon_ticket
+POST /resources/:id/force-release resource.force_release resource_instance
 POST /resources/:id/release provisioning.release resource_instance
 POST /routes route.create route
 POST /safety/rules safety.create safety

@@ -357,7 +357,11 @@ func (s *Store) GetInstance(ctx context.Context, id string) (Instance, error) {
 		return Instance{}, err
 	}
 	inst.Bindings = binds
-	return inst, nil
+	one := []Instance{inst}
+	if err := s.attachClusters(ctx, one); err != nil {
+		return Instance{}, err
+	}
+	return one[0], nil
 }
 
 func (s *Store) ResourceTenant(ctx context.Context, instanceID string) (int64, string, bool) {
@@ -372,21 +376,7 @@ func (s *Store) ResourceTenant(ctx context.Context, instanceID string) (int64, s
 }
 
 func (s *Store) ListInstances(ctx context.Context, f ListFilter) ([]Instance, int, error) {
-	where := []string{"1=1"}
-	args := []any{}
-	if f.TenantID > 0 {
-		where = append(where, "i.tenant_id = ?")
-		args = append(args, f.TenantID)
-	}
-	if f.Status != "" {
-		where = append(where, "i.status = ?")
-		args = append(args, f.Status)
-	}
-	if f.ResourceType != "" {
-		where = append(where, "i.resource_type = ?")
-		args = append(args, f.ResourceType)
-	}
-	clause := strings.Join(where, " AND ")
+	clause, args := instanceWhere(f)
 	var total int
 	if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM resource_instance i WHERE `+clause, args...).Scan(&total); err != nil {
 		return nil, 0, err
@@ -406,6 +396,9 @@ func (s *Store) ListInstances(ctx context.Context, f ListFilter) ([]Instance, in
 		}
 		out = append(out, inst)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
 	for i := range out {
 		binds, err := s.ListBindings(ctx, out[i].InstanceID)
 		if err != nil {
@@ -413,7 +406,50 @@ func (s *Store) ListInstances(ctx context.Context, f ListFilter) ([]Instance, in
 		}
 		out[i].Bindings = binds
 	}
-	return out, total, rows.Err()
+	if err := s.attachClusters(ctx, out); err != nil {
+		return nil, 0, err
+	}
+	return out, total, nil
+}
+
+// attachClusters fills Instance.ClusterRef: the cluster named in the instance's
+// own spec, or for a GPU instance the cluster of its compute pool.
+func (s *Store) attachClusters(ctx context.Context, list []Instance) error {
+	byPool := map[int64][]int{}
+	for i := range list {
+		spec := ParseSpec(list[i].SpecJSON)
+		if ref := strings.TrimSpace(spec.ClusterRef); ref != "" {
+			list[i].ClusterRef = ref
+			continue
+		}
+		if list[i].ResourceType == TypeCompute && spec.PoolID > 0 {
+			byPool[spec.PoolID] = append(byPool[spec.PoolID], i)
+		}
+	}
+	if len(byPool) == 0 {
+		return nil
+	}
+	ids := make([]any, 0, len(byPool))
+	for id := range byPool {
+		ids = append(ids, id)
+	}
+	rows, err := s.DB.QueryContext(ctx,
+		`SELECT id, IFNULL(cluster_ref, '') FROM compute_pool WHERE id IN (`+strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")+`)`, ids...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		var ref string
+		if err := rows.Scan(&id, &ref); err != nil {
+			return err
+		}
+		for _, i := range byPool[id] {
+			list[i].ClusterRef = strings.TrimSpace(ref)
+		}
+	}
+	return rows.Err()
 }
 
 func (s *Store) ListInstancesByProvisioning(ctx context.Context, provisioningID string) ([]Instance, error) {
@@ -545,6 +581,79 @@ func likeEscape(s string) string {
 	return strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(s)
 }
 
+// statusClause turns a comma separated status filter ("FAILED,PARTIAL") into
+// `col = ?` or `col IN (?,?)`, with at most maxStatusFilter values. It returns
+// an empty clause when the filter holds no status. Every value is a bound
+// parameter.
+func statusClause(col, raw string) (string, []any) {
+	var statuses []string
+	for _, st := range strings.Split(raw, ",") {
+		if st = strings.TrimSpace(st); st != "" && len(statuses) < maxStatusFilter {
+			statuses = append(statuses, st)
+		}
+	}
+	switch len(statuses) {
+	case 0:
+		return "", nil
+	case 1:
+		return col + " = ?", []any{statuses[0]}
+	}
+	args := make([]any, 0, len(statuses))
+	for _, st := range statuses {
+		args = append(args, st)
+	}
+	return col + " IN (" + strings.TrimSuffix(strings.Repeat("?,", len(statuses)), ",") + ")", args
+}
+
+// instanceWhere builds the WHERE clause (without the keyword) and its arguments
+// for the resource instance list. Every value is a bound parameter.
+//
+// The cluster filter matches the cluster the instance reports in its own spec
+// (storage and network slices) or, for GPU instances, the cluster of the
+// compute pool the instance sits in, since a GPU instance spec carries only the
+// pool id. Comparison ignores case, like the rest of the cluster matching.
+func instanceWhere(f ListFilter) (string, []any) {
+	where := []string{"1=1"}
+	args := []any{}
+	if f.TenantID > 0 {
+		where = append(where, "i.tenant_id = ?")
+		args = append(args, f.TenantID)
+	}
+	if clause, a := statusClause("i.status", f.Status); clause != "" {
+		where = append(where, clause)
+		args = append(args, a...)
+	}
+	if f.ResourceType != "" {
+		where = append(where, "i.resource_type = ?")
+		args = append(args, f.ResourceType)
+	}
+	if code := strings.TrimSpace(f.SKUCode); code != "" {
+		where = append(where, "i.sku_code = ?")
+		args = append(args, code)
+	}
+	if ref := strings.TrimSpace(f.Cluster); ref != "" {
+		where = append(where, `(LOWER(JSON_UNQUOTE(JSON_EXTRACT(i.spec_json, '$.cluster_ref'))) = LOWER(?)
+			OR (i.resource_type = 'compute'
+			    AND CAST(JSON_UNQUOTE(JSON_EXTRACT(i.spec_json, '$.pool_id')) AS UNSIGNED)
+			        IN (SELECT p.id FROM compute_pool p WHERE LOWER(p.cluster_ref) = LOWER(?))))`)
+		args = append(args, ref, ref)
+	}
+	if !f.From.IsZero() {
+		where = append(where, "i.created_at >= ?")
+		args = append(args, f.From)
+	}
+	if !f.To.IsZero() {
+		where = append(where, "i.created_at < ?")
+		args = append(args, f.To)
+	}
+	if q := strings.TrimSpace(f.Query); q != "" {
+		like := "%" + likeEscape(q) + "%"
+		where = append(where, "(i.instance_id LIKE ? ESCAPE '!' OR i.provisioning_id LIKE ? ESCAPE '!')")
+		args = append(args, like, like)
+	}
+	return strings.Join(where, " AND "), args
+}
+
 // jobWhere builds the WHERE clause (without the keyword) and its arguments for
 // the job list. Every value is a bound parameter.
 func jobWhere(f ListFilter) (string, []any) {
@@ -554,22 +663,9 @@ func jobWhere(f ListFilter) (string, []any) {
 		where = append(where, "tenant_id = ?")
 		args = append(args, f.TenantID)
 	}
-	var statuses []string
-	for _, st := range strings.Split(f.Status, ",") {
-		if st = strings.TrimSpace(st); st != "" && len(statuses) < maxStatusFilter {
-			statuses = append(statuses, st)
-		}
-	}
-	switch len(statuses) {
-	case 0:
-	case 1:
-		where = append(where, "status = ?")
-		args = append(args, statuses[0])
-	default:
-		where = append(where, "status IN ("+strings.TrimSuffix(strings.Repeat("?,", len(statuses)), ",")+")")
-		for _, st := range statuses {
-			args = append(args, st)
-		}
+	if clause, a := statusClause("status", f.Status); clause != "" {
+		where = append(where, clause)
+		args = append(args, a...)
 	}
 	if !f.From.IsZero() {
 		where = append(where, "created_at >= ?")
@@ -714,9 +810,9 @@ func updateJob(ctx context.Context, tx queryer, in Job) error {
 	}
 	_, err := tx.ExecContext(ctx, `
 		UPDATE provisioning_job
-		SET status = ?, retry_count = ?, rollback_reason = ?, started_at = ?, finished_at = ?, plan_json = ?
+		SET status = ?, retry_count = ?, rollback_reason = ?, started_at = ?, finished_at = ?, plan_json = ?, cluster_ref = ?
 		WHERE provisioning_id = ?`,
-		in.Status, in.RetryCount, nullIfEmpty(in.RollbackReason), started, finished, in.PlanJSON, in.ProvisioningID)
+		in.Status, in.RetryCount, nullIfEmpty(in.RollbackReason), started, finished, in.PlanJSON, strings.TrimSpace(in.ClusterRef), in.ProvisioningID)
 	return err
 }
 
@@ -815,7 +911,7 @@ const instanceSelect = `
 
 const jobSelect = `
 	SELECT provisioning_id, order_id, tenant_id, plan_json, status, retry_count, IFNULL(rollback_reason, ''),
-	       started_at, finished_at, created_at, updated_at
+	       started_at, finished_at, created_at, updated_at, cluster_ref
 	FROM provisioning_job`
 
 func scanSKU(row interface{ Scan(dest ...any) error }) (SKU, error) {
@@ -900,7 +996,7 @@ func scanJob(row interface{ Scan(dest ...any) error }) (Job, error) {
 	var plan sql.NullString
 	var started, finished sql.NullTime
 	if err := row.Scan(&j.ProvisioningID, &j.OrderID, &j.TenantID, &plan, &j.Status, &j.RetryCount, &j.RollbackReason,
-		&started, &finished, &j.CreatedAt, &j.UpdatedAt); err != nil {
+		&started, &finished, &j.CreatedAt, &j.UpdatedAt, &j.ClusterRef); err != nil {
 		return Job{}, err
 	}
 	if plan.Valid {

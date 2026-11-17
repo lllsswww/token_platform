@@ -6,6 +6,14 @@
       <Can cap="route.write">
         <button class="btn" type="button" @click="startCreate">新建映射</button>
       </Can>
+      <input
+        v-model="search"
+        type="search"
+        class="dt-search-input"
+        data-routes-search
+        placeholder="搜索对外模型、上游模型或渠道"
+        aria-label="搜索映射"
+      />
     </div>
 
     <form v-if="editing" class="inset-form" @submit.prevent="save">
@@ -20,7 +28,9 @@
           :aria-selected="form.modality === item.value"
           :disabled="shapeLocked"
           @click="pickModality(item.value)"
-        >{{ item.label }}</button>
+        >
+          {{ item.label }}
+        </button>
       </div>
       <p class="muted tiny">{{ activeModality.hint }}</p>
       <p v-if="shapeLocked" class="muted tiny">这个对外模型已有映射，能力与定价沿用已有设置。这里只填这一条渠道的上游成本。</p>
@@ -137,7 +147,9 @@
     </form>
 
     <p class="muted tiny">启用且渠道在线的对外模型会进入模型广场，和客户看到的是同一份名单。</p>
-    <div v-if="groups.length === 0 && !editing" class="muted">还没有映射。先建渠道，再把对外模型勾到一条或多条渠道上。</div>
+    <div v-if="groups.length === 0 && !editing" class="muted" data-routes-empty>
+      {{ search.trim() ? '没有符合搜索条件的映射。' : '还没有映射。先建渠道，再把对外模型勾到一条或多条渠道上。' }}
+    </div>
 
     <article v-for="group in groups" :key="group.model" class="model-card">
       <header class="model-card-head">
@@ -604,9 +616,22 @@ function sameTenant(row, tenantID) {
   return Number(row.tenant_id || 0) === Number(tenantID || 0)
 }
 
+// The mappings are grouped per public model and the traffic share, the sibling
+// checks and the channel picker all need every row of a group, so this page keeps
+// loading the whole list (no `page`) and the search box only narrows what is
+// shown: a model stays whole when any of its rows matches.
+const search = ref('')
+
+function matchesSearch(item, needle) {
+  return [item.public_model, item.upstream_model, item.channel_name].some((v) => String(v || '').toLowerCase().includes(needle))
+}
+
 const groups = computed(() => {
   const map = new Map()
+  const needle = search.value.trim().toLowerCase()
+  const hits = needle ? new Set(items.value.filter((item) => matchesSearch(item, needle)).map((item) => item.public_model)) : null
   for (const item of items.value) {
+    if (hits && !hits.has(item.public_model)) continue
     if (!map.has(item.public_model)) {
       map.set(item.public_model, { model: item.public_model, rows: [] })
     }

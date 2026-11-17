@@ -21,6 +21,10 @@ type Memory struct {
 	MaxAge       time.Duration
 	Now          func() time.Time
 	FailRelease  bool
+	// GPUHeld stands in for the platform's own GPU instances (the DB reads them
+	// from compute_instance). It is applied to the summary when NodeGPU is set.
+	GPUHeld []GPUHeld
+	NodeGPU bool
 }
 
 func (m *Memory) now() time.Time {
@@ -98,6 +102,33 @@ func (m *Memory) Snapshot(_ context.Context) (Snapshot, error) {
 	return Snapshot{Storage: append([]StorageTarget(nil), m.Storage...), Network: append([]NetworkTarget(nil), m.Network...), GPUs: append([]GPUDevice(nil), m.GPUs...)}, nil
 }
 
+// Summary mirrors DB.Summary for tests and collectors that hold the book in memory.
+func (m *Memory) Summary(_ context.Context) (Summary, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	snap := Snapshot{Storage: append([]StorageTarget(nil), m.Storage...), Network: append([]NetworkTarget(nil), m.Network...), GPUs: append([]GPUDevice(nil), m.GPUs...)}
+	holds := append([]Hold(nil), m.Holds...)
+	maxAge := m.MaxAge
+	pct := m.WatermarkPct // same as query(): zero or negative means no watermark
+	if pct < 0 {
+		pct = 0
+	}
+	sum := BuildSummary(snap, holds, m.now(), maxAge, pct)
+	if m.NodeGPU {
+		ApplyGPUHolds(&sum, m.GPUHeld)
+	}
+	return sum, nil
+}
+
+// GPUNodeGroups mirrors DB.GPUNodeGroups.
+func (m *Memory) GPUNodeGroups(_ context.Context) ([]GPUGroup, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	sum := Summary{GPU: summarizeGPUs(m.GPUs, m.now(), m.MaxAge)}
+	ApplyGPUHolds(&sum, m.GPUHeld)
+	return sum.GPU.Groups, nil
+}
+
 func (m *Memory) Apply(report Report) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -108,6 +139,16 @@ func (m *Memory) Apply(report Report) error {
 	at := report.ObservedAt
 	if at.IsZero() {
 		at = m.now()
+	}
+	for _, row := range report.Storage {
+		if _, err := ValidateAccounting(row.Accounting, row.OvercommitRatio); err != nil {
+			return err
+		}
+	}
+	for _, row := range report.Network {
+		if _, err := ValidateAccounting(row.Accounting, row.OvercommitRatio); err != nil {
+			return err
+		}
 	}
 	if report.Storage != nil {
 		m.Storage = replaceStorage(m.Storage, report.ClusterRef, report.Storage, at, &m.NextID)
@@ -146,6 +187,16 @@ func replaceStorage(cur []StorageTarget, cluster string, in []StorageTarget, at 
 		if row.ObservedAt.IsZero() {
 			row.ObservedAt = at
 		}
+		for _, old := range cur {
+			if old.ClusterRef == cluster && old.StorageClass == row.StorageClass && old.Protocol == row.Protocol {
+				if row.ID == 0 {
+					row.ID = old.ID
+				}
+				if row.Accounting == "" {
+					row.Accounting, row.OvercommitRatio = old.Accounting, old.OvercommitRatio
+				}
+			}
+		}
 		if row.ID == 0 {
 			*next++
 			row.ID = *next
@@ -166,6 +217,16 @@ func replaceNetwork(cur []NetworkTarget, cluster string, in []NetworkTarget, at 
 		row.ClusterRef = cluster
 		if row.ObservedAt.IsZero() {
 			row.ObservedAt = at
+		}
+		for _, old := range cur {
+			if old.ClusterRef == cluster && old.Fabric == row.Fabric && old.NetworkID == row.NetworkID {
+				if row.ID == 0 {
+					row.ID = old.ID
+				}
+				if row.Accounting == "" {
+					row.Accounting, row.OvercommitRatio = old.Accounting, old.OvercommitRatio
+				}
+			}
 		}
 		if row.ID == 0 {
 			*next++

@@ -66,6 +66,7 @@ type Server struct {
 	Tracer               *observe.Tracer
 	KafkaLagAlert        int64
 	AlertRules           AlertThresholds // resource-side alert limits; zero fields use DefaultAlertThresholds
+	NodeGPU              bool            // GPU_ALLOCATION=node: the inventory summary counts GPUs per node, net of the platform's own instances
 	FailPolicy           string
 	RotateGrace          time.Duration
 	PendingAllowed       bool
@@ -390,9 +391,13 @@ func (s *Server) Engine() *gin.Engine {
 		priv.GET("/provisioning/:id", s.requireCap("provisioning.read"), s.getProvisioning)
 		priv.POST("/provisioning/:id/retry", s.requireCap("provisioning.retry"), s.requirePlatformAudience(), s.retryProvisioning)
 		priv.POST("/provisioning/:id/release", s.requireCap("provisioning.release"), s.requireTenantAudience(), s.releaseProvisioning)
+		priv.GET("/provisioning/:id/force-release", s.requireCap("resource.force_release"), s.requirePlatformAudience(), s.previewForceRelease(catalog.ForceTargetJob))
+		priv.POST("/provisioning/:id/force-release", s.requireCap("resource.force_release"), s.requirePlatformAudience(), s.requireReauthAlways(0), s.requireReasonAlways(catalog.ForceReleaseMinReason), s.forceRelease(catalog.ForceTargetJob))
 
 		priv.GET("/resources", s.requireCap("provisioning.read"), s.listResources)
 		priv.GET("/resources/:id", s.requireCap("provisioning.read"), s.getResource)
+		priv.GET("/resources/:id/force-release", s.requireCap("resource.force_release"), s.requirePlatformAudience(), s.previewForceRelease(catalog.ForceTargetInstance))
+		priv.POST("/resources/:id/force-release", s.requireCap("resource.force_release"), s.requirePlatformAudience(), s.requireReauthAlways(0), s.requireReasonAlways(catalog.ForceReleaseMinReason), s.forceRelease(catalog.ForceTargetInstance))
 		priv.GET("/members", s.requireCap("member.read"), s.listMembers)
 		priv.POST("/members/sub-accounts", s.requireCap("member.write"), s.requireTenantAudience(), s.createSubAccount)
 		priv.DELETE("/members/sub-accounts/:id", s.requireCap("member.write"), s.requireTenantAudience(), s.deleteSubAccount)

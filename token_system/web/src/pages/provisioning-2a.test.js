@@ -416,6 +416,19 @@ describe('detail drawer', () => {
     expect(drawer.text()).toContain('Beta') // tenant 10 (3 % 2 = 1)
   })
 
+  it('shows the cluster the platform placed the order in, and nothing when it is unknown', async () => {
+    all = table(2)
+    all[0] = job(0, { cluster_ref: 'cluster-a' })
+    await mountPage()
+    await wrapper.find('[data-job="PRV000"] [data-open-detail]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-detail-cluster]').text()).toBe('cluster-a')
+    await wrapper.find('[data-close-detail]').trigger('click')
+    await wrapper.find('[data-job="PRV001"] [data-open-detail]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-detail-cluster]').exists()).toBe(false)
+  })
+
   it('uses what the full record says over the list row', async () => {
     await mountPage()
     mocks.getProvisioning.mockResolvedValueOnce({ ...job(0), rollback_reason: '详情接口返回的原因', instances: [] })

@@ -49,6 +49,10 @@ func pageJSON(c *gin.Context, status int, items any, total int, p store.PageQuer
 }
 
 func (s *Server) listTenantsPaged(c *gin.Context, p store.PageQuery) {
+	var ok bool
+	if p.From, p.To, ok = parseCreatedRange(c); !ok {
+		return
+	}
 	var only int64
 	if id, scoped := s.scopeTenantID(c); scoped {
 		only = id

@@ -34,6 +34,14 @@ func (s *Store) ListTenantsPage(p PageQuery, onlyID int64) ([]Tenant, int, error
 		clauses = append(clauses, c)
 		args = append(args, a...)
 	}
+	if !p.From.IsZero() {
+		clauses = append(clauses, "created_at >= ?")
+		args = append(args, p.From)
+	}
+	if !p.To.IsZero() {
+		clauses = append(clauses, "created_at < ?")
+		args = append(args, p.To)
+	}
 	where := whereSQL(clauses)
 	var total int
 	if err := s.DB.QueryRow(`SELECT COUNT(*) FROM tenant`+where, args...).Scan(&total); err != nil {
@@ -249,7 +257,7 @@ func (s *Store) ListComputeInstancesPage(f ComputeInstanceQuery, p PageQuery) ([
 	}
 	limit, offset := p.LimitOffset()
 	rows, err := s.DB.Query(`
-		SELECT i.instance_id, i.pool_id, p.name, p.gpu_type, i.model, i.status, i.gpu_count,
+		SELECT i.instance_id, i.pool_id, p.name, p.gpu_type, i.model, i.status, i.gpu_count, i.node_name,
 		       i.started_at, i.released_at, i.last_active_at, i.created_at, i.updated_at`+from+where+
 		` ORDER BY `+instanceSort.OrderBy(p)+` LIMIT ? OFFSET ?`,
 		append(append([]any{}, args...), limit, offset)...)

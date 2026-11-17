@@ -63,6 +63,12 @@ func (s *Server) reauth(c *gin.Context) {
 		abortJSON(c, http.StatusUnauthorized, "unauthorized")
 		return
 	}
+	if strings.EqualFold(ident.IdP, "oidc") {
+		// An OIDC account has no password here; the generic "wrong password"
+		// would send the operator in circles.
+		failCode(c, http.StatusForbidden, "此账号通过企业单点登录（SSO）登录，没有本地密码，无法在平台内二次验证。请联系管理员为你开通本地账号，或由有本地账号的管理员执行此操作", "REAUTH_SSO_ONLY")
+		return
+	}
 	var in reauthBody
 	if err := c.ShouldBindJSON(&in); err != nil || in.Password == "" {
 		fail(c, http.StatusBadRequest, "请输入当前登录密码")

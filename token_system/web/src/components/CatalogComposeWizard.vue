@@ -22,7 +22,7 @@
         {{ priceText(item) }}
         <span class="unit">{{ priceUnit(item) }}</span>
       </div>
-      <p v-if="item.inventory && !item.inventory.unlimited" class="muted tiny">还可卖 {{ item.inventory.available }} / {{ item.inventory.capacity }}</p>
+      <p v-if="stockState(item).kind !== 'none'" class="muted tiny">{{ stockState(item).text }}</p>
     </button>
   </div>
   <div v-if="compose.step === 3">
@@ -45,7 +45,7 @@
 import { computed } from 'vue'
 import CatalogOrderPreview from './CatalogOrderPreview.vue'
 import TenantSelect from './TenantSelect.vue'
-import { composeSpecLine, formatMoney, priceText, priceUnit, typeLabel } from '../catalog-util'
+import { composeSpecLine, formatMoney, priceText, priceUnit, stockState, typeLabel } from '../catalog-util'
 
 // The free-compose wizard (GPU, storage, network, confirm). `compose` is
 // useCatalogCompose(), `co` is useCatalogCheckout() whose preview and order

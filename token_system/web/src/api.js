@@ -1,3 +1,5 @@
+import { forceReleasePath } from './force-release'
+
 // Hooks that let the UI answer a step-up challenge from the server. Both return
 // a promise: reauth() -> boolean (password confirmed), reason() -> string or ''
 // (cancelled). Without hooks, the original error is thrown unchanged.
@@ -416,6 +418,10 @@ export const api = {
   releaseProvisioning: (id) => request(`/api/v1/provisioning/${encodeURIComponent(id)}/release`, { method: 'POST', body: '{}' }),
   listResources: (qs) => request(`/api/v1/resources${qs ? '?' + qs : ''}`),
   releaseResource: (id) => request(`/api/v1/resources/${encodeURIComponent(id)}/release`, { method: 'POST', body: '{}' }),
+  getResource: (id) => request(`/api/v1/resources/${encodeURIComponent(id)}`),
+  // Force release (platform only). kind is 'job' (a provisioning id) or 'instance' (an instance id).
+  previewForceRelease: (kind, id) => request(forceReleasePath(kind, id)),
+  forceRelease: (kind, id, body) => request(forceReleasePath(kind, id), { method: 'POST', body: JSON.stringify(body) }),
   health: () => request('/api/v1/health'),
   getTrace: (id) => request(`/api/v1/traces/${encodeURIComponent(id)}`),
   listAlerts: () => request('/api/v1/alerts'),

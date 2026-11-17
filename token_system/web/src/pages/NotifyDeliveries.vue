@@ -77,6 +77,7 @@ const eventOptions = [
   { value: 'billing.restored', label: '欠费已恢复' },
   { value: 'recharge.confirmed', label: '充值已到账' },
   { value: 'provisioning.failed', label: '开通失败' },
+  { value: 'provisioning.force_released', label: '平台已释放资源' },
   { value: 'kyc.decided', label: '认证审核结果' },
 ]
 

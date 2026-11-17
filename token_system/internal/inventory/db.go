@@ -14,6 +14,10 @@ type DB struct {
 	WatermarkPct int
 	MaxAge       time.Duration
 	Now          func() time.Time
+	// NodeGPU turns on node-level GPU accounting (GPU_ALLOCATION=node): the
+	// summary subtracts the platform's own instances from each node's idle
+	// cards. Off, the GPU part of the summary is exactly the reported idle count.
+	NodeGPU bool
 }
 
 func (d *DB) now() time.Time {
@@ -80,6 +84,23 @@ func (d *DB) Apply(ctx context.Context, report Report) error {
 	return tx.Commit()
 }
 
+// withAccounting appends the accounting columns an upsert should write.
+func withAccounting(cols, marks, update string, args []any, mode string, ratio float64) (string, string, string, []any) {
+	if mode != "" {
+		cols += ", accounting"
+		marks += ", ?"
+		update += ", accounting = VALUES(accounting)"
+		args = append(args, mode)
+	}
+	if ratio > 0 {
+		cols += ", overcommit_ratio"
+		marks += ", ?"
+		update += ", overcommit_ratio = VALUES(overcommit_ratio)"
+		args = append(args, ratio)
+	}
+	return cols, marks, update, args
+}
+
 func (d *DB) upsertStorage(ctx context.Context, tx *sql.Tx, report Report) error {
 	for _, row := range report.Storage {
 		at := row.ObservedAt
@@ -100,18 +121,25 @@ func (d *DB) upsertStorage(ctx context.Context, tx *sql.Tx, report Report) error
 		row.Protocol = strings.TrimSpace(row.Protocol)
 		row.Fabric = strings.TrimSpace(row.Fabric)
 		row.NetworkID = strings.TrimSpace(row.NetworkID)
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO cluster_storage (
-				cluster_ref, storage_class, protocol, fabric, network_id, endpoint,
-				capacity_total_gb, capacity_free_gb, throughput_mbps, replication, encrypted, reachable, observed_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-			ON DUPLICATE KEY UPDATE
-				fabric = VALUES(fabric), network_id = VALUES(network_id), endpoint = VALUES(endpoint),
+		mode, err := ValidateAccounting(row.Accounting, row.OvercommitRatio)
+		if err != nil {
+			return err
+		}
+		// accounting / overcommit_ratio are written only when the report names
+		// them: a collector pass that does not know about them must never flip a
+		// target an operator switched to quota back to observed.
+		cols := `cluster_ref, storage_class, protocol, fabric, network_id, endpoint,
+				capacity_total_gb, capacity_free_gb, throughput_mbps, replication, encrypted, reachable, observed_at`
+		marks := `?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?`
+		update := `fabric = VALUES(fabric), network_id = VALUES(network_id), endpoint = VALUES(endpoint),
 				capacity_total_gb = VALUES(capacity_total_gb), capacity_free_gb = VALUES(capacity_free_gb),
 				throughput_mbps = VALUES(throughput_mbps), replication = VALUES(replication),
-				encrypted = VALUES(encrypted), reachable = VALUES(reachable), observed_at = VALUES(observed_at)`,
-			report.ClusterRef, row.StorageClass, row.Protocol, row.Fabric, row.NetworkID, row.Endpoint,
-			row.CapacityTotalGB, row.CapacityFreeGB, row.ThroughputMbps, row.Replication, enc, reach, at); err != nil {
+				encrypted = VALUES(encrypted), reachable = VALUES(reachable), observed_at = VALUES(observed_at)`
+		args := []any{report.ClusterRef, row.StorageClass, row.Protocol, row.Fabric, row.NetworkID, row.Endpoint,
+			row.CapacityTotalGB, row.CapacityFreeGB, row.ThroughputMbps, row.Replication, enc, reach, at}
+		cols, marks, update, args = withAccounting(cols, marks, update, args, mode, row.OvercommitRatio)
+		if _, err := tx.ExecContext(ctx, `INSERT INTO cluster_storage (`+cols+`) VALUES (`+marks+`)
+			ON DUPLICATE KEY UPDATE `+update, args...); err != nil {
 			return err
 		}
 	}
@@ -141,11 +169,17 @@ func (d *DB) upsertNetwork(ctx context.Context, tx *sql.Tx, report Report) error
 		}
 		row.Fabric = strings.TrimSpace(row.Fabric)
 		row.NetworkID = strings.TrimSpace(row.NetworkID)
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO cluster_network (cluster_ref, fabric, network_id, bandwidth_mbps, healthy, observed_at)
-			VALUES (?, ?, ?, ?, ?, ?)
-			ON DUPLICATE KEY UPDATE bandwidth_mbps = VALUES(bandwidth_mbps), healthy = VALUES(healthy), observed_at = VALUES(observed_at)`,
-			report.ClusterRef, row.Fabric, row.NetworkID, row.BandwidthMbps, healthy, at); err != nil {
+		mode, err := ValidateAccounting(row.Accounting, row.OvercommitRatio)
+		if err != nil {
+			return err
+		}
+		cols := `cluster_ref, fabric, network_id, bandwidth_mbps, healthy, observed_at`
+		marks := `?, ?, ?, ?, ?, ?`
+		update := `bandwidth_mbps = VALUES(bandwidth_mbps), healthy = VALUES(healthy), observed_at = VALUES(observed_at)`
+		args := []any{report.ClusterRef, row.Fabric, row.NetworkID, row.BandwidthMbps, healthy, at}
+		cols, marks, update, args = withAccounting(cols, marks, update, args, mode, row.OvercommitRatio)
+		if _, err := tx.ExecContext(ctx, `INSERT INTO cluster_network (`+cols+`) VALUES (`+marks+`)
+			ON DUPLICATE KEY UPDATE `+update, args...); err != nil {
 			return err
 		}
 	}
@@ -375,7 +409,8 @@ type queryer interface {
 func (d *DB) loadStorage(ctx context.Context, q queryer, cluster string, lock bool) ([]StorageTarget, error) {
 	sqlText := `
 		SELECT id, cluster_ref, storage_class, protocol, fabric, network_id, endpoint,
-		       capacity_total_gb, capacity_free_gb, throughput_mbps, replication, encrypted, reachable, observed_at
+		       capacity_total_gb, capacity_free_gb, throughput_mbps, replication, encrypted, reachable, observed_at,
+		       accounting, overcommit_ratio
 		FROM cluster_storage`
 	var args []any
 	if cluster != "" {
@@ -395,7 +430,8 @@ func (d *DB) loadStorage(ctx context.Context, q queryer, cluster string, lock bo
 		var t StorageTarget
 		var enc, reach int
 		if err := rows.Scan(&t.ID, &t.ClusterRef, &t.StorageClass, &t.Protocol, &t.Fabric, &t.NetworkID, &t.Endpoint,
-			&t.CapacityTotalGB, &t.CapacityFreeGB, &t.ThroughputMbps, &t.Replication, &enc, &reach, &t.ObservedAt); err != nil {
+			&t.CapacityTotalGB, &t.CapacityFreeGB, &t.ThroughputMbps, &t.Replication, &enc, &reach, &t.ObservedAt,
+			&t.Accounting, &t.OvercommitRatio); err != nil {
 			return nil, err
 		}
 		t.Encrypted = enc == 1
@@ -406,7 +442,7 @@ func (d *DB) loadStorage(ctx context.Context, q queryer, cluster string, lock bo
 }
 
 func (d *DB) loadNetwork(ctx context.Context, q queryer, cluster string, lock bool) ([]NetworkTarget, error) {
-	sqlText := `SELECT id, cluster_ref, fabric, network_id, bandwidth_mbps, healthy, observed_at FROM cluster_network`
+	sqlText := `SELECT id, cluster_ref, fabric, network_id, bandwidth_mbps, healthy, observed_at, accounting, overcommit_ratio FROM cluster_network`
 	var args []any
 	if cluster != "" {
 		sqlText += ` WHERE cluster_ref = ?`
@@ -424,7 +460,8 @@ func (d *DB) loadNetwork(ctx context.Context, q queryer, cluster string, lock bo
 	for rows.Next() {
 		var t NetworkTarget
 		var healthy int
-		if err := rows.Scan(&t.ID, &t.ClusterRef, &t.Fabric, &t.NetworkID, &t.BandwidthMbps, &healthy, &t.ObservedAt); err != nil {
+		if err := rows.Scan(&t.ID, &t.ClusterRef, &t.Fabric, &t.NetworkID, &t.BandwidthMbps, &healthy, &t.ObservedAt,
+			&t.Accounting, &t.OvercommitRatio); err != nil {
 			return nil, err
 		}
 		t.Healthy = healthy == 1

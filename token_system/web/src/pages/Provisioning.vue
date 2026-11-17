@@ -52,7 +52,7 @@
         <button class="btn btn-sm" type="submit" :disabled="loading" data-apply>筛选</button>
         <button class="btn secondary btn-sm" type="button" :disabled="loading" data-reset @click="reset">重置</button>
         <button class="btn secondary btn-sm" type="button" :disabled="loading" data-refresh @click="refreshAll">刷新</button>
-        <CsvExportButton filename="开通任务" :columns="exportColumns" :rows="items" />
+        <CsvExportButton filename="开通任务" :columns="exportColumns" :rows="items" :fetch-page="fetchExportPage" />
       </div>
       <p v-if="filterError" class="danger-text tiny" data-filter-error>{{ filterError }}</p>
     </form>
@@ -118,6 +118,9 @@
                 <Can cap="provisioning.retry">
                   <button v-if="!portal && canRetry(row)" class="btn btn-sm" type="button" data-retry :disabled="busy === row.provisioning_id || batching" @click="retry(row)">重试</button>
                 </Can>
+                <Can cap="resource.force_release">
+                  <button v-if="!portal && canOfferJobForceRelease(row)" class="btn danger btn-sm" type="button" data-force-release :disabled="busy === row.provisioning_id || batching" @click="startForce(row)">强制释放</button>
+                </Can>
                 <Can cap="provisioning.release">
                   <button v-if="portal && row.status === 'ACTIVE' && hasRunning(row)" class="btn secondary btn-sm" type="button" data-release :disabled="busy === row.provisioning_id" @click="release(row)">释放资源</button>
                 </Can>
@@ -157,6 +160,7 @@
       <dl class="prov-dl">
         <dt>订单号</dt><dd class="mono">{{ detail.order_id }}</dd>
         <template v-if="!portal"><dt>租户</dt><dd>{{ tenantName(detail.tenant_id) }}</dd></template>
+        <template v-if="!portal && detail.cluster_ref"><dt>集群</dt><dd class="mono" data-detail-cluster>{{ detail.cluster_ref }}</dd></template>
         <dt>重试次数</dt><dd data-detail-retry>{{ detail.retry_count }}</dd>
         <dt>创建时间</dt><dd>{{ formatFullTime(detail.created_at) || '—' }}</dd>
         <dt>开始时间</dt><dd data-detail-started>{{ formatFullTime(detail.started_at) || '—' }}</dd>
@@ -194,6 +198,9 @@
         <Can cap="provisioning.retry">
           <button v-if="!portal && canRetry(detail)" class="btn btn-sm" type="button" data-detail-retry-btn :disabled="busy === detail.provisioning_id" @click="retry(detail)">重试</button>
         </Can>
+        <Can cap="resource.force_release">
+          <button v-if="!portal && canOfferJobForceRelease(detail)" class="btn danger btn-sm" type="button" data-detail-force-release :disabled="busy === detail.provisioning_id" @click="startForce(detail)">强制释放</button>
+        </Can>
         <Can cap="provisioning.release">
           <button v-if="portal && detail.status === 'ACTIVE' && hasRunning(detail)" class="btn secondary btn-sm" type="button" :disabled="busy === detail.provisioning_id" @click="release(detail)">释放资源</button>
         </Can>
@@ -201,6 +208,8 @@
       <p class="muted tiny">每一步（网络、存储、GPU）的耗时和补偿结果还没有记录，后续版本补充。</p>
     </aside>
   </div>
+
+  <ForceReleaseDialog v-if="force" :target="force" @close="force = null" @done="forceDone" />
 </template>
 
 <script setup>
@@ -210,7 +219,10 @@ import { hasCap, session } from '../auth'
 import { failWhen, usePolling } from '../composables/usePolling'
 import Can from '../components/Can.vue'
 import CsvExportButton from '../components/CsvExportButton.vue'
+import ForceReleaseDialog from '../components/ForceReleaseDialog.vue'
 import TenantSelect from '../components/TenantSelect.vue'
+import { canOfferJobForceRelease } from '../force-release'
+import { dateTimeText } from '../export-range'
 import { useConfirm } from '../composables/useConfirm'
 import { useToast } from '../composables/useToast'
 import {
@@ -263,6 +275,7 @@ const exportColumns = computed(() => [
   { title: '重试次数', key: 'retry_count' },
   { title: '失败原因', key: 'rollback_reason' },
   { title: '实例', get: (r) => (r.instances || []).map((i) => `${i.sku_code}:${i.status}`).join('; ') },
+  { title: '创建时间', get: (r) => dateTimeText(r.created_at) },
   { title: '开始', key: 'started_at' },
   { title: '结束', key: 'finished_at' },
 ])
@@ -298,6 +311,20 @@ async function loadList() {
   } finally {
     if (mine === listSeq) loading.value = false
   }
+}
+
+// One page of the CSV export: the page's applied status / tenant / search
+// filters, with the time window of the export panel when it has dates, else the
+// page's own 创建于 dates.
+function fetchExportPage({ page: pageNo, pageSize: size, from, to }) {
+  const q = new URLSearchParams(buildQuery(applied.value, pageNo, size))
+  if (from || to) {
+    q.delete('from')
+    q.delete('to')
+    if (from) q.set('from', from)
+    if (to) q.set('to', to)
+  }
+  return api.listProvisioning(q.toString())
 }
 
 async function loadStats() {
@@ -437,6 +464,23 @@ async function release(row) {
   } finally {
     busy.value = ''
   }
+}
+
+// Force release (platform only): the dialog shows what it will do and asks for
+// the reason; the server decides whether the job may be released.
+const force = ref(null)
+
+function startForce(row) {
+  force.value = { kind: 'job', id: row.provisioning_id }
+}
+
+async function forceDone(out) {
+  force.value = null
+  const n = (out?.released || []).length
+  if (out?.no_op) toast.info('这个任务之前已经强制释放过了，没有再做任何改动')
+  else toast.success(`已强制释放 ${n} 个实例；${out?.notified ? '已通知租户' : '未能通知租户'}。不自动退款，请通知财务走红字流程`)
+  closeDetail()
+  await refreshAll()
 }
 
 function toggleRow(row) {

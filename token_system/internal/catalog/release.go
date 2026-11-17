@@ -2,7 +2,6 @@ package catalog
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"strings"
 
@@ -50,7 +49,7 @@ func (s *Service) ReleaseInstance(ctx context.Context, instanceID string) (Insta
 
 	var plan []PlanItem
 	if job, err := s.Store.GetJob(ctx, inst.ProvisioningID); err == nil {
-		_ = json.Unmarshal(job.PlanJSON, &plan)
+		plan = hydratedPlan(job.PlanJSON)
 	}
 
 	now := s.now()

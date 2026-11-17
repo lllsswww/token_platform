@@ -35,6 +35,7 @@
       <div class="filter-actions">
         <button class="btn" type="submit" :disabled="loading">筛选</button>
         <button class="btn secondary" type="button" :disabled="loading" @click="resetFilters">重置</button>
+        <CsvExportButton filename="订单" :columns="exportColumns" :rows="items" :fetch-page="fetchExportPage" date-label="下单时间" />
       </div>
     </form>
 
@@ -156,6 +157,8 @@ import { computed, onMounted, ref } from 'vue'
 import { api } from '../api'
 import { session } from '../auth'
 import Can from '../components/Can.vue'
+import CsvExportButton from '../components/CsvExportButton.vue'
+import { dateTimeText, inclusiveWindow, overrideWindow } from '../export-range'
 import { useConfirm } from '../composables/useConfirm'
 import { useToast } from '../composables/useToast'
 
@@ -255,6 +258,33 @@ function orderQuery() {
   if (start) q.set('from', start)
   if (end) q.set('to', end)
   return q.toString()
+}
+
+// CSV export: one row per order (the line items are joined into 商品 / 数量,
+// not exported one row each). Amounts are the server's exact decimal strings.
+const exportColumns = [
+  { title: '订单号', key: 'order_no' },
+  { title: '租户', get: (r) => r.tenant_name || (r.tenant_id ? `#${r.tenant_id}` : '') },
+  { title: '商品', get: (r) => skuOf(r) },
+  { title: '数量', get: (r) => (r.items || []).map((x) => `${x.sku_code}×${x.quantity}`).join('；') },
+  { title: '购买方式', get: (r) => purchaseLabel(r) },
+  { title: '状态', get: (r) => statusLabel(r.status) },
+  { title: '金额', key: 'total_amount' },
+  { title: '币种', key: 'currency' },
+  { title: '下单时间', get: (r) => dateTimeText(r.created_at) },
+  { title: '支付时间', get: (r) => dateTimeText(r.paid_at) },
+  { title: '完成时间', get: (r) => dateTimeText(r.completed_at) },
+  { title: '关闭时间', get: (r) => dateTimeText(r.closed_at) },
+]
+
+// One page of the export: the time window chosen in the export panel (or, with
+// no date there, the page's own 开始 / 结束). Orders read `to` as inclusive.
+function fetchExportPage({ page: pageNo, pageSize: size, from, to }) {
+  const q = new URLSearchParams(orderQuery())
+  q.set('page', String(pageNo))
+  q.set('page_size', String(size))
+  overrideWindow(q, inclusiveWindow({ from, to }))
+  return api.listOrders(q.toString())
 }
 
 function applyFilters() {

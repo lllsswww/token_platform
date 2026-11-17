@@ -679,6 +679,20 @@ func TestInventoryTables(t *testing.T) {
 			t.Fatalf("%s missing cluster_ref", name)
 		}
 	}
+	for _, name := range []string{"cluster_storage", "cluster_network"} {
+		ddl := tableDDL(schemaSQL, name)
+		for _, col := range []string{"accounting VARCHAR(16) NOT NULL DEFAULT 'observed'", "overcommit_ratio DECIMAL(6,3) NOT NULL DEFAULT 1.000"} {
+			if !strings.Contains(ddl, col) {
+				t.Fatalf("%s missing %s", name, col)
+			}
+		}
+	}
+	if ddl := tableDDL(schemaSQL, "compute_instance"); !strings.Contains(ddl, "node_name VARCHAR(256) NOT NULL DEFAULT ''") {
+		t.Fatal("compute_instance missing node_name")
+	}
+	if ddl := tableDDL(schemaSQL, "provisioning_job"); !strings.Contains(ddl, "cluster_ref VARCHAR(256) NOT NULL DEFAULT ''") {
+		t.Fatal("provisioning_job missing cluster_ref")
+	}
 	hold := tableDDL(schemaSQL, "inventory_hold")
 	for _, col := range []string{"holder", "kind", "target_id", "amount"} {
 		if !strings.Contains(hold, col) {

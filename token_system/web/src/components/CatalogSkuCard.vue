@@ -27,9 +27,11 @@
       <span class="unit">{{ priceUnit(item) }}</span>
     </div>
     <p class="muted tiny">{{ item.price?.price_hint || '还没有发布价格' }}</p>
-    <div v-if="item.inventory && !item.inventory.unlimited" class="muted tiny">
-      还可卖 {{ item.inventory.available }} / {{ item.inventory.capacity }}
-      <div class="meter" :class="{ warn: item.inventory.available <= 1 }">
+    <div v-if="stock.kind !== 'none'" class="muted tiny" data-stock :data-stock-kind="stock.kind">
+      <span v-if="stock.kind === 'unreported' || stock.kind === 'stale' || stock.kind === 'unavailable'" class="badge warn">{{ stock.text }}</span>
+      <span v-else-if="stock.kind === 'soldout'" class="badge off">{{ stock.text }}</span>
+      <template v-else>{{ stock.text }}</template>
+      <div v-if="stock.kind === 'ok' && !reportStock" class="meter" :class="{ warn: item.inventory.available <= 1 }">
         <span :style="{ width: invPct(item) + '%' }"></span>
       </div>
     </div>
@@ -65,12 +67,13 @@
 
 <script setup>
 import Can from './Can.vue'
-import { audienceLabel, billLabel, invPct, priceText, priceUnit, typeLabel } from '../catalog-util'
+import { computed } from 'vue'
+import { audienceLabel, billLabel, invPct, isReportStock, priceText, priceUnit, stockState, typeLabel } from '../catalog-util'
 import { priceStatusLabel, priceStatusOf, priceStatusTone } from '../sku-pricing'
 
 // One single-SKU card. `orderBlock` is the reason the SKU cannot be ordered
 // ('' = it can); `manage` shows the shelf-management actions (console only).
-defineProps({
+const props = defineProps({
   item: { type: Object, required: true },
   bindingText: { type: String, default: '' },
   bindingOk: { type: Boolean, default: true },
@@ -79,4 +82,6 @@ defineProps({
   manage: { type: Boolean, default: false },
 })
 const emit = defineEmits(['order', 'edit', 'toggle', 'remove', 'pricing'])
+const stock = computed(() => stockState(props.item))
+const reportStock = computed(() => isReportStock(props.item))
 </script>

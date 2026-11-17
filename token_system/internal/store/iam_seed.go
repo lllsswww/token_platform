@@ -75,6 +75,7 @@ var capabilityCatalog = []capSeed{
 	{"provisioning.read", "查看开通任务", "catalog"},
 	{"provisioning.retry", "重试开通任务", "catalog"},
 	{"provisioning.release", "释放已开通资源", "catalog"},
+	{"resource.force_release", "强制释放异常资源（仅平台）", "catalog"},
 	{"health.read", "查看健康总览", "observe"},
 	{"trace.read", "查看请求排查", "observe"},
 	{"alert.read", "查看告警", "observe"},
@@ -317,7 +318,7 @@ func surfaceRevokes() [][2]string {
 	portalSweep := []string{
 		"payment.refund", "tenant.write", "price.read",
 		"ratelimit.write", "quota.write", "validate.write", "safety.write",
-		"tool.write", "provisioning.retry", "hold.read",
+		"tool.write", "provisioning.retry", "hold.read", "resource.force_release",
 	}
 	adminExtra := []string{"tenant.read", "ratelimit.read", "validate.read", "safety.read"}
 	userExtra := []string{

@@ -73,7 +73,7 @@
             <option value="model">模型任务视图</option>
           </select>
         </div>
-        <button class="btn secondary" type="button" :disabled="!canExport" @click="exportCsv">导出</button>
+        <button class="btn secondary" type="button" :disabled="!canExport" :title="exportTitle" @click="exportCsv">导出</button>
       </div>
 
       <div class="table-wrap bill-table">
@@ -114,6 +114,8 @@ import { computed, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api } from '../api'
 import { hasCap } from '../auth'
+import { downloadCSV } from '../csv-export'
+import { exportBaseName, inclusiveTo } from '../export-range'
 import Invoices from './Invoices.vue'
 import Orders from './Orders.vue'
 
@@ -166,6 +168,9 @@ const allocDim = ref('')
 const loading = ref(false)
 const queried = ref(false)
 const queriedMeter = ref('all')
+// The days the table on screen was queried for. The export file is named from
+// these, not from the date inputs, which can be edited after the query.
+const queriedRange = ref({ from: '', to: '' })
 const notice = ref('')
 const error = ref('')
 const rows = ref([])
@@ -396,6 +401,7 @@ async function query() {
   loading.value = true
   error.value = ''
   notice.value = ''
+  const asked = { from: from.value, to: to.value }
   try {
     const model = product.value.trim()
     const usage = await fetchPages((page) => {
@@ -403,7 +409,8 @@ async function query() {
       q.set('page', String(page))
       q.set('page_size', '100')
       q.set('from', start.toISOString())
-      q.set('to', end.toISOString())
+      // the usage list reads `to` as inclusive: up to, not including, the next midnight
+      q.set('to', inclusiveTo(end.toISOString()))
       if (model) q.set('model', model)
       return api.listUsage(q.toString())
     }, 20)
@@ -489,6 +496,7 @@ async function query() {
       }
     })
     queriedMeter.value = appliedMeter
+    queriedRange.value = asked
     queried.value = true
   } catch (e) {
     error.value = e.message
@@ -500,24 +508,22 @@ async function query() {
   }
 }
 
-function csvCell(value) {
-  const text = String(value ?? '')
-  if (/[",\n]/.test(text)) return `"${text.replace(/"/g, '""')}"`
-  return text
-}
+const exportTitle = computed(() => (
+  canExport.value ? '导出下面这张表。日期区间就是上面查询用的开始和结束日期' : '先查询，有数据后才能导出'
+))
 
+const VIEW_NAMES = { detail: '明细', minute: '分钟级分摊', key: '按密钥分摊', model: '按模型分摊' }
+
+// Exports the table on screen (the view, the 计费项 filter and the days that were
+// queried). The days are chosen with the query's own date pickers, so there is no
+// separate export panel; the file is named after the days that were queried.
+// It goes through the shared CSV writer: cells that start with = + - @ (an API
+// Key description or a model name can) are neutralised, and Excel opens it right.
 function exportCsv() {
-  if (!shown.value.length) return
-  const cols = columns.value
-  const head = cols.map((col) => csvCell(col.label)).join(',')
-  const lines = shown.value.map((row) => cols.map((col) => csvCell(col.value(row))).join(','))
-  const blob = new Blob([`\uFEFF${head}\n${lines.join('\n')}`], { type: 'text/csv;charset=utf-8' })
-  const url = URL.createObjectURL(blob)
-  const a = document.createElement('a')
-  a.href = url
-  a.download = `billing-${from.value}-${to.value}.csv`
-  a.click()
-  URL.revokeObjectURL(url)
+  if (!canExport.value) return
+  const cols = columns.value.map((col) => ({ title: col.label, get: col.value }))
+  const base = `用量${VIEW_NAMES[activeView.value] || '明细'}`
+  downloadCSV(exportBaseName(base, queriedRange.value), cols, shown.value)
 }
 </script>
 

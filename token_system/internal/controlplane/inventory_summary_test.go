@@ -66,17 +66,17 @@ func (s cannedStmt) Query(args []driver.Value) (driver.Rows, error) {
 	switch {
 	case strings.Contains(q, "FROM cluster_storage"):
 		return &cannedRows{
-			cols: []string{"id", "cluster_ref", "storage_class", "protocol", "fabric", "network_id", "endpoint", "capacity_total_gb", "capacity_free_gb", "throughput_mbps", "replication", "encrypted", "reachable", "observed_at"},
+			cols: []string{"id", "cluster_ref", "storage_class", "protocol", "fabric", "network_id", "endpoint", "capacity_total_gb", "capacity_free_gb", "throughput_mbps", "replication", "encrypted", "reachable", "observed_at", "accounting", "overcommit_ratio"},
 			rows: [][]driver.Value{
-				{int64(7), "c1", "vast", "nfs", "", "", "10.0.0.1", int64(5000), int64(1000), int64(8000), int64(3), int64(1), int64(1), now.Add(-12 * time.Second)},
-				{int64(8), "c1", "old", "nfs", "", "", "10.0.0.2", int64(100), int64(50), int64(100), int64(1), int64(0), int64(1), now.Add(-10 * time.Minute)},
+				{int64(7), "c1", "vast", "nfs", "", "", "10.0.0.1", int64(5000), int64(1000), int64(8000), int64(3), int64(1), int64(1), now.Add(-12 * time.Second), "observed", 1.0},
+				{int64(8), "c1", "old", "nfs", "", "", "10.0.0.2", int64(100), int64(50), int64(100), int64(1), int64(0), int64(1), now.Add(-10 * time.Minute), "observed", 1.0},
 			},
 		}, nil
 	case strings.Contains(q, "FROM cluster_network"):
 		return &cannedRows{
-			cols: []string{"id", "cluster_ref", "fabric", "network_id", "bandwidth_mbps", "healthy", "observed_at"},
+			cols: []string{"id", "cluster_ref", "fabric", "network_id", "bandwidth_mbps", "healthy", "observed_at", "accounting", "overcommit_ratio"},
 			rows: [][]driver.Value{
-				{int64(4), "c1", "ib", "pk1", int64(10000), int64(1), now.Add(-5 * time.Second)},
+				{int64(4), "c1", "ib", "pk1", int64(10000), int64(1), now.Add(-5 * time.Second), "observed", 1.0},
 			},
 		}, nil
 	case strings.Contains(q, "FROM cluster_gpu") && strings.Contains(q, "GROUP BY"):

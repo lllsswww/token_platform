@@ -3,113 +3,112 @@
     <div v-if="error" class="alert err">{{ error }}</div>
     <div v-if="notice" class="alert ok">{{ notice }}</div>
 
-    <div class="toolbar">
-      <Can cap="iam.write">
-        <button class="btn" type="button" @click="startCreate">新建用户</button>
-      </Can>
-    </div>
+    <DataTable
+      :columns="columns"
+      v-bind="list.bind"
+      row-key="id"
+      search-placeholder="搜索账号、邮箱、姓名或手机"
+      empty-text="还没有用户"
+      @page="list.goPage"
+      @sort="list.sortBy"
+      @search="list.search"
+      @retry="list.reload"
+    >
+      <template #toolbar>
+        <Can cap="iam.write">
+          <button class="btn" type="button" @click="startCreate">新建用户</button>
+        </Can>
+      </template>
 
-    <form v-if="editing" class="inset-form" @submit.prevent="save">
-      <div class="grid2">
-        <div>
-          <label>账号</label>
-          <input v-model="form.name" required placeholder="ops" />
-        </div>
-        <div>
-          <label>状态</label>
-          <select v-model="form.status">
-            <option value="active">启用</option>
-            <option value="disabled">停用</option>
-          </select>
-        </div>
-        <div>
-          <label>密码{{ form.id ? '（留空则不修改）' : '' }}</label>
-          <input
-            v-if="!form.source || form.source === 'local'"
-            v-model="form.password"
-            :required="!form.id"
-            type="password"
-            autocomplete="new-password"
-            minlength="6"
-          />
-          <p v-else class="muted tiny">企业身份源用户，不能改 IdP 密码。</p>
-        </div>
-      </div>
-      <div style="margin-top: 14px;">
-        <label>平台角色</label>
-        <p class="muted tiny">决定登录后能进哪些菜单。平台运营勾「平台管理员」或「运维只读」，不要再绑租户。</p>
-        <div class="check-grid">
-          <label v-for="r in roles" :key="r.id" class="check role-check">
-            <input v-model="form.role_ids" type="checkbox" :value="r.id" />
-            <span>
-              <strong>{{ r.name }}</strong>
-              <span class="mono muted"> {{ r.code }}</span>
-              <span class="muted tiny" style="display:block;">{{ hintFor(r.code).summary }}</span>
-            </span>
-          </label>
-        </div>
-      </div>
-      <div style="margin-top: 14px;">
-        <label>租户绑定</label>
-        <p class="muted tiny">只给客户账号用。已有平台角色时不要再填。绑到已有租户即归入该主账号，选「主账号」或「子账号」，不会另开计费账户。</p>
-        <div v-for="(b, i) in form.bindings" :key="i" class="bind-row">
-          <TenantSelect v-model="b.tenant_id" :tenants="tenants" number placeholder="选择租户" />
-          <select v-model="b.role_code">
-            <option value="">租户内角色</option>
-            <optgroup label="租户内（推荐）">
-              <option v-for="r in tenantRoles" :key="r.code" :value="r.code">{{ r.name }}</option>
-            </optgroup>
-            <optgroup v-if="otherRoles.length" label="其他（一般不要选）">
-              <option v-for="r in otherRoles" :key="r.code" :value="r.code">{{ r.name }}</option>
-            </optgroup>
-          </select>
-          <label class="check">
-            <input v-model="b.is_default" type="checkbox" />
-            默认
-          </label>
-          <select v-model="b.status">
-            <option value="active">active</option>
-            <option value="disabled">disabled</option>
-          </select>
-          <button class="btn link" type="button" @click="form.bindings.splice(i, 1)">移除</button>
-        </div>
-        <button class="btn secondary btn-sm" type="button" @click="addBind">添加绑定</button>
-      </div>
-      <div class="actions" style="margin-top: 14px;">
-        <button class="btn secondary" type="button" @click="editing = false">取消</button>
-        <button class="btn" type="submit" :disabled="saving">保存</button>
-      </div>
-    </form>
+      <template #above>
+        <form v-if="editing" class="inset-form" @submit.prevent="save">
+          <div class="grid2">
+            <div>
+              <label>账号</label>
+              <input v-model="form.name" required placeholder="ops" />
+            </div>
+            <div>
+              <label>状态</label>
+              <select v-model="form.status">
+                <option value="active">启用</option>
+                <option value="disabled">停用</option>
+              </select>
+            </div>
+            <div>
+              <label>密码{{ form.id ? '（留空则不修改）' : '' }}</label>
+              <input
+                v-if="!form.source || form.source === 'local'"
+                v-model="form.password"
+                :required="!form.id"
+                type="password"
+                autocomplete="new-password"
+                minlength="6"
+              />
+              <p v-else class="muted tiny">企业身份源用户，不能改 IdP 密码。</p>
+            </div>
+          </div>
+          <div style="margin-top: 14px;">
+            <label>平台角色</label>
+            <p class="muted tiny">决定登录后能进哪些菜单。平台运营勾「平台管理员」或「运维只读」，不要再绑租户。</p>
+            <div class="check-grid">
+              <label v-for="r in roles" :key="r.id" class="check role-check">
+                <input v-model="form.role_ids" type="checkbox" :value="r.id" />
+                <span>
+                  <strong>{{ r.name }}</strong>
+                  <span class="mono muted"> {{ r.code }}</span>
+                  <span class="muted tiny" style="display:block;">{{ hintFor(r.code).summary }}</span>
+                </span>
+              </label>
+            </div>
+          </div>
+          <div style="margin-top: 14px;">
+            <label>租户绑定</label>
+            <p class="muted tiny">只给客户账号用。已有平台角色时不要再填。绑到已有租户即归入该主账号，选「主账号」或「子账号」，不会另开计费账户。</p>
+            <div v-for="(b, i) in form.bindings" :key="i" class="bind-row">
+              <TenantSelect v-model="b.tenant_id" :tenants="tenants" number placeholder="选择租户" />
+              <select v-model="b.role_code">
+                <option value="">租户内角色</option>
+                <optgroup label="租户内（推荐）">
+                  <option v-for="r in tenantRoles" :key="r.code" :value="r.code">{{ r.name }}</option>
+                </optgroup>
+                <optgroup v-if="otherRoles.length" label="其他（一般不要选）">
+                  <option v-for="r in otherRoles" :key="r.code" :value="r.code">{{ r.name }}</option>
+                </optgroup>
+              </select>
+              <label class="check">
+                <input v-model="b.is_default" type="checkbox" />
+                默认
+              </label>
+              <select v-model="b.status">
+                <option value="active">active</option>
+                <option value="disabled">disabled</option>
+              </select>
+              <button class="btn link" type="button" @click="form.bindings.splice(i, 1)">移除</button>
+            </div>
+            <button class="btn secondary btn-sm" type="button" @click="addBind">添加绑定</button>
+          </div>
+          <div class="actions" style="margin-top: 14px;">
+            <button class="btn secondary" type="button" @click="editing = false">取消</button>
+            <button class="btn" type="submit" :disabled="saving">保存</button>
+          </div>
+        </form>
+      </template>
 
-    <table>
-      <thead>
-        <tr>
-          <th>账号</th>
-          <th>邮箱</th>
-          <th>来源</th>
-          <th>状态</th>
-          <th>角色</th>
-          <th>租户绑定</th>
-          <th v-if="canWrite">操作</th>
-        </tr>
-      </thead>
-      <tbody>
-        <tr v-if="items.length === 0">
-          <td :colspan="canWrite ? 7 : 6" class="muted">还没有用户</td>
-        </tr>
-        <tr v-for="item in items" :key="item.id">
-          <td>{{ item.name }}</td>
-          <td class="muted">{{ item.email || '—' }} <span v-if="item.email_status" class="tiny">{{ emailStatusLabel(item.email_status) }}</span></td>
-          <td class="muted">{{ sourceLabel(item.source) }}</td>
-          <td><span class="badge" :class="item.status === 'active' ? 'on' : 'off'">{{ item.status === 'active' ? '启用' : '停用' }}</span></td>
-          <td class="muted">{{ (item.roles || []).map((r) => r.name || r.code).join('、') || '—' }}</td>
-          <td class="muted">{{ bindText(item.bindings) }}</td>
-          <td v-if="canWrite">
-            <button class="btn link" type="button" @click="startEdit(item)">编辑</button>
-          </td>
-        </tr>
-      </tbody>
-    </table>
+      <template #cell-email="{ row: item }">
+        <span class="muted">{{ item.email || '—' }} <span v-if="item.email_status" class="tiny">{{ emailStatusLabel(item.email_status) }}</span></span>
+      </template>
+      <template #cell-source="{ row: item }"><span class="muted">{{ sourceLabel(item.source) }}</span></template>
+      <template #cell-status="{ row: item }">
+        <span class="badge" :class="item.status === 'active' ? 'on' : 'off'">{{ item.status === 'active' ? '启用' : '停用' }}</span>
+      </template>
+      <template #cell-roles="{ row: item }">
+        <span class="muted">{{ (item.roles || []).map((r) => r.name || r.code).join('、') || '—' }}</span>
+      </template>
+      <template #cell-bindings="{ row: item }"><span class="muted">{{ bindText(item.bindings) }}</span></template>
+      <template #cell-actions="{ row: item }">
+        <button class="btn link" type="button" @click="startEdit(item)">编辑</button>
+      </template>
+    </DataTable>
     <Can cap="member.read">
       <h2 class="section-label">主账号下的账号</h2>
       <div class="toolbar">
@@ -137,8 +136,11 @@ import { hasCap } from '../auth'
 import Can from '../components/Can.vue'
 import { accountKindLabel, hintFor, isTenantPreset } from '../role-hints'
 import TenantSelect from '../components/TenantSelect.vue'
+import DataTable from '../components/DataTable.vue'
+import { usePagedList } from '../composables/usePagedList'
 
-const items = ref([])
+// server-paged; q searches account, email, display name and phone
+const list = usePagedList((params) => api.listUsers(params))
 const members = ref([])
 const memberTenant = ref(0)
 const roles = ref([])
@@ -148,6 +150,15 @@ const notice = ref('')
 const editing = ref(false)
 const saving = ref(false)
 const canWrite = computed(() => hasCap('iam.write'))
+const columns = computed(() => [
+  { key: 'name', title: '账号', sortable: true },
+  { key: 'email', title: '邮箱', optional: true },
+  { key: 'source', title: '来源', optional: true },
+  { key: 'status', title: '状态', sortable: true },
+  { key: 'roles', title: '角色' },
+  { key: 'bindings', title: '租户绑定', optional: true },
+  ...(canWrite.value ? [{ key: 'actions', title: '操作' }] : []),
+])
 const form = reactive(emptyForm())
 
 function emptyForm() {
@@ -189,10 +200,11 @@ async function loadMembers() {
   }
 }
 
-async function load() {
+// roles and tenants feed the edit form and the binding column; the user table
+// itself is the paged list
+async function loadAux() {
   error.value = ''
-  const [users, rs] = await Promise.all([api.listUsers(), api.listRoles()])
-  items.value = users.items || []
+  const rs = await api.listRoles()
   roles.value = rs.items || []
   try {
     const ten = await api.listTenants()
@@ -247,7 +259,7 @@ async function save() {
     else await api.createUser(body)
     editing.value = false
     notice.value = '已保存。对方重新登录后菜单按新能力变化。'
-    await load()
+    await list.reload()
   } catch (e) {
     error.value = e.message === 'mixed identity'
       ? '平台角色不能和租户绑定放在同一个账号上。请拆成两个账号后再保存。'
@@ -258,6 +270,7 @@ async function save() {
 }
 
 onMounted(async () => {
-  try { await load() } catch (e) { error.value = e.message }
+  list.load()
+  try { await loadAux() } catch (e) { error.value = e.message }
 })
 </script>
