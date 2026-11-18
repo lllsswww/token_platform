@@ -103,7 +103,7 @@ type Conf struct {
 	InventoryAllowUnauth       bool
 	// InventorySource picks where storage/network stock comes from: "legacy"
 	// (SKU spec.stock, the default) or "report" (collector reports in cluster_*).
-	InventorySource            string
+	InventorySource string
 	// GPUAllocation picks how GPU instances are placed and counted: "pool"
 	// (the pool's capacity, the default) or "node" (reported idle cards per
 	// node; an instance must fit on one node). Batch 1G.
@@ -115,6 +115,10 @@ type Conf struct {
 	InventoryStaleAlert    time.Duration
 	InventoryLowSellable   int
 	KYCBacklogAlert        time.Duration
+	// ProvisionSSEInterval is the raw PROVISION_SSE_INTERVAL value. Empty
+	// means the console stream checks once a second. "0" or "off" turns the
+	// stream off and the provisioning page keeps its 8s poll.
+	ProvisionSSEInterval string
 }
 
 func Load() Conf {
@@ -218,6 +222,7 @@ func Load() Conf {
 		InventoryStaleAlert:        duration("INVENTORY_STALE_ALERT", 2*time.Minute),
 		InventoryLowSellable:       intEnv("INVENTORY_LOW_SELLABLE_PCT", 10),
 		KYCBacklogAlert:            duration("KYC_BACKLOG_ALERT", 24*time.Hour),
+		ProvisionSSEInterval:       env("PROVISION_SSE_INTERVAL", ""),
 	}
 }
 

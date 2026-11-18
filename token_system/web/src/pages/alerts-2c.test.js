@@ -8,6 +8,7 @@ vi.mock('../api', () => ({
 }))
 
 import { applyIdentity, clearSession } from '../auth'
+import { settleConfirm } from '../composables/useConfirm'
 import AdminDashboard from './AdminDashboard.vue'
 import Alerts from './Alerts.vue'
 
@@ -118,6 +119,43 @@ describe('Alerts page', () => {
     await mountPage(Alerts)
     const values = wrapper.findAll('[data-filter-source] option').map((o) => o.element.value)
     expect(values).toEqual(['', 'resource'])
+  })
+
+  it('does not offer silence without alert.write', async () => {
+    platform(['alert.read'])
+    await mountPage(Alerts)
+    expect(wrapper.find('[data-silence]').exists()).toBe(false)
+  })
+
+  it('asks before silencing, then sends the hours and shows the episode', async () => {
+    platform(['alert.read', 'alert.write'])
+    const silenced = {
+      ...feed().items[2],
+      count: 4,
+      first_seen: '2026-11-18T01:00:00Z',
+      silence_until: '2099-01-01T00:00:00Z',
+    }
+    mocks.listAlerts = vi.fn()
+      .mockResolvedValueOnce(feed())
+      .mockResolvedValueOnce({ items: [silenced], total: 1, todos: [] })
+    mocks.silenceAlert = vi.fn(async () => ({ ok: true, hours: 4 }))
+    await mountPage(Alerts)
+    const row = wrapper.findAll('[data-alert]')[2]
+    expect(row.find('[data-silence-hours="4"]').exists()).toBe(true)
+    await row.find('[data-silence-hours="4"]').trigger('click')
+    await flushPromises()
+    settleConfirm(false)
+    await flushPromises()
+    expect(mocks.silenceAlert).not.toHaveBeenCalled()
+
+    await row.find('[data-silence-hours="4"]').trigger('click')
+    await flushPromises()
+    settleConfirm(true)
+    await flushPromises()
+    expect(mocks.silenceAlert).toHaveBeenCalledWith({ id: 'mysql:down', hours: 4 })
+    expect(wrapper.find('[data-episode]').text()).toContain('连续 4 次')
+    expect(wrapper.find('[data-episode]').text()).toContain('已静默至')
+    expect(wrapper.find('[data-silence-clear]').exists()).toBe(true)
   })
 
   it('shows an error without dropping the loaded list', async () => {

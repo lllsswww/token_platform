@@ -178,9 +178,6 @@ const groups = computed(() => [
 ])
 
 async function loadLookups() {
-  if (hasCap('tenant.read')) {
-    try { tenants.value = (await api.listTenants()).items || [] } catch { tenants.value = [] }
-  }
   if (hasCap('token.read')) {
     try { tokens.value = (await api.listTokens('active')).items || [] } catch { tokens.value = [] }
   }
@@ -193,7 +190,6 @@ async function load() {
 
 function onScopeChange() {
   form.scope_id = 0
-  if (form.scope === 'tenant' && tenants.value[0]) form.scope_id = tenants.value[0].id
   if (form.scope === 'token' && tokens.value[0]) form.scope_id = tokens.value[0].id
 }
 

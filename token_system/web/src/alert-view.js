@@ -87,6 +87,22 @@ export function todoRows(todos, router, hasCap) {
   }))
 }
 
+// Consecutive sightings of the current episode. Missing or zero means the
+// server has not recorded this alert yet (an older process, or the first paint
+// before an evaluation).
+export function episodeCount(alert) {
+  const n = Number(alert?.count)
+  return Number.isInteger(n) && n > 0 ? n : 0
+}
+
+// silenceActive is true while silence_until is still in the future.
+// `now` is a millisecond timestamp, so tests can pin the clock.
+export function silenceActive(alert, now = Date.now()) {
+  if (!alert?.silence_until) return false
+  const until = new Date(alert.silence_until).getTime()
+  return !Number.isNaN(until) && until > now
+}
+
 export function formatSince(iso) {
   if (!iso) return '—'
   const d = new Date(iso)

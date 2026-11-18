@@ -315,18 +315,18 @@ describe('page specifics', () => {
     expect(wrapper.findAll('th').map((t) => t.text())).not.toContain('操作')
   })
 
-  it('Users: roles and tenants still load once, for the edit form, next to the paged users', async () => {
-    applyIdentity({ user: { id: 1, name: 'ops' }, capabilities: ['iam.write'], data_scope: { type: 'platform' } })
+  it('Users: roles still load once for the edit form; tenants are not preloaded', async () => {
+    applyIdentity({ user: { id: 1, name: 'ops' }, capabilities: ['iam.write', 'tenant.read'], data_scope: { type: 'platform' } })
     mocks.listUsers = vi.fn(async (p) => serve(pages[2].rows)(p))
     mocks.listRoles = vi.fn(async () => ({ items: [{ id: 1, code: 'admin', name: '管理员' }] }))
     mocks.listTenants = vi.fn(async () => ({ items: [{ id: 1, name: 'Acme' }] }))
     await mountPage(Users)
     expect(mocks.listRoles).toHaveBeenCalledTimes(1)
-    expect(mocks.listTenants).toHaveBeenCalledTimes(1)
-    expect(mocks.listTenants.mock.calls[0]).toEqual([]) // the unpaged, full list
+    expect(mocks.listTenants).not.toHaveBeenCalled()
     await wrapper.find('[data-dt-next]').trigger('click')
     await flushPromises()
     expect(mocks.listRoles).toHaveBeenCalledTimes(1)
+    expect(mocks.listTenants).not.toHaveBeenCalled()
     expect(mocks.listUsers).toHaveBeenCalledTimes(2)
   })
 

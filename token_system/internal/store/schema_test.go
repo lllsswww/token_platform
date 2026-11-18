@@ -693,10 +693,81 @@ func TestInventoryTables(t *testing.T) {
 	if ddl := tableDDL(schemaSQL, "provisioning_job"); !strings.Contains(ddl, "cluster_ref VARCHAR(256) NOT NULL DEFAULT ''") {
 		t.Fatal("provisioning_job missing cluster_ref")
 	}
+	if ddl := tableDDL(schemaSQL, "provisioning_job"); !strings.Contains(ddl, "idx_provisioning_updated (updated_at, provisioning_id)") {
+		t.Fatal("provisioning_job missing idx_provisioning_updated")
+	}
+	agent := tableDDL(schemaSQL, "cluster_agent")
+	for _, col := range []string{"token_hash CHAR(64) NOT NULL", "uk_cluster_agent_token"} {
+		if !strings.Contains(agent, col) {
+			t.Fatalf("cluster_agent missing %s", col)
+		}
+	}
+	task := tableDDL(schemaSQL, "cluster_task")
+	for _, col := range []string{"lease_sec INT NOT NULL DEFAULT 30", "deadline_at", "idx_cluster_task_claim"} {
+		if !strings.Contains(task, col) {
+			t.Fatalf("cluster_task missing %s", col)
+		}
+	}
+	anchor := tableDDL(schemaSQL, "purchase_anchor")
+	for _, col := range []string{"anchor_instance_id", "storage_retain_until DATETIME(3) NULL"} {
+		if !strings.Contains(anchor, col) {
+			t.Fatalf("purchase_anchor missing %s", col)
+		}
+	}
 	hold := tableDDL(schemaSQL, "inventory_hold")
 	for _, col := range []string{"holder", "kind", "target_id", "amount"} {
 		if !strings.Contains(hold, col) {
 			t.Fatalf("inventory_hold missing %s", col)
+		}
+	}
+}
+
+func TestAlertStateSchema(t *testing.T) {
+	body := tableDDL(schemaSQL, "alert_state")
+	if body == "" {
+		t.Fatal("alert_state missing")
+	}
+	for _, col := range []string{
+		"alert_id VARCHAR(512) PRIMARY KEY",
+		"first_seen DATETIME(3) NULL",
+		"last_seen DATETIME(3) NULL",
+		"count INT NOT NULL DEFAULT 0",
+		"silence_until DATETIME(3) NULL",
+		"firing TINYINT(1) NOT NULL DEFAULT 0",
+		"notified TINYINT(1) NOT NULL DEFAULT 0",
+		"last_notified_at DATETIME(3) NULL",
+	} {
+		if !strings.Contains(body, col) {
+			t.Fatalf("alert_state missing %s", col)
+		}
+	}
+}
+
+func TestExportTaskSchema(t *testing.T) {
+	body := tableDDL(schemaSQL, "export_task")
+	if body == "" {
+		t.Fatal("schema.sql has no export_task table")
+	}
+	for _, col := range []string{
+		"actor_user_id BIGINT NOT NULL",
+		"scope_tenant_id BIGINT NOT NULL DEFAULT 0",
+		"kind VARCHAR(32) NOT NULL",
+		"fingerprint CHAR(64) NOT NULL",
+		"lock_key VARCHAR(96) NOT NULL",
+		"filters_json JSON NOT NULL",
+		"status VARCHAR(16) NOT NULL DEFAULT 'pending'",
+		"error_code VARCHAR(64) NOT NULL DEFAULT ''",
+		"error_message VARCHAR(512) NOT NULL DEFAULT ''",
+		"object_key VARCHAR(255) NOT NULL DEFAULT ''",
+		"row_count INT NOT NULL DEFAULT 0",
+		"created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3)",
+		"started_at DATETIME(3) NULL",
+		"finished_at DATETIME(3) NULL",
+		"UNIQUE KEY uk_export_lock (lock_key)",
+		"INDEX idx_export_pending (status, id)",
+	} {
+		if !strings.Contains(body, col) {
+			t.Fatalf("export_task missing %s", col)
 		}
 	}
 }

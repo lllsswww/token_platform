@@ -193,6 +193,14 @@ while (-not ((Test-PortListen 3307) -and (Test-PortListen 6379))) {
 Start-Sleep -Seconds 3
 Write-Host '[ok] MySQL + Redis listening'
 
+Write-Host '==> wait for Kafka :9092'
+$deadline = (Get-Date).AddMinutes(3)
+while (-not (Test-PortListen 9092)) {
+  if ((Get-Date) -gt $deadline) { throw 'Kafka not ready within 3 minutes' }
+  Start-Sleep -Seconds 2
+}
+Write-Host '[ok] Kafka listening'
+
 $services = @(
   @{ Name = 'controlplane'; Port = 8081 },
   @{ Name = 'gateway';      Port = 8080 },

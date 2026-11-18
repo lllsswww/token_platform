@@ -202,6 +202,7 @@ func (s *Server) listAlerts(c *gin.Context) {
 		}
 		return items[i].ID < items[j].ID
 	})
+	items = s.decorateAlertsFromDB(ctx, items)
 	todos := []Todo{}
 	if !tenantSession {
 		todos = append(todos, s.resourceSnapshot().Todos...)
@@ -509,8 +510,11 @@ func (s *Server) evalAlerts(ctx context.Context) {
 	}
 	// One owner per source: ReplaceOwned drops what an owner no longer raises, so
 	// both owners are always replaced, even when one of them has nothing now.
+	// State is recorded on the same pass: a repeat of the same id updates one
+	// row, and a silenced id is not paged.
+	firing := s.syncAlertState(ctx, s.liveAlerts(ctx))
 	owned := map[string][]observe.Alert{AlertSourceControlplane: {}, AlertSourceResource: {}}
-	for _, a := range s.liveAlerts(ctx) {
+	for _, a := range firing {
 		owned[a.Source] = append(owned[a.Source], a)
 	}
 	for owner, items := range owned {

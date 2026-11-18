@@ -113,7 +113,9 @@ var csrfExempt = map[string]bool{
 }
 
 func csrfExemptPath(path string) bool {
-	return csrfExempt[path] || strings.HasPrefix(path, "/api/v1/payments/callback/")
+	// /agent/v1 authenticates with a cluster bearer token, not the session
+	// cookie, so a browser Origin must not block the agent.
+	return csrfExempt[path] || strings.HasPrefix(path, "/api/v1/payments/callback/") || strings.HasPrefix(path, "/agent/v1/")
 }
 
 // sameOriginWrites rejects state-changing requests that a browser marks as

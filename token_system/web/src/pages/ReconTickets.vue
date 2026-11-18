@@ -28,7 +28,7 @@
           <input v-model="billNo" placeholder="BILL-…" data-filter-bill @keyup.enter="applyBill" />
         </label>
         <button class="btn secondary btn-sm" type="button" data-filter-apply @click="applyBill">查询</button>
-        <CsvExportButton filename="对账工单" :columns="exportColumns" :rows="list.items" :fetch-page="list.fetchRange" />
+        <CsvExportButton filename="对账工单" :columns="exportColumns" :rows="list.items" :fetch-page="list.fetchRange" async-kind="recon_ticket" :export-filters="exportFilters" />
       </template>
 
       <template #cell-ticket_no="{ row }">
@@ -108,6 +108,15 @@ const list = usePagedList((params) => api.listReconTickets(params), {
   filters: { status: 'open', bill_no: '' },
   isFiltered: (f) => f.status !== 'open' || f.bill_no !== '',
 })
+
+function exportFilters(win) {
+  const query = { ...list.params }
+  delete query.page
+  delete query.page_size
+  if (win.from) query.from = win.from
+  if (win.to) query.to = win.to
+  return query
+}
 
 function formatMoney(v) {
   const n = Number(v)

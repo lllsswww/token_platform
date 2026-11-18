@@ -121,9 +121,6 @@ function emptyForm() {
 async function load() {
   error.value = ''
   try {
-    if (hasCap('tenant.read')) {
-      try { tenants.value = (await api.listTenants()).items || [] } catch { tenants.value = [] }
-    }
     if (hasCap('tool.read') || hasCap('agent.write')) {
       try { tools.value = (await api.listTools()).items || [] } catch { tools.value = [] }
     }

@@ -108,8 +108,8 @@ describe('ConsoleCatalog', () => {
     expect(w.text()).toContain('上架单品')
     expect(w.text()).toContain('编排套餐')
     expect(w.text()).toContain('下单这套')
-    // the same calls the single-file page made, in the same order
-    expect(names()).toEqual(['listTenants', 'listSKUs', 'listBundles', 'listBundleScenarios', 'catalogTargets'])
+    // shelf data. The tenant box searches later and does not preload the list.
+    expect(names()).toEqual(['listSKUs', 'listBundles', 'listBundleScenarios', 'catalogTargets'])
     expect(calls.find((c) => c[0] === 'listBundleScenarios')[1]).toEqual([true])
     w.unmount()
   })
@@ -140,16 +140,27 @@ describe('ConsoleCatalog', () => {
   })
 
   it('opens an order for a tenant picked in the dialog', async () => {
+    vi.useFakeTimers()
     asConsole()
     const w = show(ConsoleCatalog)
     await flushPromises()
     await press(w, '下单这套')
     expect(w.find('.checkout-mask').exists()).toBe(true)
+    await w.find('.checkout-mask .search-select-trigger').trigger('click')
+    const input = document.querySelector('.search-select-query')
+    input.value = 'T5'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await vi.advanceTimersByTimeAsync(250)
+    await flushPromises()
+    const opt = [...document.querySelectorAll('.search-select-option')].find((el) => el.textContent.includes('T5'))
+    opt.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
+    await flushPromises()
     await press(w, '创建订单')
     const order = calls.find((c) => c[0] === 'createOrder')
     expect(order[1][0]).toEqual({ tenant_id: 5, bundle_id: 10 })
     expect(router.currentRoute.value.path).toBe('/orders')
     w.unmount()
+    vi.useRealTimers()
   })
 })
 

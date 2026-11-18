@@ -200,18 +200,13 @@ async function loadMembers() {
   }
 }
 
-// roles and tenants feed the edit form and the binding column; the user table
-// itself is the paged list
+// Roles feed the edit form and the binding column. The tenant box searches
+// on its own, so this page does not download every tenant. The user table
+// itself is the paged list.
 async function loadAux() {
   error.value = ''
   const rs = await api.listRoles()
   roles.value = rs.items || []
-  try {
-    const ten = await api.listTenants()
-    tenants.value = ten.items || []
-  } catch {
-    tenants.value = []
-  }
 }
 
 function startCreate() {

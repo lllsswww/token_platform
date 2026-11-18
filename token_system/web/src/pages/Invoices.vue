@@ -307,10 +307,6 @@ watch(tenantId, async () => {
 
 onMounted(async () => {
   try {
-    if (canPickTenant.value) {
-      const data = await api.listTenants()
-      tenants.value = data.items || data || []
-    }
     if (session.data_scope?.tenant_id) tenantId.value = String(session.data_scope.tenant_id)
     await loadProfile()
     await reload()

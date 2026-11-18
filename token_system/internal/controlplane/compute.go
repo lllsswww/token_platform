@@ -137,7 +137,8 @@ func (s *Server) updateComputePool(c *gin.Context) {
 	if !ok {
 		return
 	}
-	if _, err := s.Store.GetComputePool(id); err != nil {
+	cur, err := s.Store.GetComputePool(id)
+	if err != nil {
 		notFoundOr500(c, err)
 		return
 	}
@@ -150,16 +151,15 @@ func (s *Server) updateComputePool(c *gin.Context) {
 		fail(c, http.StatusBadRequest, err.Error())
 		return
 	}
-	err := s.Store.UpdateComputePool(store.ComputePool{
-		ID:         id,
-		Name:       strings.TrimSpace(in.Name),
-		ClusterRef: strings.TrimSpace(in.ClusterRef),
-		GPUType:    strings.TrimSpace(in.GPUType),
-		Capacity:   in.Capacity,
-		IdleTTLSec: in.IdleTTLSec,
-		Status:     store.NormalizePoolStatus(in.Status),
-	})
-	if err != nil {
+	next := poolFromWrite(id, in)
+	if poolUnchanged(cur, next) {
+		// Same persisted values: do not bump the row and do not write an audit line.
+		c.Set(ctxAuditSkip, true)
+		c.JSON(http.StatusOK, withCoverage(toPoolDTO(cur, s.computeReady(c)), s.gpuCoverage(c)))
+		return
+	}
+	auditCapture(c, poolAuditDocOf(cur), nil)
+	if err := s.Store.UpdateComputePool(next); err != nil {
 		notFoundOr500(c, err)
 		return
 	}
@@ -168,7 +168,56 @@ func (s *Server) updateComputePool(c *gin.Context) {
 		fail(c, http.StatusInternalServerError, err.Error())
 		return
 	}
+	auditCapture(c, nil, poolAuditDocOf(p))
 	c.JSON(http.StatusOK, withCoverage(toPoolDTO(p, s.computeReady(c)), s.gpuCoverage(c)))
+}
+
+// poolFromWrite is the row an update would persist. Text is trimmed and an
+// empty status becomes active, the same normalization as the UPDATE itself.
+func poolFromWrite(id int64, in poolWrite) store.ComputePool {
+	return store.ComputePool{
+		ID:         id,
+		Name:       strings.TrimSpace(in.Name),
+		ClusterRef: strings.TrimSpace(in.ClusterRef),
+		GPUType:    strings.TrimSpace(in.GPUType),
+		Capacity:   in.Capacity,
+		IdleTTLSec: in.IdleTTLSec,
+		Status:     store.NormalizePoolStatus(in.Status),
+	}
+}
+
+// poolUnchanged reports whether the update would store the same values.
+func poolUnchanged(cur, next store.ComputePool) bool {
+	return cur.Name == next.Name &&
+		cur.ClusterRef == next.ClusterRef &&
+		cur.GPUType == next.GPUType &&
+		cur.Capacity == next.Capacity &&
+		cur.IdleTTLSec == next.IdleTTLSec &&
+		cur.Status == next.Status
+}
+
+// poolAuditDoc is the before/after body of compute.pool.update. It keeps the
+// writable fields so a capacity or status change is visible on its own.
+type poolAuditDoc struct {
+	ID         int64  `json:"id"`
+	Name       string `json:"name"`
+	ClusterRef string `json:"cluster_ref"`
+	GPUType    string `json:"gpu_type"`
+	Capacity   int    `json:"capacity"`
+	IdleTTLSec int    `json:"idle_ttl_sec"`
+	Status     string `json:"status"`
+}
+
+func poolAuditDocOf(p store.ComputePool) poolAuditDoc {
+	return poolAuditDoc{
+		ID:         p.ID,
+		Name:       p.Name,
+		ClusterRef: p.ClusterRef,
+		GPUType:    p.GPUType,
+		Capacity:   p.Capacity,
+		IdleTTLSec: p.IdleTTLSec,
+		Status:     p.Status,
+	}
 }
 
 func (s *Server) listComputeInstances(c *gin.Context) {

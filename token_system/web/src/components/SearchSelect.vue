@@ -96,7 +96,8 @@
             <span class="search-select-text">{{ opt.label }}</span>
             <span v-if="opt.hint" class="search-select-hint">{{ opt.hint }}</span>
           </li>
-          <li v-if="!filtered.length" class="search-select-empty">无匹配项</li>
+          <li v-if="!filtered.length" class="search-select-empty">{{ emptyText }}</li>
+          <li v-if="filtered.length && moreText" class="search-select-empty">{{ moreText }}</li>
         </ul>
       </div>
     </Teleport>
@@ -124,9 +125,15 @@ const props = defineProps({
   number: Boolean,
   allowCustom: Boolean,
   compact: Boolean,
+  // Remote lists are already filtered by the parent. An empty query must not
+  // fall back to showing every option the parent happens to know about.
+  remote: Boolean,
+  selectedOption: { type: Object, default: null },
+  emptyText: { type: String, default: '无匹配项' },
+  moreText: { type: String, default: '' },
 })
 
-const emit = defineEmits(['update:modelValue', 'change'])
+const emit = defineEmits(['update:modelValue', 'change', 'search'])
 
 const open = ref(false)
 const query = ref('')
@@ -167,6 +174,7 @@ function coerce(v) {
 const selected = computed(() => {
   const hit = props.options.find((o) => same(o.value, props.modelValue))
   if (hit) return hit
+  if (props.selectedOption && same(props.selectedOption.value, props.modelValue)) return props.selectedOption
   if (props.allowCustom && props.modelValue !== '' && props.modelValue != null) {
     return { value: props.modelValue, label: String(props.modelValue) }
   }
@@ -176,6 +184,7 @@ const selected = computed(() => {
 const displayLabel = computed(() => selected.value?.label || (props.allowCustom ? String(props.modelValue || '') : ''))
 
 const filtered = computed(() => {
+  if (props.remote) return props.options
   const q = query.value.trim().toLowerCase()
   if (!q) return props.options
   return props.options.filter((o) => {
@@ -293,6 +302,10 @@ function onDoc(ev) {
 function onWin() {
   if (open.value) positionMenu()
 }
+
+watch(query, (q) => {
+  if (props.remote) emit('search', q.trim())
+})
 
 watch(filtered, () => {
   if (active.value >= filtered.value.length) active.value = filtered.value.length ? 0 : (props.clearable ? -1 : 0)

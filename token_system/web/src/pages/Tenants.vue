@@ -13,7 +13,7 @@
     >
       <template #toolbar>
         <button v-if="canCreate" class="btn" type="button" @click="startCreate">新建租户</button>
-        <CsvExportButton filename="租户" :columns="exportColumns" :rows="list.items" :fetch-page="list.fetchRange" />
+        <CsvExportButton filename="租户" :columns="exportColumns" :rows="list.items" :fetch-page="list.fetchRange" async-kind="tenant" :export-filters="exportFilters" />
       </template>
 
       <template #above>
@@ -200,6 +200,15 @@ const exportColumns = [
   { title: '币种', get: (r) => currencyMeta(r.settlement_currency).value },
   { title: '创建时间', get: (r) => dateTimeText(r.created_at) },
 ]
+
+function exportFilters(win) {
+  const query = { ...list.params }
+  delete query.page
+  delete query.page_size
+  if (win.from) query.from = win.from
+  if (win.to) query.to = win.to
+  return query
+}
 
 function formatUntil(v) {
   if (!v) return '—'

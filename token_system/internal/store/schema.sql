@@ -1011,7 +1011,8 @@ CREATE TABLE IF NOT EXISTS provisioning_job (
   created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
   UNIQUE KEY uk_provisioning_order (order_id),
-  INDEX idx_provisioning_tenant (tenant_id, status)
+  INDEX idx_provisioning_tenant (tenant_id, status),
+  INDEX idx_provisioning_updated (updated_at, provisioning_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- Phase 19: enterprise IdP. Secrets stay in client_secret_ref (credential_ref), never plaintext.
@@ -1291,4 +1292,89 @@ CREATE TABLE IF NOT EXISTS inventory_hold (
   created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   UNIQUE KEY uk_inventory_hold (holder, kind),
   INDEX idx_inventory_hold_target (kind, target_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- Batch 5A: one agent identity per cluster. Only the SHA-256 of the bearer
+-- token is stored. The gateway is not used by the provisioning saga yet.
+CREATE TABLE IF NOT EXISTS cluster_agent (
+  cluster_ref VARCHAR(256) PRIMARY KEY,
+  token_hash CHAR(64) NOT NULL,
+  status VARCHAR(16) NOT NULL DEFAULT 'enabled',
+  last_seen_at DATETIME(3) NULL,
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  UNIQUE KEY uk_cluster_agent_token (token_hash)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS cluster_task (
+  task_id VARCHAR(64) PRIMARY KEY,
+  cluster_ref VARCHAR(256) NOT NULL,
+  kind VARCHAR(32) NOT NULL,
+  params_json JSON NOT NULL,
+  status VARCHAR(16) NOT NULL DEFAULT 'pending',
+  attempt INT NOT NULL DEFAULT 0,
+  lease_sec INT NOT NULL DEFAULT 30,
+  lease_owner VARCHAR(64) NOT NULL DEFAULT '',
+  lease_until DATETIME(3) NULL,
+  deadline_at DATETIME(3) NOT NULL,
+  result_json JSON NULL,
+  error_text VARCHAR(512) NOT NULL DEFAULT '',
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  finished_at DATETIME(3) NULL,
+  INDEX idx_cluster_task_claim (cluster_ref, status, created_at, task_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- Batch 6B: one row per alert id. A repeat of the same id updates this row
+-- (count, last_seen) and keeps first_seen for the current episode. silence_until
+-- suppresses the notification until that time; it does not hide the alert.
+CREATE TABLE IF NOT EXISTS alert_state (
+  alert_id VARCHAR(512) PRIMARY KEY,
+  source VARCHAR(32) NOT NULL DEFAULT '',
+  first_seen DATETIME(3) NULL,
+  last_seen DATETIME(3) NULL,
+  count INT NOT NULL DEFAULT 0,
+  silence_until DATETIME(3) NULL,
+  firing TINYINT(1) NOT NULL DEFAULT 0,
+  notified TINYINT(1) NOT NULL DEFAULT 0,
+  last_notified_at DATETIME(3) NULL,
+  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- Batch 6C: one full-list CSV job. lock_key is the fingerprint while the task
+-- is pending, and fingerprint#id after it finishes, so a second submit joins
+-- the task already running and does not write a second file.
+CREATE TABLE IF NOT EXISTS export_task (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  actor_user_id BIGINT NOT NULL,
+  scope_tenant_id BIGINT NOT NULL DEFAULT 0,
+  kind VARCHAR(32) NOT NULL,
+  fingerprint CHAR(64) NOT NULL,
+  lock_key VARCHAR(96) NOT NULL,
+  filters_json JSON NOT NULL,
+  status VARCHAR(16) NOT NULL DEFAULT 'pending',
+  error_code VARCHAR(64) NOT NULL DEFAULT '',
+  error_message VARCHAR(512) NOT NULL DEFAULT '',
+  object_key VARCHAR(255) NOT NULL DEFAULT '',
+  row_count INT NOT NULL DEFAULT 0,
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  started_at DATETIME(3) NULL,
+  finished_at DATETIME(3) NULL,
+  UNIQUE KEY uk_export_lock (lock_key),
+  INDEX idx_export_pending (status, id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- Additional purchase (bind_to). The new order is anchored to an existing
+-- instance and must stay on that instance's cluster. Storage may outlive the
+-- GPU; storage_retain_until is when that grace ends (NULL = same lifecycle).
+CREATE TABLE IF NOT EXISTS purchase_anchor (
+  order_no VARCHAR(64) PRIMARY KEY,
+  anchor_instance_id VARCHAR(64) NOT NULL,
+  tenant_id BIGINT NOT NULL,
+  cluster_ref VARCHAR(256) NOT NULL,
+  status VARCHAR(16) NOT NULL DEFAULT 'active',
+  storage_retain_until DATETIME(3) NULL,
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  INDEX idx_purchase_anchor_instance (anchor_instance_id),
+  INDEX idx_purchase_anchor_tenant (tenant_id, status)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

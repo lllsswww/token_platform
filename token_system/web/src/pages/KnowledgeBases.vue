@@ -174,9 +174,6 @@ async function load() {
   loading.value = true
   error.value = ''
   try {
-    if (hasCap('tenant.read')) {
-      try { tenants.value = (await api.listTenants()).items || [] } catch { tenants.value = [] }
-    }
     items.value = (await api.listKnowledgeBases()).items || []
     if (selected.value) await open(selected.value, true)
   } catch (e) {

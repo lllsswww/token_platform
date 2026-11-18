@@ -21,6 +21,12 @@ type Alert struct {
 	// and other producers stay valid.
 	Link    string `json:"link,omitempty"`
 	Runbook string `json:"runbook,omitempty"`
+	// FirstSeen, Count and SilenceUntil come from the persisted alert_state row
+	// (batch 6B). They stay empty when the process has not recorded this id yet,
+	// so older producers and a database without the table keep the old shape.
+	FirstSeen    string `json:"first_seen,omitempty"`
+	Count        int    `json:"count,omitempty"`
+	SilenceUntil string `json:"silence_until,omitempty"`
 }
 
 type Alerts struct {

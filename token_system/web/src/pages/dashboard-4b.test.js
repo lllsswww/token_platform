@@ -112,6 +112,21 @@ describe('AdminDashboard usage panels read the server aggregate', () => {
     }
   })
 
+  it('still loads the tenant KPI without a page parameter and counts every row', async () => {
+    platform(ALL)
+    mocks.listTenants = vi.fn(async () => ({
+      items: [
+        { id: 1, name: 'A', status: 'active' },
+        { id: 2, name: 'B', status: 'active' },
+        { id: 3, name: 'C', status: 'suspended' },
+      ],
+    }))
+    await mountPage(AdminDashboard)
+    expect(mocks.listTenants).toHaveBeenCalledTimes(1)
+    expect(mocks.listTenants.mock.calls[0]).toEqual([])
+    expect(wrapper.text()).toContain('停用 1')
+  })
+
   it('draws every bucket the server returned and states the real total', async () => {
     platform(ALL)
     await mountPage(AdminDashboard)

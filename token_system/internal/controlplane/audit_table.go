@@ -37,6 +37,7 @@ DELETE /validate-policies/:id validate.delete validate_policy
 
 POST /accounts/:id/test-topup account.test_topup account
 POST /agents agent.create agent
+POST /alerts/silence alert.silence alert
 POST /auth/reauth auth.reauth user
 POST /bills bill.generate bill
 POST /bills/:no/adjust bill.adjust bill
@@ -58,6 +59,7 @@ POST /credits credit.grant credit
 POST /email-domains member.email_domain.create email_domain
 POST /email-domains/verify member.email_domain.verify email_domain
 POST /exchange-rates exchange_rate.create exchange_rate
+POST /exports export.create export_task
 POST /iam/idps iam.create iam
 POST /iam/roles iam.create iam
 POST /iam/users iam.create iam
@@ -182,6 +184,9 @@ POST /studio/references | tenant-user content, no admin audit value
 DELETE /studio/references/:id | tenant-user content, no admin audit value
 POST /internal/v1/tokens/:id/activate-pending | internal gateway call, no user session
 POST /internal/v1/tokens/:id/touch | internal gateway call, no user session
+POST /agent/v1/heartbeat | cluster agent heartbeat, bearer token, no user session
+POST /agent/v1/tasks/claim | cluster agent task claim, bearer token, no user session
+POST /agent/v1/tasks/:id/result | cluster agent task result, bearer token, no user session
 `
 
 type auditEntry struct {
@@ -195,7 +200,7 @@ var (
 )
 
 func auditKey(method, path string) string {
-	if !strings.HasPrefix(path, "/internal/") {
+	if !strings.HasPrefix(path, "/internal/") && !strings.HasPrefix(path, "/agent/") {
 		path = "/api/v1" + path
 	}
 	return method + " " + path

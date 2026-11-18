@@ -128,9 +128,6 @@ function formatWindow(w) {
 }
 
 async function loadLookups() {
-  if (hasCap('tenant.read')) {
-    try { tenants.value = (await api.listTenants()).items || [] } catch { tenants.value = [] }
-  }
   if (hasCap('token.read')) {
     try { tokens.value = (await api.listTokens('active')).items || [] } catch { tokens.value = [] }
   }

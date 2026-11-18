@@ -52,7 +52,7 @@
         <button class="btn btn-sm" type="submit" :disabled="loading" data-apply>筛选</button>
         <button class="btn secondary btn-sm" type="button" :disabled="loading" data-reset @click="reset">重置</button>
         <button class="btn secondary btn-sm" type="button" :disabled="loading" data-refresh @click="refreshAll">刷新</button>
-        <CsvExportButton filename="开通任务" :columns="exportColumns" :rows="items" :fetch-page="fetchExportPage" />
+        <CsvExportButton filename="开通任务" :columns="exportColumns" :rows="items" :fetch-page="fetchExportPage" async-kind="provisioning" :export-filters="exportFilters" />
       </div>
       <p v-if="filterError" class="danger-text tiny" data-filter-error>{{ filterError }}</p>
     </form>
@@ -213,10 +213,11 @@
 </template>
 
 <script setup>
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { api } from '../api'
 import { hasCap, session } from '../auth'
 import { failWhen, usePolling } from '../composables/usePolling'
+import { provisioningEventsPath, watchProvisioningEvents } from '../provisioning-events'
 import Can from '../components/Can.vue'
 import CsvExportButton from '../components/CsvExportButton.vue'
 import ForceReleaseDialog from '../components/ForceReleaseDialog.vue'
@@ -313,6 +314,22 @@ async function loadList() {
   }
 }
 
+// Full export of the applied filters. Panel dates replace the page's 创建于.
+function exportFilters(win) {
+  const q = new URLSearchParams(buildQuery(applied.value, 1, 1))
+  q.delete('page')
+  q.delete('page_size')
+  if (win.from || win.to) {
+    q.delete('from')
+    q.delete('to')
+    if (win.from) q.set('from', win.from)
+    if (win.to) q.set('to', win.to)
+  }
+  const query = {}
+  for (const [key, value] of q.entries()) query[key] = value
+  return query
+}
+
 // One page of the CSV export: the page's applied status / tenant / search
 // filters, with the time window of the export panel when it has dates, else the
 // page's own 创建于 dates.
@@ -380,12 +397,73 @@ async function reset() {
   await apply()
 }
 
-// --- polling ---------------------------------------------------------------
+// --- polling and push ------------------------------------------------------
 // Only while something can still change by itself (a task is PENDING or
-// PROVISIONING). The poller already pauses while the tab is hidden.
+// PROVISIONING) and the event stream is not delivering frames. The poller
+// already pauses while the tab is hidden. A dropped stream sets sseLive back
+// to false, which starts this poll again.
 const poll = usePolling(failWhen(refreshAll, () => !!error.value), { interval: 8000, autoStart: false })
-const wantPolling = computed(() => needsPolling(stats.value, items.value))
+const sseLive = ref(false)
+const wantPolling = computed(() => needsPolling(stats.value, items.value) && !sseLive.value)
 watch(wantPolling, (on) => (on ? poll.start() : poll.stop()), { immediate: true })
+
+let eventWatch = null
+function connectEvents() {
+  if (eventWatch || (typeof document !== 'undefined' && document.hidden)) return
+  eventWatch = watchProvisioningEvents({
+    path: () => provisioningEventsPath(items.value),
+    onLive: (up) => { sseLive.value = up },
+    onJob: (ev) => { applyJobEvent(ev) },
+  })
+}
+function disconnectEvents() {
+  eventWatch?.close()
+  eventWatch = null
+  sseLive.value = false
+}
+function onPageVisibility() {
+  if (document.hidden) disconnectEvents()
+  else connectEvents()
+}
+
+// A pushed status replaces that row. The list is not reloaded. Stats are,
+// because the three cards count every job, not just this page.
+async function applyJobEvent(ev) {
+  const id = ev?.provisioning_id
+  if (!id) return
+  try {
+    const statuses = applied.value.statuses
+    const idx = items.value.findIndex((r) => r.provisioning_id === id)
+    if (idx >= 0 && statuses.length && ev.status && !statuses.includes(ev.status)) {
+      items.value.splice(idx, 1)
+      total.value = Math.max(0, Number(total.value) - 1)
+      selected.value = selected.value.filter((x) => x !== id)
+    } else if (idx >= 0 && ev.status) {
+      items.value[idx] = { ...items.value[idx], status: ev.status }
+    }
+    const jobs = [loadStats().catch(() => {})]
+    if (items.value.some((r) => r.provisioning_id === id)) jobs.push(refreshPushedRow(id))
+    if (detail.value?.provisioning_id === id) jobs.push(loadDetail(id, true).catch(() => {}))
+    await Promise.all(jobs)
+    const ok = new Set(items.value.filter(canRetry).map((r) => r.provisioning_id))
+    selected.value = selected.value.filter((x) => ok.has(x))
+  } catch {
+    // the next event, or the 8s poll if the stream has dropped, fills the gap
+  }
+}
+
+async function refreshPushedRow(id) {
+  const full = await api.getProvisioning(id)
+  const i = items.value.findIndex((r) => r.provisioning_id === id)
+  if (i < 0 || !full) return
+  const statuses = applied.value.statuses
+  if (statuses.length && full.status && !statuses.includes(full.status)) {
+    items.value.splice(i, 1)
+    total.value = Math.max(0, Number(total.value) - 1)
+    return
+  }
+  items.value[i] = full
+}
 
 // --- detail drawer ---------------------------------------------------------
 
@@ -539,6 +617,7 @@ async function batchRetry() {
 }
 
 onMounted(async () => {
+  document.addEventListener('visibilitychange', onPageVisibility)
   if (canPickTenant.value) {
     try {
       tenants.value = (await api.listTenants()).items || []
@@ -547,5 +626,10 @@ onMounted(async () => {
     }
   }
   await refreshAll()
+  connectEvents()
+})
+onUnmounted(() => {
+  document.removeEventListener('visibilitychange', onPageVisibility)
+  disconnectEvents()
 })
 </script>

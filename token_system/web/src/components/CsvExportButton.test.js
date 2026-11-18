@@ -6,13 +6,25 @@ vi.mock('../csv-export', () => ({
   downloadCSV: (base, columns, rows) => downloads.push({ base, columns, rows }),
 }))
 
+const exportApi = vi.hoisted(() => ({
+  createExport: vi.fn(),
+  getExport: vi.fn(),
+  downloadExport: vi.fn(),
+}))
+vi.mock('../api', () => ({ api: exportApi }))
+
 import CsvExportButton from './CsvExportButton.vue'
 
 const columns = [{ title: 'ID', key: 'id' }]
 const local = (y, m, d) => new Date(y, m - 1, d, 0, 0, 0)
 let wrapper
 
-beforeEach(() => { downloads.length = 0 })
+beforeEach(() => {
+  downloads.length = 0
+  exportApi.createExport.mockReset()
+  exportApi.getExport.mockReset()
+  exportApi.downloadExport.mockReset()
+})
 afterEach(() => { wrapper?.unmount(); wrapper = null })
 
 function backend(n, size = 100) {
@@ -332,5 +344,84 @@ describe('with fetchPage (the date range panel)', () => {
     await $('[data-csv-close]').trigger('click')
     await openPanel()
     expect($('[data-csv-notice]').exists()).toBe(false)
+  })
+})
+
+describe('with asyncKind (the server builds the whole file)', () => {
+  it('posts the filters and downloads that task, without walking the list', async () => {
+    exportApi.createExport.mockResolvedValue({ id: 9, status: 'succeeded', row_count: 25 })
+    exportApi.downloadExport.mockResolvedValue(undefined)
+    const fetchPage = vi.fn()
+    const exportFilters = vi.fn((win) => ({ q: 'exp-keep', from: win.from || '', to: win.to || '' }))
+    mountPanel({ fetchPage, asyncKind: 'tenant', exportFilters })
+    await openPanel()
+    expect($('[data-csv-hint]').text()).toContain('一次最多 100,000 行')
+    await setDates('2026-10-10', '2026-10-10')
+    await $('[data-csv-run]').trigger('click')
+    await flushPromises()
+    expect(fetchPage).not.toHaveBeenCalled()
+    expect(downloads).toHaveLength(0)
+    const body = exportApi.createExport.mock.calls[0][0]
+    expect(body.kind).toBe('tenant')
+    expect(body.filters.q).toBe('exp-keep')
+    expect(body.filters.from).toBeTruthy()
+    expect(body.filters.to > body.filters.from).toBe(true)
+    expect(exportApi.downloadExport).toHaveBeenCalledWith(9)
+    expect($('[data-csv-notice]').text()).toContain('已导出 25 行')
+  })
+
+  it('polls a pending task and then downloads the same id', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      exportApi.createExport.mockResolvedValue({ id: 4, status: 'pending', row_count: 0 })
+      exportApi.getExport.mockResolvedValue({ id: 4, status: 'succeeded', row_count: 3 })
+      exportApi.downloadExport.mockResolvedValue(undefined)
+      const fetchPage = vi.fn()
+      mountPanel({ fetchPage, asyncKind: 'audit', exportFilters: () => ({ action: 'x' }) })
+      await openPanel()
+      const pending = $('[data-csv-run]').trigger('click')
+      await vi.advanceTimersByTimeAsync(800)
+      await pending
+      expect(exportApi.getExport).toHaveBeenCalledWith(4)
+      expect(exportApi.downloadExport).toHaveBeenCalledWith(4)
+      expect(fetchPage).not.toHaveBeenCalled()
+      expect($('[data-csv-notice]').text()).toContain('已导出 3 行')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('shows the server message when the export cannot be saved', async () => {
+    const err = Object.assign(new Error('对象存储未配置，无法保存导出文件'), { code: 'OBJECT_STORE_NOT_CONFIGURED' })
+    exportApi.createExport.mockRejectedValue(err)
+    mountPanel({ fetchPage: vi.fn(), asyncKind: 'tenant', exportFilters: () => ({}) })
+    await openPanel()
+    await $('[data-csv-run]').trigger('click')
+    await flushPromises()
+    const text = $('[data-csv-error]').text()
+    expect(text).toContain('对象存储未配置，无法保存导出文件')
+    expect(text).toContain('部署里还没有配置对象存储')
+    expect(downloads).toHaveLength(0)
+    expect(exportApi.downloadExport).not.toHaveBeenCalled()
+  })
+
+  it('a cancelled request shows no error', async () => {
+    const err = Object.assign(new Error('请求已取消'), { aborted: true, cancelled: true })
+    exportApi.createExport.mockRejectedValue(err)
+    mountPanel({ fetchPage: vi.fn(), asyncKind: 'tenant', exportFilters: () => ({}) })
+    await openPanel()
+    await $('[data-csv-run]').trigger('click')
+    await flushPromises()
+    expect($('[data-csv-error]').exists()).toBe(false)
+    expect(downloads).toHaveLength(0)
+  })
+
+  it('仅导出当前页 still exports the rows on screen', async () => {
+    mountPanel({ fetchPage: vi.fn(), asyncKind: 'tenant', exportFilters: () => ({ q: 'a' }) })
+    await openPanel()
+    await $('[data-csv-page]').trigger('click')
+    expect(downloads).toHaveLength(1)
+    expect(downloads[0].rows).toEqual([{ id: 1 }, { id: 2 }])
+    expect(exportApi.createExport).not.toHaveBeenCalled()
   })
 })

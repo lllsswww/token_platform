@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import {
-  alertSources, capacityTone, countBySeverity, filterAlerts, formatSince, linkAllowed,
-  severityLabel, severityTone, sourceLabel, todoRows,
+  alertSources, capacityTone, countBySeverity, episodeCount, filterAlerts, formatSince, linkAllowed,
+  severityLabel, severityTone, silenceActive, sourceLabel, todoRows,
 } from './alert-view'
 
 const Blank = { render: () => null }
@@ -149,6 +149,21 @@ describe('formatSince', () => {
     expect(formatSince(undefined)).toBe('—')
     expect(formatSince('not a date')).toBe('not a date')
     expect(formatSince('2026-11-13T08:05:00Z')).toMatch(/^2026-11-1[34] \d{2}:\d{2}$/)
+  })
+})
+
+describe('episode and silence', () => {
+  const now = Date.parse('2026-11-18T02:00:00Z')
+
+  it('counts only a positive integer and treats silence as active until the deadline', () => {
+    expect(episodeCount({})).toBe(0)
+    expect(episodeCount({ count: 0 })).toBe(0)
+    expect(episodeCount({ count: 2 })).toBe(2)
+    expect(episodeCount({ count: 1.5 })).toBe(0)
+    expect(silenceActive({ silence_until: '2026-11-18T03:00:00Z' }, now)).toBe(true)
+    expect(silenceActive({ silence_until: '2026-11-18T02:00:00Z' }, now)).toBe(false)
+    expect(silenceActive({ silence_until: '2026-11-18T01:00:00Z' }, now)).toBe(false)
+    expect(silenceActive({}, now)).toBe(false)
   })
 })
 

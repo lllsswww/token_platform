@@ -712,6 +712,70 @@ func (s *Store) JobStats(ctx context.Context, tenantID int64) (JobStats, error) 
 	return out, rows.Err()
 }
 
+// JobChange is one provisioning job whose row moved forward. The console
+// stream sends only these fields; the page refetches the row for the rest.
+type JobChange struct {
+	ProvisioningID string    `json:"provisioning_id"`
+	TenantID       int64     `json:"tenant_id"`
+	Status         string    `json:"status"`
+	UpdatedAt      time.Time `json:"updated_at"`
+}
+
+// LatestJobCursor is the newest (updated_at, provisioning_id) the caller may
+// see. An empty table returns the current time and an empty id, so a stream
+// does not replay history. tenantID > 0 limits the cursor to that tenant.
+func (s *Store) LatestJobCursor(ctx context.Context, tenantID int64) (time.Time, string, error) {
+	q := `SELECT updated_at, provisioning_id FROM provisioning_job`
+	args := []any{}
+	if tenantID > 0 {
+		q += ` WHERE tenant_id = ?`
+		args = append(args, tenantID)
+	}
+	q += ` ORDER BY updated_at DESC, provisioning_id DESC LIMIT 1`
+	var at time.Time
+	var id string
+	err := s.DB.QueryRowContext(ctx, q, args...).Scan(&at, &id)
+	if err == sql.ErrNoRows {
+		return time.Now(), "", nil
+	}
+	if err != nil {
+		return time.Time{}, "", err
+	}
+	return at, id, nil
+}
+
+// JobsChangedSince returns jobs strictly after the (updated_at, provisioning_id)
+// cursor, oldest first. tenantID > 0 keeps other tenants out of the result.
+// The composite cursor keeps two rows that share a millisecond distinct.
+func (s *Store) JobsChangedSince(ctx context.Context, after time.Time, afterID string, tenantID int64, limit int) ([]JobChange, error) {
+	if limit <= 0 || limit > 100 {
+		limit = 50
+	}
+	q := `SELECT provisioning_id, tenant_id, status, updated_at FROM provisioning_job
+		WHERE (updated_at > ? OR (updated_at = ? AND provisioning_id > ?))`
+	args := []any{after, after, afterID}
+	if tenantID > 0 {
+		q += ` AND tenant_id = ?`
+		args = append(args, tenantID)
+	}
+	q += ` ORDER BY updated_at ASC, provisioning_id ASC LIMIT ?`
+	args = append(args, limit)
+	rows, err := s.DB.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]JobChange, 0)
+	for rows.Next() {
+		var ch JobChange
+		if err := rows.Scan(&ch.ProvisioningID, &ch.TenantID, &ch.Status, &ch.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, ch)
+	}
+	return out, rows.Err()
+}
+
 // StuckJobs summarizes jobs that sit in one of statuses and have not been
 // touched since before (strictly older). It is the "needs a human" signal behind
 // the provisioning alert: a FAILED or PARTIAL job does not fix itself.

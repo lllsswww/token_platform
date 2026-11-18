@@ -221,7 +221,131 @@ func (s *Store) migrateColumns() error {
 	if err := s.ensurePagingIndexes(); err != nil {
 		return err
 	}
+	if err := s.ensureClusterAgentTables(); err != nil {
+		return err
+	}
+	if err := s.ensureAlertStateTable(); err != nil {
+		return err
+	}
+	if err := s.ensureExportTaskTable(); err != nil {
+		return err
+	}
+	if err := s.ensureProvisioningUpdatedIndex(); err != nil {
+		return err
+	}
 	return s.relaxKBPublicModel()
+}
+
+// ensureProvisioningUpdatedIndex lets the console event stream look up jobs
+// touched since a cursor without scanning the whole table. Idempotent.
+func (s *Store) ensureProvisioningUpdatedIndex() error {
+	has, err := s.hasIndex("provisioning_job", "idx_provisioning_updated")
+	if err != nil || has {
+		return err
+	}
+	if _, err := s.DB.Exec(`ALTER TABLE provisioning_job ADD INDEX idx_provisioning_updated (updated_at, provisioning_id)`); err != nil {
+		return fmt.Errorf("migrate provisioning_job.idx_provisioning_updated: %w", err)
+	}
+	return nil
+}
+
+// ensureExportTaskTable creates the batch 6C export jobs on a database that
+// was installed before them. CREATE TABLE IF NOT EXISTS is idempotent.
+func (s *Store) ensureExportTaskTable() error {
+	_, err := s.DB.Exec(`CREATE TABLE IF NOT EXISTS export_task (
+	  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+	  actor_user_id BIGINT NOT NULL,
+	  scope_tenant_id BIGINT NOT NULL DEFAULT 0,
+	  kind VARCHAR(32) NOT NULL,
+	  fingerprint CHAR(64) NOT NULL,
+	  lock_key VARCHAR(96) NOT NULL,
+	  filters_json JSON NOT NULL,
+	  status VARCHAR(16) NOT NULL DEFAULT 'pending',
+	  error_code VARCHAR(64) NOT NULL DEFAULT '',
+	  error_message VARCHAR(512) NOT NULL DEFAULT '',
+	  object_key VARCHAR(255) NOT NULL DEFAULT '',
+	  row_count INT NOT NULL DEFAULT 0,
+	  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+	  started_at DATETIME(3) NULL,
+	  finished_at DATETIME(3) NULL,
+	  UNIQUE KEY uk_export_lock (lock_key),
+	  INDEX idx_export_pending (status, id)
+	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`)
+	if err != nil {
+		return fmt.Errorf("migrate export_task: %w", err)
+	}
+	return nil
+}
+
+// ensureAlertStateTable creates the batch 6B alert memory on a database that
+// was installed before it. CREATE TABLE IF NOT EXISTS is idempotent.
+func (s *Store) ensureAlertStateTable() error {
+	_, err := s.DB.Exec(`CREATE TABLE IF NOT EXISTS alert_state (
+	  alert_id VARCHAR(512) PRIMARY KEY,
+	  source VARCHAR(32) NOT NULL DEFAULT '',
+	  first_seen DATETIME(3) NULL,
+	  last_seen DATETIME(3) NULL,
+	  count INT NOT NULL DEFAULT 0,
+	  silence_until DATETIME(3) NULL,
+	  firing TINYINT(1) NOT NULL DEFAULT 0,
+	  notified TINYINT(1) NOT NULL DEFAULT 0,
+	  last_notified_at DATETIME(3) NULL,
+	  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3)
+	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`)
+	if err != nil {
+		return fmt.Errorf("migrate alert_state: %w", err)
+	}
+	return nil
+}
+
+// ensureClusterAgentTables creates the batch 5A tables on a database that was
+// installed before them. CREATE TABLE IF NOT EXISTS is idempotent.
+func (s *Store) ensureClusterAgentTables() error {
+	for _, ddl := range []string{
+		`CREATE TABLE IF NOT EXISTS cluster_agent (
+		  cluster_ref VARCHAR(256) PRIMARY KEY,
+		  token_hash CHAR(64) NOT NULL,
+		  status VARCHAR(16) NOT NULL DEFAULT 'enabled',
+		  last_seen_at DATETIME(3) NULL,
+		  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+		  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+		  UNIQUE KEY uk_cluster_agent_token (token_hash)
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+		`CREATE TABLE IF NOT EXISTS cluster_task (
+		  task_id VARCHAR(64) PRIMARY KEY,
+		  cluster_ref VARCHAR(256) NOT NULL,
+		  kind VARCHAR(32) NOT NULL,
+		  params_json JSON NOT NULL,
+		  status VARCHAR(16) NOT NULL DEFAULT 'pending',
+		  attempt INT NOT NULL DEFAULT 0,
+		  lease_sec INT NOT NULL DEFAULT 30,
+		  lease_owner VARCHAR(64) NOT NULL DEFAULT '',
+		  lease_until DATETIME(3) NULL,
+		  deadline_at DATETIME(3) NOT NULL,
+		  result_json JSON NULL,
+		  error_text VARCHAR(512) NOT NULL DEFAULT '',
+		  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+		  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+		  finished_at DATETIME(3) NULL,
+		  INDEX idx_cluster_task_claim (cluster_ref, status, created_at, task_id)
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+		`CREATE TABLE IF NOT EXISTS purchase_anchor (
+		  order_no VARCHAR(64) PRIMARY KEY,
+		  anchor_instance_id VARCHAR(64) NOT NULL,
+		  tenant_id BIGINT NOT NULL,
+		  cluster_ref VARCHAR(256) NOT NULL,
+		  status VARCHAR(16) NOT NULL DEFAULT 'active',
+		  storage_retain_until DATETIME(3) NULL,
+		  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+		  INDEX idx_purchase_anchor_instance (anchor_instance_id),
+		  INDEX idx_purchase_anchor_tenant (tenant_id, status)
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+	} {
+		if _, err := s.DB.Exec(ddl); err != nil {
+			return fmt.Errorf("migrate cluster agent tables: %w", err)
+		}
+	}
+	return nil
 }
 
 func (s *Store) ensureAuditRequestIndex() error {

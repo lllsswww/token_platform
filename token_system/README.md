@@ -1,6 +1,6 @@
 # token_system · 数据中心 Token 运营平台
 
-面向大模型 API 经营的一体化平台：**鉴权网关、计量计费、租户与子账号、账单结算、限流风控**，附带算力分配（GPU Allocate/Release）、OpenAI 兼容推理入口与 AI 平台（RAG/Agent）。后端 Go 1.22（Gin + MySQL + Redis + Kafka，进程间纯 HTTP，无 gRPC），前端 Vue 3 + Vite。已完成阶段 01–13 建设路径（多副本网关、可观测性、审计）。
+面向大模型 API 经营的一体化平台：**鉴权网关、计量计费、租户与子账号、账单结算、限流风控**，附带算力分配（GPU Allocate/Release）、OpenAI 兼容推理入口与 AI 平台（RAG/Agent）。后端 Go 1.22（`go.mod`；Gin + MySQL + Redis + Kafka，进程间 HTTP，仓库依赖里没有 gRPC），前端 Vue 3 + Vite。把进程放进 Kubernetes 集群**不会**自动发现 GPU、网络或存储，见 [3.4](#34-集群资源发现)。
 
 ## 目录
 
@@ -10,6 +10,7 @@
   - [3.1 进程与端口](#31-进程与端口)
   - [3.2 请求与数据链路](#32-请求与数据链路)
   - [3.3 配置快照下发](#33-配置快照下发)
+  - [3.4 集群资源发现](#34-集群资源发现)
 - [4. 核心模块](#4-核心模块)
   - [4.1 鉴权网关](#41-鉴权网关)
   - [4.2 计量计费](#42-计量计费)
@@ -34,11 +35,11 @@
 
 - 平台闭环：租户开户 → 签发 API Key（`sk-...`）→ 网关鉴权并转发模型上游 → 用量经 Kafka 异步计量 → 计费冻结/结算 → 出账、收款、对账。
 - 两类门户，同一控制面：管理控制台（运营：渠道、路由、定价、审核、对账）与客户门户（租户：选购、费用、资源、子账号）。
-- 刻意不做：站内信/邮件中心、多地域容灾、替换网关技术栈、新计费玩法之外的能力扩张。
+- 站内通知在 `internal/notify`（含开通强制释放通知）。邮件是否作为独立产品能力交付：{{待确认：邮件中心范围}}。多地域容灾：{{待确认：是否支持}}。
 
 ## 2. 项目目录结构
 
-目录即模块：`cmd/` 下每个子目录对应一个可运行进程（见 [3.1 进程与端口](#31-进程与端口)），`internal/` 下的包与 [4. 核心模块](#4-核心模块) 一一对应。
+`cmd/` 下每个子目录对应一个可运行进程（见 [3.1 进程与端口](#31-进程与端口)）。`internal/` 是这些进程共用的包；第 4 节只展开其中一组，其余包的职责写在下面的目录树里。
 
 ```text
 token_system/
@@ -55,7 +56,7 @@ token_system/
 │   ├── server.env.example           # 对外地址/端口/管理员密码样例（复制为 server.env）
 │   ├── docker-compose.lb.yml        # 多副本网关 + Nginx 统一入口（按域名分流）
 │   ├── docker-compose.edge.yml      # install.sh 使用的入口容器编排（host 网络）
-│   └── nginx.conf                   # 入口分流模板：/v1→网关，其余→控制面，/internal 拒绝
+│   └── nginx.conf                   # deploy/docker-compose.lb.yml 挂载的入口；按 server_name 分流，不是按路径 /v1 分流
 ├── proto/
 │   └── billing/v1/billing.proto     # 计费域 RPC 契约：Freeze / Release / EnsureAccount
 ├── cmd/                             # 进程入口（每个子目录一个 main.go）
@@ -67,6 +68,7 @@ token_system/
 │   ├── inference/                   # 推理入口 :18090：OpenAI 兼容 GPU 服务
 │   ├── aiplatform/                  # AI 平台 :8085：RAG / Agent / 知识库
 │   ├── invsim/                      # 库存上报模拟器：读 YAML，周期向算力 :8084 推送 GPU/存储/网络库存
+│   ├── agentmock/                   # 集群任务模拟代理：向控制面领取一条任务并回写结果，不连接 Kubernetes
 │   └── fakeupstream/                # 开发假模型 :18080：OpenAI 兼容联调后端
 ├── internal/                        # 业务实现包（仅本模块可引用）
 │   ├── gateway/                     # 网关：中间件链、鉴权、转发、校验、内容安全闸、配置加载
@@ -86,15 +88,21 @@ token_system/
 │   ├── compute/                     # 算力分配、实例上报、空闲回收
 │   ├── inventory/                   # 算力库存与资源选择
 │   ├── invsim/                      # 库存上报模拟器的配置解析、报文构造与推送
+│   ├── clustertask/                 # 集群任务队列（内存与 MySQL）：领取、回写、超时、重复领取
+│   ├── agentmock/                   # 模拟代理的领取与回写循环
 │   ├── inference/                   # 推理入口服务实现
 │   ├── ai/                          # AI 平台：RAG、Agent、知识库、试炼场
 │   ├── notify/                      # 站内通知、订阅投递、飞书 webhook
 │   ├── observe/                     # 可观测：metrics、trace、告警、访问日志、快照通知
 │   ├── objectstore/                 # 对象存储适配：本地 fs / S3(MinIO)
-│   ├── appconf/                     # 配置加载：环境变量 → .env → configs/local.env
+│   ├── appconf/                     # 配置加载：进程环境变量优先，再读第一个能打开的 env 文件
 │   ├── secret/                      # 上游凭据 AES 加解密（快照下发不落盘明文）
 │   ├── ha/                          # 多实例 Redis 租约：后台任务防双跑
-│   └── httperr/                     # 统一 HTTP 错误码响应
+│   ├── httperr/                     # 统一 HTTP 错误码响应
+│   ├── redact/                      # 按会话去掉租户响应里的集群名、节点名
+│   └── testdb/                      # 带 -tags live 的测试：每个用例单独建库
+├── docs/
+│   └── cluster-agent.md             # /agent/v1 契约；模拟代理不连接 Kubernetes
 ├── web/                             # 前端（Vue 3 + Vite）
 │   ├── src/pages/                   # 页面：管理控制台、客户门户、登录
 │   ├── src/components/              # 通用组件（图表、能力码守卫等）
@@ -143,6 +151,46 @@ RequestID → Auth → RateLimit → Quota → Validate → ContentInput → Rou
 ### 3.3 配置快照下发
 
 控制面从 MySQL 拼装路由/限流/配额/校验/安全规则生成快照，版本号取各配置表 `MAX(updated_at)` 毫秒 + 行数；写入 Redis 键并 `PUBLISH config:snapshot`。网关默认 2s 短轮询（`SNAPSHOT_POLL`）+ 订阅频道触发加载，`/readyz` 在快照加载完成前返回 503；上游凭据以 AES 加密下发、网关本地解密使用，不落盘明文。
+
+### 3.4 集群资源发现
+
+平台**不会**扫描所在机器或 Kubernetes 集群。没有定时探测，也不查询 device plugin、VAST 或 UFM。`cmd/agentmock` 只向 `/agent/v1` 领任务并回写假结果，不读取节点资源。订单开通仍是控制面里的同步调用，不会因为进程部署在集群里就创建 Pod 或 PVC。
+
+**发现什么。** 一次上报描述一个 `cluster_ref` 下的三类对象：GPU 卡（节点、型号、idle/allocated/unhealthy/draining）、存储目标（容量、协议、网络）、网络目标（fabric、带宽、是否健康）。空库首次启动时，`SeedCompute` 会插入算力池 `local-gpu`（集群 `local`、型号 `sim-A100`、容量 4）。这是种子数据，不是发现结果。
+
+**何时发现。** 只在有人成功 POST 一份库存报文时写入。服务端为这次写入打时间。分配时把超过 `inventory.DefaultMaxAge`（1 分钟）的上报当作过期。平台自己没有采集周期。`cmd/invsim` 的默认推送间隔是配置里的 `interval`（示例 15s），并且必须短于 1 分钟，否则一推上来就是过期数据。某集群从未有过上报行时，资源告警不会因为「没上报」而响；已有上报超过 `INVENTORY_STALE_ALERT`（默认 2 分钟）没更新才会告警。
+
+**主路径：采集器注册上报。** 算力进程 `POST` 或 `GET /v1/inventory`（`COMPUTE_HTTP_ADDR`，默认 `127.0.0.1:8084`）。请求头 `Authorization: Bearer <INVENTORY_TOKEN>`。令牌在算力进程的环境或 `configs/local.env`。没配置令牌时拒绝全部请求（401，`INVENTORY_UNAUTHORIZED`）。只有令牌为空且显式 `INVENTORY_ALLOW_UNAUTH=true` 才放行匿名，生产必须保持关闭。报文里某一类为 JSON `null` 表示这次没采集到，平台保留该类已有数据；采集器不要用 `[]` 表示失败。开发期用模拟器代替真实采集器（工作目录 `token_system`）：
+
+```bash
+go run ./cmd/invsim --config configs/invsim.example.yaml --once
+```
+
+预期：日志 `invsim: pushed once to http://127.0.0.1:8084/v1/inventory`。算力进程必须已经在听 8084，且模拟器带的令牌与算力进程的 `INVENTORY_TOKEN` 相同（`appconf` 会从 `configs/local.env` 读取，也可用 `--token`）。
+
+**备选路径：控制台手工上报。** `POST /api/v1/compute/inventory`，要登录会话和能力码 `compute.pool.write`，且是平台账号。不使用 `INVENTORY_TOKEN`。页面在「资源库存」。
+
+**配置在哪。**
+
+| 变量 | 谁读取 | 作用 |
+|------|--------|------|
+| `INVENTORY_TOKEN` | 算力进程；`cmd/invsim` 的 `--token` 默认值 | `/v1/inventory` 的 bearer |
+| `INVENTORY_ALLOW_UNAUTH` | 算力进程 | 默认 false。仅当令牌为空时，true 才允许匿名 |
+| `INVENTORY_SOURCE` | 控制面、billing，必须相同 | `legacy`（默认）：存储/网络按商品 `spec.stock`。`report`：按上报算可售份数 |
+| `GPU_ALLOCATION` | 控制面、billing、compute，必须相同 | `pool`（默认）：GPU 按算力池手填 `capacity`。`node`：该池所在集群+型号有上报时按节点空闲卡计数 |
+| `INVENTORY_STALE_ALERT` | 控制面 | 已有上报多久没更新就告警，默认 2m |
+
+示例采集文件是 `configs/invsim.example.yaml`（`cluster_ref: local`，型号 `sim-A100`，与种子池一致）。
+
+**失败时怎样。**
+
+- 令牌缺失或错误：`/v1/inventory` 返回 401，库不变。
+- 某类这次是 `null`：保留该类上次的数据。
+- 上报超过 1 分钟：不当作售罄。`INVENTORY_SOURCE=report` 时下单得到 `INVENTORY_STALE` 或 `INVENTORY_UNREPORTED`（从未匹配到目标）。`GPU_ALLOCATION=node` 时过期节点不可售；该池没有任何上报时仍按手填 `capacity`。
+- 两个开关都保持默认（`legacy` + `pool`）：没有上报也能按手填库存和池容量售卖。有上报也不会改存储/网络的 `spec.stock`。
+- 任一开关离开默认值后，下单会做联合集群检查；没有同时满足的集群时返回 `NO_JOINT_CLUSTER`。
+
+集群规模上限、真实采集器的推送周期：{{待确认：集群数量与采集周期}}。
 
 ## 4. 核心模块
 
@@ -196,45 +244,137 @@ RequestID → Auth → RateLimit → Quota → Validate → ContentInput → Rou
 
 ## 5. 环境依赖
 
-| 依赖 | 版本 | 说明 |
-|------|------|------|
-| Go | 1.22+ | `go.mod` 声明；无 CGO（部署用 `CGO_ENABLED=0`） |
-| Node.js | 18.18+ | Vite 6 + Vue 3.5（`web/`） |
-| MySQL | 8.0 | 库 `token_gw`，utf8mb4；compose 映射宿主 3307 |
-| Redis | 7.x | 限流计数、token 缓存、租约、trace、快照通知 |
-| Kafka | 3.8.1（KRaft） | 用量事件；自动建 topic |
-| Docker + Compose 插件 | — | 依赖容器与 Linux 部署入口（`docker compose` v2） |
-| Nginx | 1.27-alpine | 可选统一入口（compose 边车） |
-| MinIO | 可选 | `OBJECT_STORE=minio` 时启用，默认本地目录 `data/objects` |
+下列版本都来自仓库里的 `go.mod`、`docker-compose.yml`、`web/package.json` 与 `web/package-lock.json`。仓库没有写最小 CPU、内存或磁盘。{{待确认：最小资源规格}}
+
+| 项 | 必需 / 可选 | 要求 | 用途 |
+|----|-------------|------|------|
+| 操作系统 | 必需 | `deploy/install.sh` 只在 `uname` 为 Linux 时继续。本机调试可以用 Windows（`start-all.ps1`）或能跑 Docker 与 Go 的环境。非 amd64 是否在生产验证过：{{待确认：非 amd64}} | 跑进程 |
+| Go | 必需 | `go.mod` 为 `go 1.22`。`install.sh` 编译时 `CGO_ENABLED=0` | 后端 |
+| Node.js | 必需（要开页面时） | `web/package-lock.json` 中 eslint 的 engines 为 `^18.18.0 \|\| ^20.9.0 \|\| >=21.1.0`。仓库没有 `.nvmrc` | `web/` 的 Vite 6、Vue `^3.5.13` |
+| Docker Engine + Compose v2 插件 | 必需 | 命令是 `docker compose`，不是 `docker-compose` | MySQL、Redis、Kafka；Linux 入口 Nginx |
+| MySQL | 必需 | compose 镜像 `mysql:8.0`，库 `token_gw`，utf8mb4，root 密码 `token`，宿主端口 **3307** | 全部业务数据。控制面、计费、计量、算力、AI 平台连不上就退出 |
+| Redis | 必需（随 compose 起；进程可降级） | 镜像 `redis:7-alpine`，宿主 **6379** | 限流、token 缓存、会话、租约、trace、快照通知。连不上时控制面会话退回进程内存，网关按 `REDIS_FAIL_POLICY` 处理 |
+| Kafka | 必需（要起计量时） | 镜像 `apache/kafka:3.8.1`，KRaft，宿主 **9092**，`KAFKA_AUTO_CREATE_TOPICS_ENABLE=true` | 用量事件。`KAFKA_BROKERS` 为空时计量进程拒绝启动；网关可以 `KAFKA_BROKERS=off` 继续转发 |
+| Nginx | 可选 | `nginx:1.27-alpine` | 统一入口。本地 `go run` 不需要 |
+| MinIO | 可选 | compose 里整段被注释 | 仅 `OBJECT_STORE=minio`。默认 `OBJECT_STORE=fs`，目录 `data/objects` |
+| 事先准备的凭证 | 必需 | 把 `configs/example.env` 复制为 `configs/local.env`。其中 `MYSQL_DSN`、`LOCAL_SECRET_KEY` 为空时网关或控制面会退出。样例里的开发值可以直接起本地环境；生产必须更换 `LOCAL_SECRET_KEY`、`AI_INTERNAL_KEY`、`PSP_HMAC_SECRET`、`ADMIN_BOOTSTRAP_PASSWORD` | 见第 7 节 |
+| Kubernetes、VAST、UFM、NVIDIA 驱动 | 不需要 | 当前代码不连接这些系统 | 库存靠上报，见 3.4 |
+
+**本机调试要能访问的端口**（默认绑在 `127.0.0.1`，不必对公网开放）：3307、6379、9092、8080、8081、8082、8083、8084、8085、18080、18090、5173。
+
+**Linux 一键部署对公网开放的端口**：`deploy/server.env` 的 `EDGE_PORT`（默认 8088）。业务进程仍听 127.0.0.1。生成的入口拒绝 `/internal/`。支付回调必须打到控制面域名上的 `/api/v1/payments/callback`，不要挂到只转发网关的 API 域名。
 
 ## 6. 部署
 
-### 6.1 本地调试
+下面 6.1 是从零到能登录的最短路径。6.2、6.3 是同一套进程的打包入口。每条命令的工作目录都是 `token_system`，除非单独写了 `web`。
+
+### 6.1 快速开始
+
+先确认工具（本机）：
 
 ```bash
-# 1) 准备配置：复制样例后改密码（程序自动加载 TOKEN_ENV_FILE → .env → configs/local.env）
-cp configs/example.env configs/local.env
-
-# 2) 起依赖（MySQL 3307 / Redis 6379 / Kafka 9092）
-docker compose up -d
-
-# 3) 按依赖顺序启动后端（每步可等 /healthz 就绪后再起下一个）
-go run ./cmd/controlplane   # :8081
-go run ./cmd/billing        # :8083
-go run ./cmd/metering       # :8082
-go run ./cmd/compute        # :8084
-go run ./cmd/fakeupstream   # :18080 开发假模型（可选）
-go run ./cmd/invsim --config configs/invsim.example.yaml   # 库存上报模拟器（可选，需 compute 已启动且已配置 INVENTORY_TOKEN，模拟器用同名环境变量或 --token 带上；--omit storage|network|gpus 模拟某类数据缺失）
-go run ./cmd/inference      # :18090
-go run ./cmd/gateway        # :8080
-go run ./cmd/aiplatform     # :8085
-
-# 4) 前端
-cd web && npm install && npm run dev   # http://127.0.0.1:5173
+go version
+node -v
+docker compose version
 ```
 
-- 管理控制台 `http://127.0.0.1:5173/login`（引导账号 `admin` / `admin123`），客户门户 `http://127.0.0.1:5173/portal/login`。
-- `go test ./...` 跑全量测试。需要真实 MySQL 的测试（`-tags live`，以及 `media_task_test.go`）读 `MYSQL_DSN` 和 `TEST_REDIS_ADDR`：DSN 里的库名只当前缀，`internal/testdb` 为每个测试建一个全新的库并在结束时删掉，所以可以重复运行，也可以和其他包并行（`go test -tags live ./...`）；未设置 `MYSQL_DSN` 时这些测试跳过，设置了但连不上或建库失败会报错而不是跳过。多副本网关第二实例：多副本网关第二实例：`GW_HTTP_ADDR=127.0.0.1:18088 INSTANCE_ID=gw-b go run ./cmd/gateway`。
+预期：Go 为 1.22 或该模块可编译的更高版本，Node 满足第 5 节的 engines，`docker compose version` 能打印 v2。Docker 守护进程必须已经在跑。
+
+**Windows（本机，PowerShell，目录 `token_system`）**
+
+```powershell
+copy configs\example.env configs\local.env
+cd web
+npm install
+cd ..
+.\start-all.ps1
+```
+
+`start-all.ps1` 会执行 `docker compose up -d`，等到 3307、6379、9092 在听，再编译并启动 8 个后端（controlplane、gateway、billing、metering、fakeupstream、compute、inference、aiplatform）和 `web` 的 `npm run dev`。端口已被占用且不是 Docker 时，加 `-Force` 会先停掉占用该端口的进程再编译。Smart App Control 强制开启时，脚本改为在容器 `token-gw-apps` 里跑 linux/amd64 二进制，stderr 在 `bin\<name>.err.log`。
+
+预期输出里依次出现：
+
+```text
+[ok] MySQL + Redis listening
+[ok] Kafka listening
+[start] controlplane :8081
+Console: http://127.0.0.1:5173/login  (admin / admin123)
+OK   8081
+```
+
+某一行是 `DOWN` 时，看对应的 `bin\<name>.err.log`，不要继续用浏览器判断成功。引导账号只在库里还没有用户时创建；密码来自 `configs/local.env` 的 `ADMIN_BOOTSTRAP_PASSWORD`，样例是 `admin123`。
+
+**Linux / macOS（本机，bash，目录 `token_system`）**
+
+下面的 `go run` 会占住当前终端。每一条单独开一个终端，工作目录都是 `token_system`。上一条对应的 `/healthz` 返回 200，再开下一条。不要把多条 `go run` 粘进同一个终端。
+
+```bash
+cp configs/example.env configs/local.env
+docker compose up -d
+docker compose ps
+```
+
+预期：`token-gw-mysql`、`token-gw-redis`、`token-gw-kafka` 在运行。MySQL 健康检查是 `mysqladmin ping`。
+
+```bash
+go run ./cmd/controlplane
+```
+
+预期日志：`control plane listening on 127.0.0.1:8081`，以及 `cluster agent gateway on /agent/v1`。另开终端：
+
+```bash
+curl -fsS http://127.0.0.1:8081/healthz
+```
+
+预期：JSON 含 `"ok":true`。MySQL 不通时这条命令失败，进程日志是 `mysql:` 开头并退出。
+
+```bash
+go run ./cmd/billing
+go run ./cmd/metering
+go run ./cmd/compute
+go run ./cmd/fakeupstream
+go run ./cmd/inference
+go run ./cmd/gateway
+go run ./cmd/aiplatform
+```
+
+预期日志分别含：`billing domain listening on 127.0.0.1:8083`、`metering health on 127.0.0.1:8082`、`compute resource listening on 127.0.0.1:8084`、`fake upstream listening on`、`inference listening on 127.0.0.1:18090`、`gateway listening on 127.0.0.1:8080`、`ai platform listening on 127.0.0.1:8085`。计量在 Kafka 未就绪时会退出，先看 `docker compose ps`。
+
+```bash
+cd web && npm install && npm run dev
+```
+
+预期：Vite 打印 `Local: http://127.0.0.1:5173/`。`vite.config.js` 把 `/api` 和 `/internal` 代理到 `127.0.0.1:8081`。
+
+库存模拟器不是这条最短路径的一步。要看到上报的 GPU/存储/网络时，在算力进程已经听 8084 之后另开终端：
+
+```bash
+go run ./cmd/invsim --config configs/invsim.example.yaml --once
+```
+
+**怎样算部署成功（两条路径都做）**
+
+本机：
+
+```bash
+curl -fsS http://127.0.0.1:8081/healthz
+curl -fsS http://127.0.0.1:8081/readyz
+curl -fsS http://127.0.0.1:8080/healthz
+curl -fsS http://127.0.0.1:8080/readyz
+curl -fsS http://127.0.0.1:8082/healthz
+curl -fsS http://127.0.0.1:8083/healthz
+curl -fsS http://127.0.0.1:8084/healthz
+curl -fsS http://127.0.0.1:8085/healthz
+curl -fsS http://127.0.0.1:18090/healthz
+curl -fsS http://127.0.0.1:18080/healthz
+curl -sS -o /dev/null -w "%{http_code}\n" -H "Content-Type: application/json" -d "{\"name\":\"admin\",\"password\":\"admin123\",\"entry\":\"console\"}" http://127.0.0.1:8081/api/v1/auth/login
+```
+
+Windows 上把 `curl` 写成 `curl.exe`，避免 PowerShell 把 `curl` 换成 `Invoke-WebRequest`。
+
+判定：前 10 条都是 HTTP 200，控制面 `/healthz` 含 `"ok":true`，`/readyz` 含 `"ready":true`，网关 `/readyz` 含 `"ready":true`（快照还没载入时这里是 503，等控制面起来后再请求）。最后一条打印 `200`。然后浏览器打开 `http://127.0.0.1:5173/login`，用 `admin` / `admin123` 进入控制台；客户门户是 `http://127.0.0.1:5173/portal/login`。
+
+全量测试（本机，目录 `token_system`）：`go test ./...`。需要真实 MySQL 的测试带 `-tags live`，读 `MYSQL_DSN` 和 `TEST_REDIS_ADDR`。DSN 里的库名只当前缀，`internal/testdb` 为每个测试建库并在结束时删掉。未设置 `MYSQL_DSN` 时这些测试跳过；设置了但连不上或建库失败会失败，而不是跳过。多副本网关第二实例：`GW_HTTP_ADDR=127.0.0.1:18088 INSTANCE_ID=gw-b go run ./cmd/gateway`。
 
 ### 6.2 Linux 服务器一键部署（Ubuntu/systemd）
 
@@ -255,9 +395,11 @@ sudo bash deploy/install.sh stop       # 停服务（数据卷保留）
 
 ### 6.3 Windows 一键启动
 
+在 `token_system` 目录。若还没有 `web/node_modules`，先执行 6.1 里的 `npm install`。若还没有 `configs/local.env`，先从 `configs/example.env` 复制。
+
 ```powershell
-.\start-all.ps1          # compose 依赖 + 编译启动 8 个后端 + web :5173
-.\start-all.ps1 -Force   # 端口被占用时先清理再启动
+.\start-all.ps1          # compose 依赖 + 等到 3307/6379/9092 + 编译启动 8 个后端 + web :5173
+.\start-all.ps1 -Force   # 端口被占用时先清理再启动（不结束 Docker 的端口占用）
 ```
 
 Smart App Control 强制开启时，脚本自动改为在单个容器中运行交叉编译的 Linux 二进制（`bin\runtime\Dockerfile`，运行镜像 `token-gw-runtime:local`），各进程 stderr 落 `bin\<name>.err.log`。
@@ -265,11 +407,13 @@ Smart App Control 强制开启时，脚本自动改为在单个容器中运行�
 ### 6.4 网关多副本与统一入口
 
 ```bash
-# 起第二份网关后，用 lb 编排拉起 Nginx 边车（upstream 指向两个网关实例，无粘滞轮转）
+# 本机，目录 token_system。先按 6.1 起好 127.0.0.1:8080 与可选的第二份网关 127.0.0.1:18088
 docker compose -f deploy/docker-compose.lb.yml up -d
 ```
 
-`/readyz` 失败的网关实例自动摘除；试调用统一打 `:8088`（或带 `Host: client.api.xxx.com`），该入口只认 `Authorization: Bearer sk-...`，无登录页、不接充值下单。支付回调仍打控制面 `/api/v1/payments/callback`，不要挂到 `client.api` 域名。
+这个文件把容器 80 映射到宿主 **8088**，挂载的是 `deploy/nginx.conf`。该配置按 `server_name` 分流：`client.api.xxx.com` 和默认 `_` 进网关（`host.docker.internal:8080` 与 `:18088`，`max_fails=2`），`console.xxx.com` 与 `portal.xxx.com` 进控制面。它**不是**「路径 `/v1` 进网关、其余进控制面」，也没有按 `/readyz` 主动摘除上游。用 API 域名调用时只认 `Authorization: Bearer sk-...`。支付回调仍打控制面 `/api/v1/payments/callback`，不要挂到 `client.api` 域名。
+
+`deploy/install.sh` 不使用这份 `nginx.conf`。它写出 `deploy/nginx.generated.conf`，用 `deploy/docker-compose.edge.yml`（`network_mode: host`）监听 `EDGE_PORT`：默认站点上 `/v1`、`/healthz`、`/readyz`、`/metrics` 进网关，其余进控制面，`/internal/` 返回 404。填了 `API_HOST` 时该域名整站进网关。
 
 ### 6.5 控制面会话存储与浏览器安全
 
@@ -284,9 +428,13 @@ docker compose -f deploy/docker-compose.lb.yml up -d
 - **空闲超时（默认关闭）**：构建前端时设置 `VITE_IDLE_TIMEOUT_MIN`（整数分钟，`0`、留空或非数字都表示关闭，默认关闭）。开启后，鼠标、键盘、触摸或切换页面都算"有操作"，后台自动轮询不算；到期前 60 秒弹出倒计时，点"继续使用"重置，否则自动登出并回到登录页。配置为 1 分钟时倒计时按半程（30 秒）算，保证前半段有操作仍可重置。例：`VITE_IDLE_TIMEOUT_MIN=30 npm run build`（`deploy/install.sh` 会沿用调用者环境里的这个变量）。
 - **与 `SESSION_TTL` 的关系**：二者相互独立。`SESSION_TTL`（默认 12h）是服务端会话的绝对时长，到点即使页面一直在用，下一次请求也会收到 401，前端跳登录页并提示"登录已过期"；空闲超时只管"多久没操作"，由前端计时。页面不限时（空闲超时为 0）不等于会话永不过期。要让空闲超时真正起作用，应取 `VITE_IDLE_TIMEOUT_MIN` 小于 `SESSION_TTL`（分钟）。
 
+### 6.7 开通状态推送
+
+控制台以及租户门户里的开通页（不是选购页）打开 `GET /api/v1/provisioning/events`（`provisioning.read`，`text/event-stream`）。开通实际发生在计费进程，所以控制面按 `provisioning_job.updated_at` 尾随，而不是进程内广播。连接后先发 `event: ready`；任务状态变化时发 `event: job`，正文只有 `provisioning_id`、`tenant_id`、`status`、`updated_at`。页面据此重取这一行。可选查询参数 `since`（RFC3339）是页面已经显示的最新 `updated_at`，格式不对返回 **400 `INVALID_FILTER`**。租户会话只推自己的任务。`PROVISION_SSE_INTERVAL` 留空是每 1 秒查一次；`0` 或 `off` 时接口返回 **404 `SSE_DISABLED`**，页面继续用原来的 8 秒轮询。连接断开、会话失效（`event: bye`）或推送不可用时，同样回到这 8 秒轮询。这不是 `/agent/v1` 的长轮询。
+
 ## 7. 配置说明
 
-配置加载优先级：进程环境变量 > `TOKEN_ENV_FILE` > `./.env` > `configs/local.env`。样例见 `configs/example.env`，★为必填项。
+配置加载（`internal/appconf`）：进程里已经设置的环境变量优先。文件只读**第一个能打开的**：`TOKEN_ENV_FILE`，否则 `./.env`，否则 `configs/local.env`。三份文件不会叠在一起。样例见 `configs/example.env`。`MYSQL_DSN` 与 `LOCAL_SECRET_KEY` 为空时相关进程会退出。
 
 | 分组 | 关键变量 | 说明 |
 |------|----------|------|
@@ -319,6 +467,7 @@ docker compose -f deploy/docker-compose.lb.yml up -d
 - 强制释放异常资源（仅平台会话，能力码 `resource.force_release`）：`GET /provisioning/:id/force-release` 与 `GET /resources/:id/force-release` 返回影响摘要（`eligible`、各实例及其 `inventory_hold`、将释放的卡数/容量/带宽、`refund:"none"`），不改任何数据；`POST` 同路径执行，请求体 `{confirm, reason, ticket_no?}`：`confirm` 必须等于路径里的编号，`reason` 至少 10 个字（始终必填，不受 `REAUTH_ENFORCE` 影响），无论 `REAUTH_ENFORCE` 开关如何，每次执行前都必须先 `POST /auth/reauth`（5 分钟内有效；OIDC 单点登录账号没有本地密码，会得到 403 `REAUTH_SSO_ONLY`，需由有本地账号的管理员操作）。只允许任务处于 `FAILED / ROLLED_BACK / PARTIAL`：`ACTIVE` 返回 409 `FORCE_RELEASE_NOT_ALLOWED`，`PENDING / PROVISIONING` 返回 409 `FORCE_RELEASE_IN_PROGRESS`；底层资源释放失败返回 502 `FORCE_RELEASE_PROVIDER_FAILED`，此时任务、实例、占用都保持原样，修复后可再次调用。成功时该任务全部未释放实例变 `RELEASED`、`inventory_hold` 清空、任务落到 `ROLLED_BACK`（`rollback_reason` 以「平台强制释放：」开头并带原因/工单号/原状态），给租户发一条站内通知 `provisioning.force_released`，审计记 `resource.force_release`（含 before/after、`request_id`）；重复调用返回 `no_op:true`，不再重复通知或释放。强制释放后该任务不能再重试（409 `JOB_FORCE_RELEASED`）。**不会自动退款**，款项由财务走红字流程。`GET /resources` 另支持 `sku_code`、`cluster`（集群标识）、`q`（实例号/订单号/任务号子串）和逗号分隔的多个 `status`，行里带 `cluster_ref`。
 - 列表分页约定（`tenants`、`iam/users`、`channels`、`routes`、`compute/pools`、`compute/instances`、`tokens`、`recon-tickets`）：请求**不带 `page`** 时与以往完全一致（返回完整列表，原结构，原排序），因为这些接口同时是各页面下拉框的全量数据源；**带 `page`** 时返回 `{items, total, page, page_size}`（算力池另带 `node_ready`），并启用 `q`（名称/编号等子串，不区分大小写，`%` `_` 按字面）、`sort`（白名单列，未知值回落到该列表的默认排序）、`order`（`asc|desc`）；`page_size` 默认 20，上限 100（`provisioning`、`resources` 沿用各自的默认 50 / 上限 200，并回显 `page / page_size`）。`q` 用 `LIKE '%…%'`，走不了索引，带 `q` 的总数统计在表很大时是全表扫描；不带 `q` 时，实例、对账工单的默认序（创建时间倒序）和租户按名称排序有索引（`idx_compute_instance_created`、`idx_recon_ticket_created`、`idx_tenant_name`，启动迁移自动补齐）。`iam/users` 的角色、绑定、身份源按批查询，查询条数与用户数无关。对账工单接口本来就总是分页，不带参数时仍是第 1 页、20 条。
 - 观测：`health / traces/:request_id / alerts / audit / usage / metering/*`（含死信重放 `metering/replay`）。
+- 全量导出：`POST /exports` 按当前筛选生成整份 CSV，不限当前页。请求体 `{"kind":"audit|metering|provisioning|resource|recon_ticket|tenant","filters":{...}}`。同一操作者、同一筛选在任务还没结束时再提交，返回同一条任务（`reused: true`），不会写出两份内容不同的文件。`GET /exports/:id` 查询进度，`GET /exports/:id/file` 在 `succeeded` 后下载。文件只进对象存储；对象存储没配时任务失败，返回 `OBJECT_STORE_NOT_CONFIGURED`。提交写入审计 `export.create`，after 里有 kind、filters 和 created_at。
 
 ### 8.3 内部接口 `/internal/v1`（不进公网）
 
@@ -327,6 +476,10 @@ docker compose -f deploy/docker-compose.lb.yml up -d
 ### 8.4 计费域 RPC（HTTP，`proto/billing/v1/billing.proto`）
 
 `Freeze`（冻结预估费用，返回 `hold_id/cost_est/price_version`）、`Release`（按 `request_id` 退冻结）、`EnsureAccount`。网关只调 Freeze/Release；Charge 是 Billing 进程内的异步 Worker，不是网关 RPC。
+
+### 8.5 集群代理 `/agent/v1`（Bearer，不走用户会话）
+
+控制面在迁移过的库上挂出 `/agent/v1`。代理用本集群的 bearer 令牌领取任务并回写结果。开通流程仍是同步的，订单不会往这个队列里放任务。契约、状态机、登记 SQL 和「真实 K8s 接入后 GPU 占用只计 creating」的切换条件见 `docs/cluster-agent.md`。本地试跑：`go run ./cmd/agentmock --url http://127.0.0.1:8081 --token <集群令牌> --once`。
 
 ## 9. 计费规则
 
@@ -342,7 +495,7 @@ docker compose -f deploy/docker-compose.lb.yml up -d
 - 部署自检端口：`8081/8080(+readyz)/8082/8083/8084/8085/18090(/18080)` 的 `/healthz`。
 - 日志全部走 stdout：systemd 用 `journalctl -u token-*`，容器用 `docker logs`，Windows 脚本场景落 `bin\*.err.log`。网关访问日志为单行 JSON（`request_id/tenant/token_prefix(脱敏)/model/channel/status/latency/gate`），健康端点不记录。
 - 链路追踪：同一 `X-Request-Id` 贯穿网关→下游，时间线存 Redis `trace:{request_id}`（24h），可在「请求排查」页按 id 检索。
-- 告警页 firing 列表：配额 80%/90%、对账 mismatched、Kafka 积压（`KAFKA_LAG_ALERT`）、熔断、Redis 故障；Kafka 没配置 broker 时不算故障，不告警（健康页显示"未配置"）。**资源侧规则**（来源 `resource`，结果缓存 30 秒；`GET /api/v1/alerts` 返回 `{items, total, todos}`，每条告警带 `link`（控制台路由）和 `runbook`（处置建议），平台待办 `todos` 为 `{id, text, link, severity}`）：开通任务 `FAILED/PARTIAL` 停留超过 `ALERT_PROVISIONING_STUCK`；激活的 GPU 池占用 ≥ `CAPACITY_ALERT_PCT`（占满为红色）；某集群的库存上报超过 `INVENTORY_STALE_ALERT` 没更新（按集群合并；从未上报过的集群没有行，不告警）；新鲜且可用的存储/网络目标可售量低于总量的 `INVENTORY_LOW_SELLABLE_PCT`；在售的包月商品没有生效中的价格；算力服务健康检查失败（`COMPUTE_URL` 为空视为未配置，不告警）；实名认证超过 `KYC_BACKLOG_ALERT` 没审核。租户会话看不到资源侧告警和待办。`admin_audit` 只追加，健康/追踪/告警/审计由能力码（`health.read` 等）控制菜单可见性。
+- 告警页 firing 列表：配额 80%/90%、对账 mismatched、Kafka 积压（`KAFKA_LAG_ALERT`）、熔断、Redis 故障；Kafka 没配置 broker 时不算故障，不告警（健康页显示"未配置"）。**资源侧规则**（来源 `resource`，结果缓存 30 秒；`GET /api/v1/alerts` 返回 `{items, total, todos}`，每条告警带 `link`（控制台路由）和 `runbook`（处置建议），平台待办 `todos` 为 `{id, text, link, severity}`）：开通任务 `FAILED/PARTIAL` 停留超过 `ALERT_PROVISIONING_STUCK`；激活的 GPU 池占用 ≥ `CAPACITY_ALERT_PCT`（占满为红色）；某集群的库存上报超过 `INVENTORY_STALE_ALERT` 没更新（按集群合并；从未上报过的集群没有行，不告警）；新鲜且可用的存储/网络目标可售量低于总量的 `INVENTORY_LOW_SELLABLE_PCT`；在售的包月商品没有生效中的价格；算力服务健康检查失败（`COMPUTE_URL` 为空视为未配置，不告警）；实名认证超过 `KYC_BACKLOG_ALERT` 没审核。租户会话看不到资源侧告警和待办。同一条告警在 `alert_state` 里只有一行：`first_seen` 是这一轮开始的时间，`count` 是连续出现的次数，进程重启后次数还在；告警恢复后再出现算新的一轮，次数从 1 重新计，仍是原来那一行。评估默认每一轮只打一条 `alert notify` 日志；`POST /api/v1/alerts/silence`（平台身份、`alert.write`）把这条告警静默 1–168 小时（`hours: 0` 取消），静默期内列表里仍然看得到，但评估不再通知。`admin_audit` 只追加，健康/追踪/告警/审计由能力码（`health.read` 等）控制菜单可见性。
 
 ## 11. 重要风险点（必读）
 
@@ -389,3 +542,6 @@ docker compose -f deploy/docker-compose.lb.yml up -d
 
 **Q9：控制台和门户是什么关系？**
 同一控制面同一套 `/api/v1`，登录后按 `data_scope.type` 进入不同壳：运营见管理控制台（渠道/定价/审核），租户见客户门户（选购/费用/资源）；两边的账号能力码隔离。
+
+**Q10：部署到 Kubernetes 后能自动看到 GPU、网络、存储吗？**
+不能。平台只在收到 `POST /v1/inventory` 或控制台 `POST /api/v1/compute/inventory` 时写入库存。没有上报时，默认仍按算力池手填容量和商品 `spec.stock` 计数。见 [3.4](#34-集群资源发现)。

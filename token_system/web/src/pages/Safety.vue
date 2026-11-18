@@ -344,9 +344,6 @@ function canEditRule(item) {
 async function load() {
   lists.value = (await api.listSafetyWordlists()).items || []
   rules.value = (await api.listSafetyRules()).items || []
-  if (hasCap('tenant.read')) {
-    try { tenants.value = (await api.listTenants()).items || [] } catch { tenants.value = [] }
-  }
   if (activeList.value) {
     const found = lists.value.find((l) => l.id === activeList.value.id)
     if (found) activeList.value = found
@@ -483,7 +480,6 @@ async function removeWord(w) {
 
 function onRuleScope() {
   ruleForm.scope_id = 0
-  if (ruleForm.scope === 'tenant' && tenants.value[0]) ruleForm.scope_id = tenants.value[0].id
 }
 function startRule() {
   Object.assign(ruleForm, emptyRule())

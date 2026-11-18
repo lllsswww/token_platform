@@ -73,14 +73,13 @@ export function useCatalogData(surface) {
   }
 
   async function init() {
-    if (hasCap('tenant.read')) {
-      try { tenants.value = (await api.listTenants()).items || [] } catch { tenants.value = [] }
-    }
+    // The tenant box searches on its own. Do not download every tenant up front.
     await Promise.all([reload(), loadTargets()])
   }
 
   // The tenant an order is created for: the one picked in the dialog, else the
-  // session's own tenant, else the first tenant the operator can see.
+  // session's own tenant. The box no longer preloads every tenant, so the old
+  // "first tenant the operator can see" fallback does not fire.
   function orderTenantId(picked) {
     if (picked) return Number(picked)
     return session.data_scope?.tenant_id || Number(tenants.value[0]?.id || 0)

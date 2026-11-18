@@ -175,6 +175,13 @@ func (n GPUNodes) PickNode(need int) (GPUGroup, bool) {
 // GPUHolds reads the cards currently held by creating and running instances,
 // per cluster, node and GPU model. The cluster and model come from the
 // instance's pool.
+//
+// Both statuses are deducted on purpose while provisioning is still the local
+// allocator: a running instance is not visible in the collector's allocated
+// count. When a real cluster agent reports those pods inside allocated,
+// counting "running" here as well sells the same card short. That switch is
+// part of turning the real provider on, not of the task-queue proof. See
+// docs/cluster-agent.md.
 func (d *DB) GPUHolds(ctx context.Context) ([]GPUHeld, error) {
 	if d == nil || d.SQL == nil {
 		return nil, fmt.Errorf("inventory db is not configured")

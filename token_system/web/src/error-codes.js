@@ -59,6 +59,21 @@ const CODES = {
   NOTIFICATIONS_UNAVAILABLE: { message: null, hint: '通知服务暂不可用。' },
   AI_NOT_CONFIGURED: { message: null, hint: 'AI 平台未配置。' },
   SIGNER_NOT_CONFIGURED: { message: null, hint: '签名服务未配置。' },
+
+  // alert silence (batch 6B)
+  ALERT_SILENCE_INVALID: { message: null, hint: '静默时长是 0 到 168 的整数小时，0 表示取消静默。' },
+  ALERT_STATE_UNAVAILABLE: { message: null, hint: '告警状态暂时写不进去，请稍后重试。' },
+
+  // full-list CSV (batch 6C). The server's own sentence stays in `error`.
+  EXPORT_KIND_UNKNOWN: { message: null, hint: '这种列表不能导出。' },
+  EXPORT_NOT_READY: { message: null, hint: '文件还在生成，请稍后再下载。' },
+  EXPORT_TOO_LARGE: { message: null, hint: '匹配行数超过 10 万，请缩小筛选后再导出。' },
+  EXPORT_FAILED: { message: null, hint: '导出没有完成，请重试。' },
+  INVALID_FILTER: { message: null, hint: '筛选条件不正确。' },
+
+  // console provisioning stream (batch 6D). A closed stream is not an error
+  // the page shows; the list goes back to its 8s poll.
+  SSE_DISABLED: { message: null, hint: '开通状态推送已关闭，页面会继续定时刷新。' },
 }
 
 export function errorCodeInfo(code) {

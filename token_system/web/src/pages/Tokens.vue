@@ -256,14 +256,6 @@ async function loadForm() {
       members.value = []
     }
   }
-  if (hasCap('tenant.read')) {
-    try {
-      const ten = await api.listTenants()
-      tenants.value = ten.items || []
-    } catch {
-      tenants.value = []
-    }
-  }
 }
 
 function startCreate() {
@@ -272,7 +264,7 @@ function startCreate() {
   Object.assign(form, {
     id: null,
     name: '',
-    tenant_id: canPickTenant.value ? (tenants.value[0]?.id || 0) : Number(session.data_scope?.tenant_id || 0),
+    tenant_id: canPickTenant.value ? 0 : Number(session.data_scope?.tenant_id || 0),
     user_id: '',
     expire_at: '',
     status: 'active',

@@ -38,7 +38,7 @@
       <div class="filter-actions">
         <button class="btn" type="submit" :disabled="loading">筛选</button>
         <button class="btn secondary" type="button" :disabled="loading" @click="resetFilters">重置</button>
-        <CsvExportButton filename="计量" :columns="exportColumns" :rows="items" :fetch-page="fetchExportPage" date-label="计量窗口开始时间" />
+        <CsvExportButton filename="计量" :columns="exportColumns" :rows="items" :fetch-page="fetchExportPage" async-kind="metering" :export-filters="exportFilters" date-label="计量窗口开始时间" />
       </div>
     </form>
 
@@ -217,6 +217,26 @@ function toRFC3339(local) {
   return d.toISOString()
 }
 
+// Full export. Panel dates replace the page's 开始 / 结束; with no panel dates
+// the page's own window is sent as instants, the same way the list reads them.
+function exportFilters(win) {
+  const query = {}
+  if (filters.tenant_id) query.tenant_id = String(filters.tenant_id)
+  const model = filters.model.trim()
+  if (model) query.model = model
+  if (filters.channel_id) query.channel_id = String(filters.channel_id)
+  if (win.from || win.to) {
+    if (win.from) query.from = win.from
+    if (win.to) query.to = win.to
+  } else {
+    const from = toRFC3339(filters.from)
+    const to = toRFC3339(filters.to)
+    if (from) query.from = from
+    if (to) query.to = to
+  }
+  return query
+}
+
 // One page of the CSV export. The tenant / model / channel filters are the page's;
 // the time window is the one chosen in the export panel (by the window's start),
 // or, when the panel has no dates, the page's own 开始 / 结束 filter.
@@ -246,9 +266,6 @@ function buildQuery(nextPage, size = pageSize) {
 }
 
 async function loadLookups() {
-  if (hasCap('tenant.read')) {
-    try { tenants.value = (await api.listTenants()).items || [] } catch { tenants.value = [] }
-  }
   if (hasCap('channel.read')) {
     try { channels.value = (await api.listChannels()).items || [] } catch { channels.value = [] }
   }

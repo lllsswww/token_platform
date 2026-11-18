@@ -320,8 +320,14 @@ function fetchExportPage({ page: pageNo, pageSize: size, from, to }) {
 }
 
 async function loadLookups() {
-  if (hasCap('tenant.read')) {
-    try { tenants.value = (await api.listTenants()).items || [] } catch { tenants.value = [] }
+  // The filter box searches. A tenant account only needs its own name, looked up
+  // by id, not the whole table.
+  if (session.data_scope?.type === 'tenant' && session.data_scope.tenant_id && hasCap('tenant.read')) {
+    try {
+      const data = await api.listTenants({ page: 1, page_size: 20, q: String(session.data_scope.tenant_id) })
+      const id = session.data_scope.tenant_id
+      tenants.value = (data?.items || []).filter((t) => String(t.id) === String(id))
+    } catch { tenants.value = [] }
   }
   if (hasCap('channel.read')) {
     try { channels.value = (await api.listChannels()).items || [] } catch { channels.value = [] }

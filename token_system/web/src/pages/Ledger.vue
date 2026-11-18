@@ -482,9 +482,6 @@ function goPage(p) {
 
 onMounted(async () => {
   if (route.query.request_id) filters.request_id = String(route.query.request_id)
-  if (hasCap('tenant.read')) {
-    try { tenants.value = (await api.listTenants()).items || [] } catch { tenants.value = [] }
-  }
   await refresh()
 })
 </script>

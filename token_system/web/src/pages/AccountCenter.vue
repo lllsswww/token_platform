@@ -651,9 +651,6 @@ function inviteError(e) {
 
 async function load() {
   const jobs = []
-  if (hasCap('tenant.read')) {
-    jobs.push(api.listTenants().then((d) => { tenants.value = d.items || [] }).catch(() => { tenants.value = [] }))
-  }
   if (hasCap('token.read')) {
     jobs.push(api.listTokens('active').then((d) => { tokens.value = d.items || [] }).catch(() => { tokens.value = [] }))
   }
@@ -675,7 +672,6 @@ async function load() {
 
 function onQuotaScopeChange() {
   quotaForm.scope_id = 0
-  if (quotaForm.scope === 'tenant' && tenants.value[0]) quotaForm.scope_id = tenants.value[0].id
   if (quotaForm.scope === 'token' && tokens.value[0]) quotaForm.scope_id = tokens.value[0].id
 }
 function startQuotaCreate() {
@@ -739,11 +735,9 @@ async function removeQuota(item) {
 
 function onBudgetScopeChange() {
   budgetForm.scope_id = 0
-  if (budgetForm.scope === 'tenant' && tenants.value[0]) budgetForm.scope_id = tenants.value[0].id
   if (budgetForm.scope === 'token' && tokens.value[0]) budgetForm.scope_id = tokens.value[0].id
   if (budgetForm.scope === 'member' && members.value[0]) budgetForm.scope_id = members.value[0].user_id || members.value[0].id
   if (portal.value) budgetForm.tenant_id = session.data_scope?.tenant_id || 0
-  else if (tenants.value[0]) budgetForm.tenant_id = tenants.value[0].id
 }
 function startBudgetCreate() {
   quotaEditing.value = false

@@ -33,9 +33,6 @@ export function useCatalogCheckout(data, { onPlaced } = {}) {
     preview.value = []
     previewError.value = ''
     previewLoading.value = true
-    if (data.canPickTenant && !tenant.value && data.tenants[0]) {
-      tenant.value = String(data.tenants[0].id)
-    }
     try {
       const res = await api.previewPlan(query)
       preview.value = res.items || []

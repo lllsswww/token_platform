@@ -20,10 +20,10 @@ import Metering from './Metering.vue'
 import Provisioning from './Provisioning.vue'
 import Resources from './Resources.vue'
 
-// The CSV export panel on seven pages. Each page's export must send the chosen
-// days to ITS list endpoint (as RFC 3339, end day included) together with the
-// filters that page has, page the answer 100 rows at a time, and put every row
-// of every page into the file, with the date in the file name.
+// The CSV export panel on the six lists that now ask the server for the whole
+// file. "导出全部 / 区间" posts {kind, filters} and does not walk the list in
+// the browser. The filters are the page's, with the panel's days (RFC 3339,
+// end day included) replacing the page's own window when the panel has dates.
 const local = (y, m, d) => new Date(y, m - 1, d, 0, 0, 0)
 const FROM = local(2026, 11, 4).toISOString()
 const TO = local(2026, 11, 6).toISOString() // the end date 11-05 is included, `to` is exclusive
@@ -33,6 +33,9 @@ beforeEach(() => {
   downloads.length = 0
   for (const k of Object.keys(mocks)) delete mocks[k]
   applyIdentity({ user: { id: 1, name: 'ops' }, capabilities: ['tenant.read', 'iam.read', 'audit.read', 'provisioning.read', 'bill.write', 'channel.read'], data_scope: { type: 'platform' } })
+  mocks.createExport = vi.fn(async () => ({ id: 9, status: 'succeeded', row_count: 0 }))
+  mocks.getExport = vi.fn()
+  mocks.downloadExport = vi.fn(async () => {})
 })
 afterEach(() => {
   wrapper?.unmount()
@@ -70,22 +73,27 @@ function serveQuery(all) {
   })
 }
 const query = (fn, i = -1) => new URLSearchParams(fn.mock.calls.at(i)[0])
+function posted() {
+  expect(mocks.createExport).toHaveBeenCalledTimes(1)
+  expect(mocks.downloadExport).toHaveBeenCalledWith(9)
+  expect(downloads).toHaveLength(0)
+  return mocks.createExport.mock.calls[0][0]
+}
 
 describe('Tenants', () => {
-  it('walks the tenant list for the days and exports all of it', async () => {
+  it('asks the server for every tenant in the window', async () => {
     const all = rowsOf(230, (i) => ({ id: i, name: `t-${i}`, status: 'active', billing_cycle: 'monthly', metering_window: 'hourly', settlement_currency: 'CNY', created_at: '2026-11-04T08:00:00Z' }))
     mocks.listTenants = vi.fn(async (p) => serveObject(all)(p))
     await mountPage(Tenants)
     mocks.listTenants.mockClear()
 
     await exportDays()
-    const calls = mocks.listTenants.mock.calls.map((c) => c[0])
-    expect(calls.map((c) => c.page)).toEqual([1, 2, 3])
-    expect(calls.every((c) => c.page_size === 100 && c.from === FROM && c.to === TO)).toBe(true)
-    expect(downloads).toHaveLength(1)
-    expect(downloads[0].base).toBe('租户_2026-11-04至2026-11-05')
-    expect(downloads[0].rows).toHaveLength(230)
-    expect(downloads[0].columns.map((c) => c.title)).toContain('创建时间')
+    expect(mocks.listTenants).not.toHaveBeenCalled()
+    const body = posted()
+    expect(body.kind).toBe('tenant')
+    expect(body.filters).toMatchObject({ from: FROM, to: TO })
+    expect(body.filters.page).toBeUndefined()
+    expect(body.filters.page_size).toBeUndefined()
   })
 
   it('keeps the search the table has', async () => {
@@ -96,7 +104,8 @@ describe('Tenants', () => {
     await flushPromises()
     mocks.listTenants.mockClear()
     await exportDays()
-    expect(mocks.listTenants.mock.calls[0][0]).toMatchObject({ q: 'acme', page: 1, page_size: 100, from: FROM, to: TO })
+    expect(mocks.listTenants).not.toHaveBeenCalled()
+    expect(posted().filters).toMatchObject({ q: 'acme', from: FROM, to: TO })
   })
 
   it('does not disturb the table it sits on', async () => {
@@ -118,12 +127,11 @@ describe('ReconTickets', () => {
     mocks.listReconTickets.mockClear()
 
     await exportDays()
-    const calls = mocks.listReconTickets.mock.calls.map((c) => c[0])
-    expect(calls.map((c) => c.page)).toEqual([1, 2])
-    expect(calls[0]).toMatchObject({ status: 'open', page_size: 100, from: FROM, to: TO })
-    expect(downloads[0].base).toBe('对账工单_2026-11-04至2026-11-05')
-    expect(downloads[0].rows).toHaveLength(150)
-    expect(downloads[0].columns.map((c) => c.title)).toContain('创建时间')
+    expect(mocks.listReconTickets).not.toHaveBeenCalled()
+    const body = posted()
+    expect(body.kind).toBe('recon_ticket')
+    expect(body.filters).toMatchObject({ status: 'open', from: FROM, to: TO })
+    expect(body.filters.page).toBeUndefined()
   })
 
   it('follows the status select', async () => {
@@ -132,7 +140,8 @@ describe('ReconTickets', () => {
     await $('[data-filter-status]').setValue('closed')
     mocks.listReconTickets.mockClear()
     await exportDays()
-    expect(mocks.listReconTickets.mock.calls[0][0].status).toBe('closed')
+    expect(mocks.listReconTickets).not.toHaveBeenCalled()
+    expect(posted().filters.status).toBe('closed')
   })
 })
 
@@ -149,17 +158,10 @@ describe('Audit', () => {
     mocks.listAudit.mockClear()
 
     await exportDays()
-    expect(mocks.listAudit).toHaveBeenCalledTimes(3)
-    for (const [i, call] of mocks.listAudit.mock.calls.entries()) {
-      const q = new URLSearchParams(call[0])
-      expect(q.get('page')).toBe(String(i + 1))
-      expect(q.get('page_size')).toBe('100')
-      expect(q.get('actor_user_id')).toBe('5')
-      expect(q.get('from')).toBe(FROM)
-      expect(q.get('to')).toBe(TO)
-    }
-    expect(downloads[0].base).toBe('审计_2026-11-04至2026-11-05')
-    expect(downloads[0].rows).toHaveLength(205)
+    expect(mocks.listAudit).not.toHaveBeenCalled()
+    const body = posted()
+    expect(body.kind).toBe('audit')
+    expect(body.filters).toMatchObject({ actor_user_id: '5', from: FROM, to: TO })
   })
 
   it('without days sends no window', async () => {
@@ -167,10 +169,10 @@ describe('Audit', () => {
     await mountPage(Audit)
     mocks.listAudit.mockClear()
     await exportDays('', '')
-    const q = query(mocks.listAudit)
-    expect(q.has('from')).toBe(false)
-    expect(q.has('to')).toBe(false)
-    expect(downloads[0].base).toBe('审计')
+    expect(mocks.listAudit).not.toHaveBeenCalled()
+    const filters = posted().filters
+    expect(filters.from).toBeUndefined()
+    expect(filters.to).toBeUndefined()
   })
 
   it('the page itself still loads 20 rows without a window', async () => {
@@ -196,16 +198,12 @@ describe('Metering', () => {
     mocks.listMeteringRecords.mockClear()
 
     await exportDays()
-    expect(mocks.listMeteringRecords).toHaveBeenCalledTimes(2)
-    for (const call of mocks.listMeteringRecords.mock.calls) {
-      const q = new URLSearchParams(call[0])
-      expect(q.get('model')).toBe('gpt-4')
-      expect(q.get('page_size')).toBe('100')
-      expect(q.getAll('from')).toEqual([FROM]) // the panel's, not also the page's
-      expect(q.getAll('to')).toEqual([TO])
-    }
-    expect(downloads[0].base).toBe('计量_2026-11-04至2026-11-05')
-    expect(downloads[0].rows).toHaveLength(120)
+    expect(mocks.listMeteringRecords).not.toHaveBeenCalled()
+    const filters = posted().filters
+    expect(posted().kind).toBe('metering')
+    expect(filters.model).toBe('gpt-4')
+    expect(filters.from).toBe(FROM)
+    expect(filters.to).toBe(TO)
   })
 
   it('with no days in the panel the page own 开始 / 结束 filter applies', async () => {
@@ -216,11 +214,10 @@ describe('Metering', () => {
     mocks.listMeteringRecords.mockClear()
 
     await exportDays('', '')
-    const q = query(mocks.listMeteringRecords, 0)
-    expect(q.get('from')).toBe(pageQuery.get('from'))
-    expect(q.get('to')).toBe(pageQuery.get('to'))
-    expect(q.get('page_size')).toBe('100')
-    expect(downloads[0].base).toBe('计量')
+    expect(mocks.listMeteringRecords).not.toHaveBeenCalled()
+    const filters = posted().filters
+    expect(filters.from).toBe(pageQuery.get('from'))
+    expect(filters.to).toBe(pageQuery.get('to'))
   })
 
   it('a panel with only a start day drops the page end filter instead of mixing the two', async () => {
@@ -229,9 +226,9 @@ describe('Metering', () => {
     expect(query(mocks.listMeteringRecords).get('to')).toBeTruthy() // the page has an end
     mocks.listMeteringRecords.mockClear()
     await exportDays('2026-11-04', '')
-    const q = query(mocks.listMeteringRecords, 0)
-    expect(q.get('from')).toBe(FROM)
-    expect(q.has('to')).toBe(false)
+    const filters = posted().filters
+    expect(filters.from).toBe(FROM)
+    expect(filters.to).toBeUndefined()
   })
 
   it('the table keeps page_size 20', async () => {
@@ -262,17 +259,12 @@ describe('Provisioning', () => {
     mocks.listProvisioning.mockClear()
 
     await exportDays()
-    expect(mocks.listProvisioning).toHaveBeenCalledTimes(2)
-    for (const call of mocks.listProvisioning.mock.calls) {
-      const q = new URLSearchParams(call[0])
-      expect(q.get('status')).toBe('FAILED')
-      expect(q.get('page_size')).toBe('100')
-      expect(q.getAll('from')).toEqual([FROM])
-      expect(q.getAll('to')).toEqual([TO])
-    }
-    expect(downloads[0].base).toBe('开通任务_2026-11-04至2026-11-05')
-    expect(downloads[0].rows).toHaveLength(130)
-    expect(downloads[0].columns.map((c) => c.title)).toContain('创建时间')
+    expect(mocks.listProvisioning).not.toHaveBeenCalled()
+    const body = posted()
+    expect(body.kind).toBe('provisioning')
+    expect(body.filters.status).toBe('FAILED')
+    expect(body.filters.from).toBe(FROM)
+    expect(body.filters.to).toBe(TO)
   })
 
   it('without panel dates the page own 创建于 dates apply', async () => {
@@ -284,9 +276,9 @@ describe('Provisioning', () => {
     mocks.listProvisioning.mockClear()
 
     await exportDays('', '')
-    const q = query(mocks.listProvisioning, 0)
-    expect(q.get('from')).toBe(local(2026, 1, 1).toISOString())
-    expect(q.get('to')).toBe(local(2026, 2, 1).toISOString())
+    const filters = posted().filters
+    expect(filters.from).toBe(local(2026, 1, 1).toISOString())
+    expect(filters.to).toBe(local(2026, 2, 1).toISOString())
   })
 
   it('a panel with only an end day drops the page start filter instead of mixing the two', async () => {
@@ -297,9 +289,9 @@ describe('Provisioning', () => {
     expect(query(mocks.listProvisioning).get('from')).toBeTruthy()
     mocks.listProvisioning.mockClear()
     await exportDays('', '2026-11-05')
-    const q = query(mocks.listProvisioning, 0)
-    expect(q.has('from')).toBe(false)
-    expect(q.get('to')).toBe(TO)
+    const filters = posted().filters
+    expect(filters.from).toBeUndefined()
+    expect(filters.to).toBe(TO)
   })
 
   it('exports the filter that is applied, not one only typed into the form', async () => {
@@ -307,7 +299,7 @@ describe('Provisioning', () => {
     await $('[data-status-chip="ACTIVE"]').trigger('click') // typed, not applied
     mocks.listProvisioning.mockClear()
     await exportDays()
-    expect(query(mocks.listProvisioning, 0).has('status')).toBe(false)
+    expect(posted().filters.status).toBeUndefined()
   })
 })
 
@@ -324,18 +316,13 @@ describe('Resources', () => {
     mocks.listResources.mockClear()
 
     await exportDays()
-    expect(mocks.listResources).toHaveBeenCalledTimes(3)
-    for (const [i, call] of mocks.listResources.mock.calls.entries()) {
-      const q = new URLSearchParams(call[0])
-      expect(q.get('page')).toBe(String(i + 1))
-      expect(q.get('page_size')).toBe('100')
-      expect(q.get('status')).toBe('RUNNING') // the page default
-      expect(q.get('from')).toBe(FROM)
-      expect(q.get('to')).toBe(TO)
-    }
-    expect(downloads[0].base).toBe('资源_2026-11-04至2026-11-05')
-    expect(downloads[0].rows).toHaveLength(250)
-    expect(downloads[0].columns.map((c) => c.title)).toContain('创建时间')
+    expect(mocks.listResources).not.toHaveBeenCalled()
+    const body = posted()
+    expect(body.kind).toBe('resource')
+    expect(body.filters.status).toBe('RUNNING')
+    expect(body.filters.from).toBe(FROM)
+    expect(body.filters.to).toBe(TO)
+    expect(body.filters.page).toBeUndefined()
   })
 
   it('follows the status select of the page', async () => {
@@ -344,7 +331,7 @@ describe('Resources', () => {
     await wrapper.findAll('select')[1].setValue('')
     mocks.listResources.mockClear()
     await exportDays()
-    const exportCall = mocks.listResources.mock.calls.find((c) => new URLSearchParams(c[0]).has('page'))
-    expect(new URLSearchParams(exportCall[0]).has('status')).toBe(false)
+    expect(mocks.listResources).not.toHaveBeenCalled()
+    expect(posted().filters.status).toBeUndefined()
   })
 })

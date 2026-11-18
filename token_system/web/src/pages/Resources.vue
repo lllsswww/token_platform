@@ -24,7 +24,7 @@
         </select>
       </label>
       <router-link class="usage-link" to="/provisioning">开通任务</router-link>
-      <CsvExportButton filename="资源" :columns="exportColumns" :rows="items" :fetch-page="fetchExportPage" />
+      <CsvExportButton filename="资源" :columns="exportColumns" :rows="items" :fetch-page="fetchExportPage" async-kind="resource" :export-filters="exportFilters" />
     </div>
     <div v-if="!items.length" class="empty-board" style="padding:28px 8px;">
       <p class="lead">{{ statusFilter === 'RUNNING' ? '没有运行中的资源。已释放的实例在状态下拉里选「已释放」或「全部」。' : '还没有资源。先到商品广场下单 GPU 或 Token 能力，支付后会自动出现在这里。' }}</p>
@@ -112,6 +112,16 @@ function resourceQuery() {
   if (typeFilter.value) q.set('resource_type', typeFilter.value)
   if (statusFilter.value) q.set('status', statusFilter.value)
   return q
+}
+
+// Full export of the type and status on screen, plus the panel's dates.
+function exportFilters(win) {
+  const query = {}
+  if (typeFilter.value) query.resource_type = typeFilter.value
+  if (statusFilter.value) query.status = statusFilter.value
+  if (win.from) query.from = win.from
+  if (win.to) query.to = win.to
+  return query
 }
 
 // One page of the CSV export: the type and status filters of the page, the

@@ -169,6 +169,47 @@ const listPath = (path, params) => {
   return qs ? `${path}?${qs}` : path
 }
 
+function fileNameFromDisposition(header) {
+  const raw = String(header || '')
+  const star = /filename\*=UTF-8''([^;]+)/i.exec(raw)
+  if (star) {
+    try {
+      return decodeURIComponent(star[1])
+    } catch {
+      return ''
+    }
+  }
+  const plain = /filename="([^"]+)"/.exec(raw)
+  return plain ? plain[1] : ''
+}
+
+// The CSV is a file, so this does not go through request() (that always parses JSON).
+async function saveExportFile(id) {
+  const res = await fetch(`/api/v1/exports/${id}/file`, { credentials: 'include' })
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}))
+    const msg = typeof data.error === 'string' ? data.error : '下载失败'
+    const err = new Error(msg)
+    err.status = res.status
+    err.code = typeof data.code === 'string' ? data.code : ''
+    err.request_id = typeof data.request_id === 'string' ? data.request_id : ''
+    if (res.status === 401 || data.code === 'ACCOUNT_DISABLED' || data.code === 'MEMBER_PENDING') {
+      window.dispatchEvent(new CustomEvent('cp:unauthorized', { detail: data.code || '' }))
+    }
+    throw err
+  }
+  const blob = await res.blob()
+  const name = fileNameFromDisposition(res.headers.get('Content-Disposition')) || `export-${id}.csv`
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = name
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 1500)
+}
+
 export const api = {
   login: (body) => request('/api/v1/auth/login', { method: 'POST', body: JSON.stringify(body) }),
   register: (body) => request('/api/v1/auth/register', { method: 'POST', body: JSON.stringify(body) }),
@@ -425,7 +466,11 @@ export const api = {
   health: () => request('/api/v1/health'),
   getTrace: (id) => request(`/api/v1/traces/${encodeURIComponent(id)}`),
   listAlerts: () => request('/api/v1/alerts'),
+  silenceAlert: (body) => request('/api/v1/alerts/silence', { method: 'POST', body: JSON.stringify(body) }),
   listAudit: (qs) => request(`/api/v1/audit${qs ? '?' + qs : ''}`),
+  createExport: (body) => request('/api/v1/exports', { method: 'POST', body: JSON.stringify(body || {}) }),
+  getExport: (id) => request(`/api/v1/exports/${id}`),
+  downloadExport: (id) => saveExportFile(id),
   listNotifications: (qs) => request(`/api/v1/notifications${qs ? '?' + qs : ''}`),
   readNotification: (id) => request(`/api/v1/notifications/${id}/read`, { method: 'POST', body: '{}' }),
   readAllNotifications: () => request('/api/v1/notifications/read-all', { method: 'POST', body: '{}' }),

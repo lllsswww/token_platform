@@ -18,6 +18,7 @@ import (
 	"token_system/internal/auth"
 	"token_system/internal/billing"
 	"token_system/internal/catalog"
+	"token_system/internal/clustertask"
 	"token_system/internal/compute"
 	"token_system/internal/notify"
 	"token_system/internal/objectstore"
@@ -34,39 +35,42 @@ import (
 )
 
 type Server struct {
-	Store                *store.Store
-	Sealer               secret.Sealer
-	Resolver             secret.Resolver
-	WebDist              string
-	Tokens               *tokenstore.Invalidator
-	Auth                 auth.Provider
-	Sessions             auth.SessionStore
-	PublicBase           string
+	Store      *store.Store
+	Sealer     secret.Sealer
+	Resolver   secret.Resolver
+	WebDist    string
+	Tokens     *tokenstore.Invalidator
+	Auth       auth.Provider
+	Sessions   auth.SessionStore
+	PublicBase string
 	// AllowedOrigins is the CORS and write-request origin whitelist
 	// (CP_ALLOWED_ORIGINS). nil means DefaultAllowedOrigins (local Vite dev);
 	// an empty non-nil slice allows no cross-origin caller at all.
 	AllowedOrigins []string
-	TestIdP              *auth.TestIdP
-	Redis                *redis.Client
-	LimitCombine         string
-	Routing              routing.Book
-	RouteSelector        string
-	KafkaBrokers         []string
-	KafkaTopic           string
-	KafkaGroup           string
-	Producer             usage.Emitter
-	Billing              *billing.Client
-	Compute              *compute.Client
-	AI                   *ai.Client
-	Objects              objectstore.Store
-	Signer               objectstore.Signer
-	Catalog              *catalog.Service
-	Observe              observe.Bus
-	Alerts               *observe.Alerts
-	Tracer               *observe.Tracer
-	KafkaLagAlert        int64
-	AlertRules           AlertThresholds // resource-side alert limits; zero fields use DefaultAlertThresholds
-	NodeGPU              bool            // GPU_ALLOCATION=node: the inventory summary counts GPUs per node, net of the platform's own instances
+	TestIdP        *auth.TestIdP
+	Redis          *redis.Client
+	LimitCombine   string
+	Routing        routing.Book
+	RouteSelector  string
+	KafkaBrokers   []string
+	KafkaTopic     string
+	KafkaGroup     string
+	Producer       usage.Emitter
+	Billing        *billing.Client
+	Compute        *compute.Client
+	AI             *ai.Client
+	Objects        objectstore.Store
+	Signer         objectstore.Signer
+	Catalog        *catalog.Service
+	Observe        observe.Bus
+	Alerts         *observe.Alerts
+	Tracer         *observe.Tracer
+	KafkaLagAlert  int64
+	AlertRules     AlertThresholds // resource-side alert limits; zero fields use DefaultAlertThresholds
+	NodeGPU        bool            // GPU_ALLOCATION=node: the inventory summary counts GPUs per node, net of the platform's own instances
+	// Agents is the cluster task queue. Nil answers 503 on /agent/v1 and
+	// leaves every order path unchanged. The queue is not wired into provisioning.
+	Agents               clustertask.Book
 	FailPolicy           string
 	RotateGrace          time.Duration
 	PendingAllowed       bool
@@ -102,6 +106,25 @@ type Server struct {
 	resourceCache resourceAlertCache
 	// resourceGather replaces the database reads of the resource rules (tests only).
 	resourceGather func(ctx context.Context) resourceFacts
+
+	// alertStates replaces Store for alert_state (tests only). Nil uses Store.
+	alertStates alertStateDB
+	// alertNotify replaces the log line that pages an alert (tests only).
+	alertNotify func(observe.Alert, store.AlertState)
+	// alertNotifyRepeat is how soon a still-firing alert pages again.
+	// Zero (the default) pages once per episode. Tests set a short duration
+	// to prove silence suppresses that repeat.
+	alertNotifyRepeat time.Duration
+	alertMu           sync.Mutex
+
+	// exportKick wakes the CSV worker. Nil until the first kick or RunExports.
+	exportKick chan struct{}
+	exportOnce sync.Once
+
+	// ProvisionSSEInterval is how often an open console stream looks for job
+	// changes. Zero uses DefaultProvisionSSEInterval (1s). Negative disables
+	// the stream (404 SSE_DISABLED); the page keeps its 8s poll.
+	ProvisionSSEInterval time.Duration
 
 	// usageCache holds GET /usage/summary responses for a short time.
 	usageCache     *usageSummaryStore
@@ -139,6 +162,7 @@ func (s *Server) Engine() *gin.Engine {
 	if s.TestIdP != nil {
 		s.TestIdP.Mount(r.Group("/internal/oidc-test"))
 	}
+	s.mountAgent(r)
 
 	api := r.Group("/api/v1")
 	s.mountPublicAPI(api)
@@ -388,6 +412,7 @@ func (s *Server) Engine() *gin.Engine {
 
 		priv.GET("/provisioning", s.requireCap("provisioning.read"), s.listProvisioning)
 		priv.GET("/provisioning/stats", s.requireCap("provisioning.read"), s.provisioningStats)
+		priv.GET("/provisioning/events", s.requireCap("provisioning.read"), s.provisioningEvents)
 		priv.GET("/provisioning/:id", s.requireCap("provisioning.read"), s.getProvisioning)
 		priv.POST("/provisioning/:id/retry", s.requireCap("provisioning.retry"), s.requirePlatformAudience(), s.retryProvisioning)
 		priv.POST("/provisioning/:id/release", s.requireCap("provisioning.release"), s.requireTenantAudience(), s.releaseProvisioning)
@@ -424,7 +449,11 @@ func (s *Server) Engine() *gin.Engine {
 		priv.GET("/health", s.requireCap("health.read"), s.getHealth)
 		priv.GET("/traces/:request_id", s.requireCap("trace.read"), s.getTrace)
 		priv.GET("/alerts", s.requireCap("alert.read"), s.listAlerts)
+		priv.POST("/alerts/silence", s.requireCap("alert.write"), s.requirePlatformAudience(), s.silenceAlert)
 		priv.GET("/audit", s.requireCap("audit.read"), s.listAudit)
+		priv.POST("/exports", s.createExport)
+		priv.GET("/exports/:id/file", s.downloadExport)
+		priv.GET("/exports/:id", s.getExport)
 		priv.GET("/notifications", s.requireAny("notify.read", "notify.admin.read"), s.listNotifications)
 		priv.POST("/notifications/read-all", s.requireCap("notify.read"), s.requireTenantAudience(), s.readAllNotifications)
 		priv.POST("/notifications/:id/read", s.requireCap("notify.read"), s.requireTenantAudience(), s.readNotification)

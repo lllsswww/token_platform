@@ -29,7 +29,7 @@
       <div class="filter-actions">
         <button class="btn" type="submit" :disabled="loading">筛选</button>
         <button class="btn secondary" type="button" @click="reset">重置</button>
-        <CsvExportButton filename="审计" :columns="exportColumns" :rows="items" :fetch-page="fetchExportPage" date-label="操作时间" />
+        <CsvExportButton filename="审计" :columns="exportColumns" :rows="items" :fetch-page="fetchExportPage" async-kind="audit" :export-filters="exportFilters" date-label="操作时间" />
       </div>
     </form>
     <div v-if="error" class="alert err">{{ error }}</div>
@@ -126,6 +126,16 @@ function auditQuery(pageNo, size, from, to) {
   if (from) q.set('from', from)
   if (to) q.set('to', to)
   return q.toString()
+}
+
+// Full export: the same operator and action, plus the panel's dates.
+function exportFilters(win) {
+  const query = {}
+  if (filters.value.actor_user_id) query.actor_user_id = String(filters.value.actor_user_id)
+  if (filters.value.action) query.action = filters.value.action
+  if (win.from) query.from = win.from
+  if (win.to) query.to = win.to
+  return query
 }
 
 // one page of the CSV export: the same operator and action filters, the chosen dates

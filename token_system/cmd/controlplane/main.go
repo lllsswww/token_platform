@@ -12,6 +12,7 @@ import (
 	"token_system/internal/auth"
 	"token_system/internal/billing"
 	"token_system/internal/catalog"
+	"token_system/internal/clustertask"
 	"token_system/internal/compute"
 	"token_system/internal/controlplane"
 	"token_system/internal/inventory"
@@ -170,35 +171,36 @@ func main() {
 	tracer := &observe.Tracer{RDB: rdb, TTL: observe.TraceTTL}
 
 	srv := &controlplane.Server{
-		Store:                st,
-		Sealer:               sealer,
-		Resolver:             sealer,
-		WebDist:              cfg.WebDist,
-		Tokens:               tokenstore.NewInvalidator(cache),
-		Auth:                 authSvc,
-		Sessions:             sessions,
-		PublicBase:           cfg.AuthPublicBase,
-		AllowedOrigins:       controlplane.ParseAllowedOrigins(cfg.CPAllowedOrigins),
-		TestIdP:              testIdP,
-		Redis:                rdb,
-		LimitCombine:         cfg.LimitCombine,
-		Routing:              routeBook,
-		RouteSelector:        cfg.RouteSelector,
-		KafkaBrokers:         kafkaBrokers,
-		KafkaTopic:           cfg.KafkaTopic,
-		KafkaGroup:           cfg.KafkaGroup,
-		Producer:             producer,
-		Billing:              billCLI,
-		Compute:              compute.NewClient(cfg.ComputeURL),
-		AI:                   ai.NewClient(httpBase(cfg.AIHTTPAddr)),
-		Objects:              openControlObjects(cfg),
-		Signer:               objectstore.Signer{Secret: []byte(cfg.LocalSecretKey)},
-		Catalog:              cat,
-		Observe:              bus,
-		Alerts:               alerts,
-		Tracer:               tracer,
-		KafkaLagAlert:        cfg.KafkaLagAlert,
-		NodeGPU:              cfg.GPUAllocation == "node",
+		Store:          st,
+		Sealer:         sealer,
+		Resolver:       sealer,
+		WebDist:        cfg.WebDist,
+		Tokens:         tokenstore.NewInvalidator(cache),
+		Auth:           authSvc,
+		Sessions:       sessions,
+		PublicBase:     cfg.AuthPublicBase,
+		AllowedOrigins: controlplane.ParseAllowedOrigins(cfg.CPAllowedOrigins),
+		TestIdP:        testIdP,
+		Redis:          rdb,
+		LimitCombine:   cfg.LimitCombine,
+		Routing:        routeBook,
+		RouteSelector:  cfg.RouteSelector,
+		KafkaBrokers:   kafkaBrokers,
+		KafkaTopic:     cfg.KafkaTopic,
+		KafkaGroup:     cfg.KafkaGroup,
+		Producer:       producer,
+		Billing:        billCLI,
+		Compute:        compute.NewClient(cfg.ComputeURL),
+		AI:             ai.NewClient(httpBase(cfg.AIHTTPAddr)),
+		Objects:        openControlObjects(cfg),
+		Signer:         objectstore.Signer{Secret: []byte(cfg.LocalSecretKey)},
+		Catalog:        cat,
+		Observe:        bus,
+		Alerts:         alerts,
+		Tracer:         tracer,
+		KafkaLagAlert:  cfg.KafkaLagAlert,
+		NodeGPU:        cfg.GPUAllocation == "node",
+		Agents:         clustertask.NewSQL(st.DB),
 		AlertRules: controlplane.AlertThresholds{
 			ProvisioningStuck: cfg.AlertProvisioningStuck,
 			CapacityPct:       cfg.CapacityAlertPct,
@@ -221,13 +223,25 @@ func main() {
 		Notes:                notes,
 		ReauthTTL:            cfg.ReauthTTL,
 		ReauthEnforce:        cfg.ReauthEnforce,
+		ProvisionSSEInterval: controlplane.ParseProvisionSSEInterval(cfg.ProvisionSSEInterval),
 	}
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
 	go notes.Run(ctx, rdb)
 	go srv.RunObserve(ctx)
+	go srv.RunExports(ctx)
 	log.Printf("notify: inbox worker feishu=%t", cfg.NotifyFeishuURL != "")
 	log.Printf("control plane listening on %s combine=%s selector=%s kafka=%v fail_policy=%s", cfg.ControlPlaneAddr, cfg.LimitCombine, cfg.RouteSelector, kafkaBrokers, cfg.RedisFailPolicy)
+	log.Printf("cluster agent gateway on /agent/v1 (bearer token; mTLS is not enabled)")
+	sseEvery := srv.ProvisionSSEInterval
+	if sseEvery == 0 {
+		sseEvery = controlplane.DefaultProvisionSSEInterval
+	}
+	if sseEvery < 0 {
+		log.Printf("provisioning events: disabled (PROVISION_SSE_INTERVAL=0); the console keeps polling")
+	} else {
+		log.Printf("provisioning events: every %s", sseEvery)
+	}
 	if err := http.ListenAndServe(cfg.ControlPlaneAddr, srv.Engine()); err != nil {
 		log.Fatal(err)
 	}

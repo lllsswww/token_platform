@@ -79,6 +79,7 @@ var capabilityCatalog = []capSeed{
 	{"health.read", "查看健康总览", "observe"},
 	{"trace.read", "查看请求排查", "observe"},
 	{"alert.read", "查看告警", "observe"},
+	{"alert.write", "静默告警", "observe"},
 	{"notify.read", "查看站内信", "notify"},
 	{"notify.write", "管理通知订阅", "notify"},
 	{"notify.admin.read", "查看通知投递", "notify"},
@@ -175,7 +176,7 @@ func operatorCodes() []string {
 func opsCodes() []string {
 	return []string{
 		"channel.read", "route.read", "channel.health.read", "tenant.read", "token.read", "usage.read", "metering.read",
-		"ratelimit.read", "quota.read", "validate.read", "safety.read", "health.read", "trace.read", "alert.read", "audit.read",
+		"ratelimit.read", "quota.read", "validate.read", "safety.read", "health.read", "trace.read", "alert.read", "alert.write", "audit.read",
 		"compute.pool.read", "compute.instance.read", "provisioning.read", "tool.read",
 		"route.weight.write", "metering.replay", "token.write", "token.revoke", "provisioning.retry", "compute.instance.write",
 		"notify.admin.read",
@@ -319,6 +320,7 @@ func surfaceRevokes() [][2]string {
 		"payment.refund", "tenant.write", "price.read",
 		"ratelimit.write", "quota.write", "validate.write", "safety.write",
 		"tool.write", "provisioning.retry", "hold.read", "resource.force_release",
+		"alert.write",
 	}
 	adminExtra := []string{"tenant.read", "ratelimit.read", "validate.read", "safety.read"}
 	userExtra := []string{

@@ -221,6 +221,8 @@ func TestCallbacksAreExemptFromOriginCheck(t *testing.T) {
 		"/api/v1/kyc/face/callback",
 		"/api/v1/payments/callback",
 		"/api/v1/payments/callback/alipay",
+		"/agent/v1/heartbeat",
+		"/agent/v1/tasks/claim",
 	} {
 		w := do(r, http.MethodPost, p, `{}`, withHeader("Origin", "https://idp.example"))
 		if w.Code == http.StatusForbidden && strings.Contains(w.Body.String(), "CSRF_ORIGIN_DENIED") {
@@ -231,6 +233,10 @@ func TestCallbacksAreExemptFromOriginCheck(t *testing.T) {
 	w := do(r, http.MethodPost, "/api/v1/payments/callbackx", `{}`, withHeader("Origin", "https://idp.example"))
 	if w.Code != http.StatusForbidden {
 		t.Fatalf("look-alike path status=%d", w.Code)
+	}
+	w = do(r, http.MethodPost, "/agent/v1x", `{}`, withHeader("Origin", "https://idp.example"))
+	if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "CSRF_ORIGIN_DENIED") {
+		t.Fatalf("agent look-alike status=%d %s", w.Code, w.Body.String())
 	}
 }
 

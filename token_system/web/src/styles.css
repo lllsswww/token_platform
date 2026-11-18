@@ -2278,6 +2278,7 @@ button.sku-card.is-button { width: 100%; text-align: left; cursor: pointer; font
 .alert-list li.tone-warn { border-color: rgba(138, 109, 26, 0.28); background: #f6f0e2; }
 .alert-list li.tone-danger { border-color: rgba(180, 35, 24, 0.22); background: #f8eceb; }
 .alert-head { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; margin-bottom: 0.4rem; }
+.alert-actions { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-top: 0.65rem; }
 .alert-list p { margin: 0 0 0.5rem; }
 
 @media (min-width: 901px) {

@@ -7,6 +7,7 @@
         <TenantSelect v-model="tenantId" :tenants="tenants" required placeholder="选择租户" />
       </label>
     </div>
+    <p v-if="canPickTenant && !tenantId" class="muted">搜索并选择租户后显示出账口径。</p>
   </section>
 
   <section class="hero-row" v-if="guide.tenant">
@@ -34,7 +35,7 @@
     </ul>
   </section>
 
-  <section class="card">
+  <section class="card" v-if="!canPickTenant || tenantId">
     <h2 class="section-label" style="margin-top:0;">计费项</h2>
     <div class="table-wrap">
       <table>
@@ -132,14 +133,7 @@ async function load() {
 watch(tenantId, () => { if (tenantId.value) load().catch((e) => { error.value = e.message }) })
 
 onMounted(async () => {
-  if (canPickTenant) {
-    try {
-      tenants.value = (await api.listTenants()).items || []
-      if (tenants.value[0]) tenantId.value = String(tenants.value[0].id)
-    } catch (e) {
-      error.value = e.message
-    }
-  } else {
+  if (!canPickTenant) {
     await load().catch((e) => { error.value = e.message })
   }
 })

@@ -1,6 +1,6 @@
 <template>
   <button
-    v-if="!fetchPage"
+    v-if="!fetchPage && !asyncKind"
     class="btn secondary btn-sm"
     type="button"
     :disabled="!rows.length"
@@ -33,9 +33,7 @@
       <div class="csv-presets" role="group" aria-label="常用区间">
         <button v-for="p in PRESETS" :key="p.key" class="btn link btn-sm" type="button" :disabled="busy" :data-csv-preset="p.key" @click="pick(p.key)">{{ p.label }}</button>
       </div>
-      <p class="muted tiny" data-csv-hint>
-        含开始日和结束日整天（按本机时间）。两个日期都不选，则导出符合当前筛选的全部记录。一次最多 {{ maxRows.toLocaleString() }} 行。
-      </p>
+      <p class="muted tiny" data-csv-hint>{{ hintText }}</p>
 
       <p v-if="problem" class="danger-text tiny" role="alert" data-csv-problem>{{ problem }}</p>
       <p v-if="progress" class="muted tiny" role="status" data-csv-progress>{{ progress }}</p>
@@ -58,10 +56,17 @@
 
 <script setup>
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { api } from '../api'
 import { downloadCSV } from '../csv-export'
+import { describeError } from '../error-codes'
 import {
-  MAX_EXPORT_ROWS, collectPages, exportBaseName, hasRange as rangeIsSet, presetRange, rangeProblem,
+  MAX_EXPORT_ROWS, collectPages, exportBaseName, hasRange as rangeIsSet, presetRange, rangeProblem, rangeQuery,
 } from '../export-range'
+
+// The server refuses a file bigger than this. It matches exportMaxRows in Go.
+const EXPORT_SERVER_MAX = 100000
+const EXPORT_POLL_MS = 800
+const EXPORT_POLL_LIMIT_MS = 180000
 
 // Two ways to use it:
 //
@@ -73,6 +78,10 @@ import {
 //    to are RFC 3339 and half open), so the file holds every row of the window
 //    under the page's current search and filters, not just the page on screen.
 //    "仅导出当前页" is still there for the rows on screen.
+//  - with `asyncKind`: "导出全部 / 区间" asks the server to build the whole file
+//    (POST /exports, then poll, then download). The current page is still the
+//    rows on screen. Pages that are not one of the six full-list kinds omit
+//    asyncKind and keep walking fetchPage in the browser.
 const props = defineProps({
   filename: { type: String, required: true },
   columns: { type: Array, required: true },
@@ -80,6 +89,8 @@ const props = defineProps({
   fetchPage: { type: Function, default: null },
   dateLabel: { type: String, default: '创建时间' },
   maxRows: { type: Number, default: MAX_EXPORT_ROWS },
+  asyncKind: { type: String, default: '' },
+  exportFilters: { type: Function, default: null },
 })
 
 const PRESETS = [
@@ -102,6 +113,13 @@ let cancelled = false
 
 const problem = computed(() => rangeProblem(range))
 const hasRange = computed(() => rangeIsSet(range))
+const hintText = computed(() => {
+  const dates = '含开始日和结束日整天（按本机时间）。'
+  if (props.asyncKind) {
+    return `${dates}两个日期都不选，则按当前筛选由服务器生成全部匹配行。一次最多 ${EXPORT_SERVER_MAX.toLocaleString()} 行。`
+  }
+  return `${dates}两个日期都不选，则导出符合当前筛选的全部记录。一次最多 ${props.maxRows.toLocaleString()} 行。`
+})
 
 function resetMessages() {
   progress.value = ''
@@ -138,8 +156,61 @@ function cancel() {
   cancelled = true
 }
 
+function wait(ms) {
+  return new Promise((resolve) => { setTimeout(resolve, ms) })
+}
+
+async function exportAsync() {
+  resetMessages()
+  cancelled = false
+  busy.value = true
+  try {
+    const win = rangeQuery(range)
+    const filters = typeof props.exportFilters === 'function' ? props.exportFilters(win) : { ...win }
+    let task = await api.createExport({ kind: props.asyncKind, filters: filters || {} })
+    const started = Date.now()
+    while (task.status === 'pending' || task.status === 'running') {
+      if (cancelled) {
+        notice.value = '已停止等待。任务仍在生成，再次导出会下载同一份文件。'
+        return
+      }
+      if (Date.now() - started > EXPORT_POLL_LIMIT_MS) {
+        notice.value = `任务 ${task.id} 仍在生成，请稍后再点导出。`
+        return
+      }
+      progress.value = '正在服务器上生成全量 CSV…'
+      await wait(EXPORT_POLL_MS)
+      if (cancelled) {
+        notice.value = '已停止等待。任务仍在生成，再次导出会下载同一份文件。'
+        return
+      }
+      task = await api.getExport(task.id)
+    }
+    if (task.status !== 'succeeded') {
+      const d = describeError({ message: task.error || '', code: task.error_code || '' }, '导出失败')
+      error.value = d.hint ? `${d.message} ${d.hint}` : d.message
+      return
+    }
+    await api.downloadExport(task.id)
+    notice.value = `已导出 ${Number(task.row_count || 0).toLocaleString()} 行。`
+  } catch (e) {
+    if (e?.aborted === true || e?.cancelled === true) return
+    const d = describeError(e, '导出失败')
+    if (d.cancelled) return
+    error.value = d.hint ? `${d.message} ${d.hint}` : d.message
+  } finally {
+    busy.value = false
+    progress.value = ''
+  }
+}
+
 async function exportRange() {
-  if (busy.value || problem.value || !props.fetchPage) return
+  if (busy.value || problem.value) return
+  if (props.asyncKind) {
+    await exportAsync()
+    return
+  }
+  if (!props.fetchPage) return
   resetMessages()
   cancelled = false
   busy.value = true

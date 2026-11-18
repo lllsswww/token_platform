@@ -389,9 +389,6 @@ async function loadAccounts() {
 }
 
 onMounted(async () => {
-  if (hasCap('tenant.read')) {
-    try { tenants.value = (await api.listTenants()).items || [] } catch { tenants.value = [] }
-  }
   await Promise.all([reload(), loadAccounts()])
   if (portal.value && hasCap('credit.read')) {
     try { wallets.value = (await api.listCredits()).items || [] } catch { wallets.value = [] }

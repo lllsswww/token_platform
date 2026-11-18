@@ -76,6 +76,9 @@ const lastQuery = () => new URLSearchParams(mocks.listProvisioning.mock.calls.at
 
 beforeEach(() => {
   clearToasts()
+  // The page opens an event stream. Leave it hanging so these tests stay on
+  // the 8s poll; the push tests install their own fetch.
+  vi.stubGlobal('fetch', () => new Promise(() => {}))
   for (const k of Object.keys(mocks)) delete mocks[k]
   all = table()
   mocks.listProvisioning = vi.fn(async (qs) => serve(all, qs))
@@ -91,6 +94,7 @@ afterEach(() => {
   wrapper = null
   clearSession()
   vi.useRealTimers()
+  vi.unstubAllGlobals()
   Object.defineProperty(document, 'hidden', { configurable: true, get: () => false })
 })
 
@@ -650,5 +654,111 @@ describe('tenant session', () => {
     settleConfirm(true)
     await flushPromises()
     expect(mocks.releaseProvisioning).toHaveBeenCalledWith('PRV000')
+  })
+})
+
+describe('status push', () => {
+  beforeEach(() => {
+    platform()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  })
+
+  function installStream() {
+    let push = () => {}
+    const fetchImpl = vi.fn(async (url, opts) => {
+      fetchImpl.url = url
+      fetchImpl.opts = opts
+      return {
+        ok: true,
+        status: 200,
+        body: {
+          getReader() {
+            const pending = []
+            let wait = null
+            push = (text) => {
+              const value = new TextEncoder().encode(text)
+              if (wait) {
+                const resolve = wait
+                wait = null
+                resolve({ value, done: false })
+              } else pending.push(value)
+            }
+            return {
+              read() {
+                if (pending.length) return Promise.resolve({ value: pending.shift(), done: false })
+                return new Promise((resolve) => { wait = resolve })
+              },
+              releaseLock() {},
+            }
+          },
+        },
+      }
+    })
+    fetchImpl.push = (text) => push(text)
+    vi.stubGlobal('fetch', fetchImpl)
+    return fetchImpl
+  }
+
+  const settle = async () => {
+    await flushPromises()
+    await flushPromises()
+  }
+
+  it('updates the row from a job event and does not poll while the stream is up', async () => {
+    all = table(3)
+    all[0].status = 'PROVISIONING'
+    const stream = installStream()
+    await mountPage()
+    await settle()
+    expect(decodeURIComponent(stream.url)).toContain('since=' + all[0].updated_at)
+    expect(stream.opts.credentials).toBe('include')
+    stream.push('event: ready\ndata: {}\n\n')
+    await settle()
+    const list = mocks.listProvisioning.mock.calls.length
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(mocks.listProvisioning.mock.calls.length).toBe(list)
+
+    all[0].status = 'ACTIVE'
+    stream.push('event: job\ndata: {"provisioning_id":"PRV000","status":"ACTIVE","tenant_id":9,"updated_at":"2026-11-18T03:00:00Z"}\n\n')
+    await settle()
+    expect(wrapper.find('[data-job="PRV000"] [data-status]').text()).toBe('已开通')
+    expect(mocks.getProvisioning).toHaveBeenCalledWith('PRV000')
+    expect(mocks.listProvisioning.mock.calls.length).toBe(list)
+    expect(stat('running')).toBe('0')
+  })
+
+  it('polls every 8 seconds when the stream drops and a task is still running', async () => {
+    all = table(3)
+    all[0].status = 'PROVISIONING'
+    const stream = installStream()
+    await mountPage()
+    await settle()
+    stream.push('event: ready\ndata: {}\n\n')
+    await settle()
+    const list = mocks.listProvisioning.mock.calls.length
+    stream.push('event: bye\ndata: {"reason":"error"}\n\n')
+    await settle()
+    await vi.advanceTimersByTimeAsync(8000)
+    await settle()
+    expect(mocks.listProvisioning.mock.calls.length).toBe(list + 1)
+  })
+
+  it('keeps the 8 second poll when the stream is turned off', async () => {
+    all = table(3)
+    all[0].status = 'PROVISIONING'
+    const fetchImpl = vi.fn(async () => ({
+      ok: false,
+      status: 404,
+      json: async () => ({ error: '开通状态推送已关闭', code: 'SSE_DISABLED' }),
+    }))
+    vi.stubGlobal('fetch', fetchImpl)
+    await mountPage()
+    await settle()
+    const list = mocks.listProvisioning.mock.calls.length
+    await vi.advanceTimersByTimeAsync(8000)
+    await settle()
+    expect(mocks.listProvisioning.mock.calls.length).toBe(list + 1)
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
   })
 })
