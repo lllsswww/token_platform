@@ -20,9 +20,6 @@
   <section class="card">
     <div v-if="error" class="alert err">{{ error }}</div>
 
-    <p v-if="portal" class="muted tiny">商品在<router-link to="/catalog">商品广场</router-link>里下单。支付和关闭在这张订单上完成。</p>
-    <p v-else class="muted tiny">这里只核对订单。下单、支付和关闭在客户侧完成。开通状态在<router-link to="/provisioning">开通</router-link>。</p>
-
     <form class="filter-board" @submit.prevent="applyFilters">
       <label>
         开始时间

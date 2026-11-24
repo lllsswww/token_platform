@@ -1,10 +1,5 @@
 <template>
   <section class="card">
-    <p class="lead tight">
-      策略：<strong>{{ selectorLabel }}</strong>。
-      命中按选择器分开计数，不按权重分摊。
-      这里看探活、熔断、进行中连接和平滑延迟。
-    </p>
     <div v-if="error" class="alert err">{{ error }}</div>
     <div v-if="data && !data.redis" class="alert err">Redis 未连接，控制面看不到网关写入的探活结果。网关若也没有 Redis，各实例健康集不会一致。</div>
 
@@ -77,11 +72,6 @@ const selectorNames = [
   ['lowest_latency', '最低延迟'],
   ['cost', '成本'],
 ]
-
-const selectorLabel = computed(() => {
-  const s = data.value?.route_selector
-  return selectorNames.find((pair) => pair[0] === s)?.[1] || '加权轮询'
-})
 
 const hitSummary = computed(() => {
   const hits = data.value?.selector_hits || {}

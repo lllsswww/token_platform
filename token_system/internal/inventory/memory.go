@@ -21,8 +21,9 @@ type Memory struct {
 	MaxAge       time.Duration
 	Now          func() time.Time
 	FailRelease  bool
-	// GPUHeld stands in for the platform's own GPU instances (the DB reads them
-	// from compute_instance). It is applied to the summary when NodeGPU is set.
+	// GPUHeld stands in for the net hold DB.GPUHolds returns: creating cards,
+	// plus running cards the report has not already marked allocated.
+	// It is applied to the summary when NodeGPU is set.
 	GPUHeld []GPUHeld
 	NodeGPU bool
 }

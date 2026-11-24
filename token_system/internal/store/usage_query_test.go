@@ -24,3 +24,13 @@ func TestUsageWhereSuccessOnly(t *testing.T) {
 		t.Fatalf("args=%v", args)
 	}
 }
+
+func TestResourceSampleWhereKeepsThisTenantAndUnattributed(t *testing.T) {
+	where, args := resourceSampleWhere(" ri-1 ", 9)
+	if where != " WHERE e.resource_id = ? AND (e.tenant_id = ? OR e.tenant_id = 0)" {
+		t.Fatalf("where=%q", where)
+	}
+	if len(args) != 2 || args[0] != "ri-1" || args[1] != int64(9) {
+		t.Fatalf("args=%v", args)
+	}
+}

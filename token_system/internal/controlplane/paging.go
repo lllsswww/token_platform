@@ -62,12 +62,20 @@ func (s *Server) listTenantsPaged(c *gin.Context, p store.PageQuery) {
 			return
 		}
 	}
+	// The customer page asks for this. Dropdowns that load every tenant
+	// (bills, provisioning) leave it off, so a closed customer can still be picked.
+	p.OmitClosed = c.Query("omit_closed") == "1"
 	items, total, err := s.Store.ListTenantsPage(p, only)
 	if err != nil {
 		fail(c, http.StatusInternalServerError, err.Error())
 		return
 	}
-	pageJSON(c, http.StatusOK, items, total, p, nil)
+	views, err := s.decorateTenants(items)
+	if err != nil {
+		fail(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	pageJSON(c, http.StatusOK, views, total, p, nil)
 }
 
 func (s *Server) listUsersPaged(c *gin.Context, p store.PageQuery) {

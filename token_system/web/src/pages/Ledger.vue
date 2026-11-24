@@ -1,10 +1,5 @@
 <template>
   <section class="card">
-    <p class="lead tight muted">
-      {{ portal
-        ? '只展示扣费成功与充值 / 退款；冻结与释放不占用列表。'
-        : '默认只列出扣费成功（账户余额 / 赠送余额）与充值、退款；冻结与释放不展示。' }}
-    </p>
     <div v-if="error" class="alert err">{{ error }}</div>
 
     <form class="filter-board" @submit.prevent="applyFilters">

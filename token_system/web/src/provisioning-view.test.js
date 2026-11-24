@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
   BATCH_RETRY_CONCURRENCY, MAX_BATCH_RETRY, PAGE_SIZE,
-  buildQuery, canRetry, durationText, filterProblem, formatDuration, jobClass, jobLabel, needsPolling,
-  pageCount, runLimited, skuSummary, statsCards,
+  buildQuery, canRetry, compensateLabel, durationText, filterProblem, formatDuration, jobClass, jobLabel, needsPolling,
+  pageCount, runLimited, skuSummary, statsCards, stepClass, stepDuration, stepStatusLabel, stepTitle,
 } from './provisioning-view'
 
 const empty = () => ({ statuses: [], tenant_id: '', q: '', from: '', to: '' })
@@ -160,5 +160,25 @@ describe('runLimited', () => {
   it('the page limits are the ones the plan asks for', () => {
     expect(MAX_BATCH_RETRY).toBe(10)
     expect(BATCH_RETRY_CONCURRENCY).toBeLessThanOrEqual(2)
+  })
+})
+
+describe('saga steps', () => {
+  it('labels the step status, the compensation and the title', () => {
+    expect(['running', 'succeeded', 'failed'].map(stepStatusLabel)).toEqual(['进行中', '成功', '失败'])
+    expect(stepClass('succeeded')).toBe('on')
+    expect(stepClass('failed')).toBe('danger-badge')
+    expect(compensateLabel('succeeded')).toBe('已补偿')
+    expect(compensateLabel('failed')).toBe('补偿失败')
+    expect(compensateLabel('')).toBe('')
+    expect(stepTitle({ name: 'GPU 推理', resource_type: 'compute' })).toBe('GPU 推理（GPU）')
+    expect(stepTitle({ name: '网络', resource_type: 'network' })).toBe('网络')
+    expect(stepTitle({ name: '选择集群', kind: 'cluster' })).toBe('选择集群')
+  })
+
+  it('times a finished step and says a step with no end is still running', () => {
+    expect(stepDuration({ started_at: '2026-11-18T02:00:00Z', finished_at: '2026-11-18T02:00:02Z' })).toBe('2 秒')
+    expect(stepDuration({ started_at: '2026-11-18T02:00:00Z' })).toBe('进行中')
+    expect(stepDuration({})).toBe('')
   })
 })

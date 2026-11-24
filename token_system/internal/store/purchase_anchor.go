@@ -21,9 +21,25 @@ type PurchaseAnchor struct {
 	StorageRetainUntil sql.NullTime
 }
 
+// anchorSQL is *sql.DB or *sql.Tx. The order insert and the anchor insert share
+// one transaction, so a failed anchor write rolls the order back.
+type anchorSQL interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
 // SavePurchaseAnchor inserts the row. Saving the same order with the same
 // fields again is a no-op; a different payload for the same order is refused.
 func (s *Store) SavePurchaseAnchor(ctx context.Context, row PurchaseAnchor) error {
+	return savePurchaseAnchor(ctx, s.DB, row)
+}
+
+// SavePurchaseAnchorTx is SavePurchaseAnchor on the caller's transaction.
+func (s *Store) SavePurchaseAnchorTx(ctx context.Context, tx *sql.Tx, row PurchaseAnchor) error {
+	return savePurchaseAnchor(ctx, tx, row)
+}
+
+func savePurchaseAnchor(ctx context.Context, q anchorSQL, row PurchaseAnchor) error {
 	if row.Status == "" {
 		row.Status = "active"
 	}
@@ -31,7 +47,7 @@ func (s *Store) SavePurchaseAnchor(ctx context.Context, row PurchaseAnchor) erro
 	if row.StorageRetainUntil.Valid {
 		retain = row.StorageRetainUntil.Time.Truncate(time.Millisecond)
 	}
-	_, err := s.DB.ExecContext(ctx, `
+	_, err := q.ExecContext(ctx, `
 		INSERT INTO purchase_anchor
 		  (order_no, anchor_instance_id, tenant_id, cluster_ref, status, storage_retain_until)
 		VALUES (?, ?, ?, ?, ?, ?)`,
@@ -42,7 +58,7 @@ func (s *Store) SavePurchaseAnchor(ctx context.Context, row PurchaseAnchor) erro
 	if !isDuplicate(err) {
 		return err
 	}
-	cur, err := s.PurchaseAnchor(ctx, row.OrderNo)
+	cur, err := readPurchaseAnchor(ctx, q, row.OrderNo)
 	if err != nil {
 		return err
 	}
@@ -55,8 +71,12 @@ func (s *Store) SavePurchaseAnchor(ctx context.Context, row PurchaseAnchor) erro
 
 // PurchaseAnchor reads one additional-purchase row.
 func (s *Store) PurchaseAnchor(ctx context.Context, orderNo string) (PurchaseAnchor, error) {
+	return readPurchaseAnchor(ctx, s.DB, orderNo)
+}
+
+func readPurchaseAnchor(ctx context.Context, q anchorSQL, orderNo string) (PurchaseAnchor, error) {
 	var row PurchaseAnchor
-	err := s.DB.QueryRowContext(ctx, `
+	err := q.QueryRowContext(ctx, `
 		SELECT order_no, anchor_instance_id, tenant_id, cluster_ref, status, storage_retain_until
 		FROM purchase_anchor WHERE order_no = ?`, orderNo).Scan(
 		&row.OrderNo, &row.AnchorInstanceID, &row.TenantID, &row.ClusterRef, &row.Status, &row.StorageRetainUntil)

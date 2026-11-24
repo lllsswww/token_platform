@@ -119,7 +119,7 @@ describe('GlobalSearch', () => {
     expect(wrapper.find('[data-gs-busy]').exists()).toBe(true)
     await settle()
     expect(mocks.listTenants).toHaveBeenCalledTimes(1)
-    expect(mocks.listTenants).toHaveBeenCalledWith({ page: 1, page_size: 5, q: 'acme' })
+    expect(mocks.listTenants).toHaveBeenCalledWith({ page: 1, page_size: 5, q: 'acme', omit_closed: '1' })
     expect(wrapper.find('[data-gs-busy]').exists()).toBe(false)
     const tenants = rows().filter((r) => r.attributes('data-kind') === 'tenant')
     expect(tenants.map((r) => r.find('.gs-title').text())).toEqual(['Acme Corp', 'Acme Labs'])

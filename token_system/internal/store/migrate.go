@@ -233,7 +233,53 @@ func (s *Store) migrateColumns() error {
 	if err := s.ensureProvisioningUpdatedIndex(); err != nil {
 		return err
 	}
+	if err := s.ensureUsageResourceIndex(); err != nil {
+		return err
+	}
+	if err := s.ensureProvisioningStepTable(); err != nil {
+		return err
+	}
 	return s.relaxKBPublicModel()
+}
+
+// ensureProvisioningStepTable creates the batch 6A Saga steps on a database
+// that was installed before them. CREATE TABLE IF NOT EXISTS is idempotent.
+func (s *Store) ensureProvisioningStepTable() error {
+	_, err := s.DB.Exec(`CREATE TABLE IF NOT EXISTS provisioning_step (
+	  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+	  provisioning_id VARCHAR(64) NOT NULL,
+	  seq INT NOT NULL,
+	  attempt INT NOT NULL DEFAULT 0,
+	  kind VARCHAR(16) NOT NULL,
+	  resource_type VARCHAR(16) NOT NULL DEFAULT '',
+	  sku_code VARCHAR(64) NOT NULL DEFAULT '',
+	  name VARCHAR(128) NOT NULL DEFAULT '',
+	  status VARCHAR(16) NOT NULL,
+	  error_message VARCHAR(512) NOT NULL DEFAULT '',
+	  compensate_status VARCHAR(16) NOT NULL DEFAULT '',
+	  compensate_error VARCHAR(512) NOT NULL DEFAULT '',
+	  started_at DATETIME(3) NOT NULL,
+	  finished_at DATETIME(3) NULL,
+	  INDEX idx_prov_step_job (provisioning_id, seq),
+	  UNIQUE KEY uk_prov_step (provisioning_id, seq)
+	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`)
+	if err != nil {
+		return fmt.Errorf("migrate provisioning_step: %w", err)
+	}
+	return nil
+}
+
+// ensureUsageResourceIndex lets a resource detail list that instance's
+// usage_event rows without scanning the whole metering table. Idempotent.
+func (s *Store) ensureUsageResourceIndex() error {
+	has, err := s.hasIndex("usage_event", "idx_usage_event_resource")
+	if err != nil || has {
+		return err
+	}
+	if _, err := s.DB.Exec(`ALTER TABLE usage_event ADD INDEX idx_usage_event_resource (resource_id, created_at)`); err != nil {
+		return fmt.Errorf("migrate usage_event.idx_usage_event_resource: %w", err)
+	}
+	return nil
 }
 
 // ensureProvisioningUpdatedIndex lets the console event stream look up jobs
@@ -782,6 +828,14 @@ func (s *Store) migratePortal() error {
 	}
 	if _, err := s.DB.Exec(`UPDATE admin_user SET phone = NULL WHERE phone = ''`); err != nil {
 		return fmt.Errorf("migrate admin_user.phone empty: %w", err)
+	}
+	if _, err := s.DB.Exec(`
+		UPDATE admin_user u
+		JOIN user_tenant_binding b ON b.user_id = u.id AND b.role_code = 'individual' AND b.status = 'active'
+		JOIN tenant t ON t.id = b.tenant_id AND t.kind = 'personal'
+		SET u.display_name = t.name
+		WHERE IFNULL(u.display_name, '') <> t.name`); err != nil {
+		return fmt.Errorf("migrate personal account name: %w", err)
 	}
 	hasPhone, err := s.hasIndex("admin_user", "uk_admin_user_phone")
 	if err != nil {

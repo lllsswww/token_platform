@@ -92,7 +92,6 @@
     <p v-if="!section" class="muted">当前登录范围看不到账号、用量、配额或消费预算。</p>
 
     <div v-if="section === 'accounts'" role="tabpanel">
-      <p class="lead tight">本租户是主账号。邀请已有门户账号是推荐方式；还没有账号的员工可以代开户。代开户后对方必须先改初始密码。停用会冻结其 Key 并停用成员预算，启用不会自动恢复。</p>
       <div class="toolbar">
         <Can cap="member.write">
           <button class="btn" type="button" @click="showInvite = !showInvite">邀请员工</button>
@@ -251,7 +250,6 @@
     </div>
 
     <div v-if="section === 'quotas'" role="tabpanel">
-      <p class="lead tight">配额管一段时间里能打多少次，不是钱。按自然月请求次数计数。额度 0 或不配等于不限制。上游失败会把本次预扣还回去。</p>
       <div class="toolbar">
         <Can cap="quota.write">
           <button class="btn" type="button" @click="startQuotaCreate">新建配额</button>
@@ -323,7 +321,6 @@
     </div>
 
     <div v-if="section === 'budgets'" role="tabpanel">
-      <p class="lead tight">消费预算限制自然月内从同一租户钱包能花多少钱。可按租户、API Key 或成员设置；超限可选拒绝或仅告警。</p>
       <div class="toolbar">
         <Can cap="budget.write">
           <button class="btn" type="button" @click="startBudgetCreate">新建预算</button>

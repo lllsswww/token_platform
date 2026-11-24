@@ -1,6 +1,13 @@
+function aiBaseURL() {
+  const fromEnv = import.meta.env.VITE_AI_BASE_URL
+  if (fromEnv) return String(fromEnv).replace(/\/$/, '')
+  return 'http://127.0.0.1:8085/v1'
+}
+
 export function isAIBaseURL(url) {
   const u = String(url || '').toLowerCase()
-  return u.includes(':8085')
+  const ai = aiBaseURL().toLowerCase().replace(/\/v1$/, '')
+  return u.includes(ai) || u.includes(':8085')
 }
 
 export function groupMappedModels(routes, channels) {
@@ -28,7 +35,7 @@ export function mappingHint(name, models, kind) {
   const trimmed = String(name || '').trim()
   if (!trimmed) return ''
   const hit = (models || []).find((m) => m.name === trimmed)
-  const ai = 'http://127.0.0.1:8085/v1'
+  const ai = aiBaseURL()
   const verb = kind === 'agent' ? 'Agent 编排' : '知识库问答'
   if (!hit) {
     return `这个对外名还不在映射里。保存后请到映射页新增「${trimmed} → AI 渠道 ${ai}」。`

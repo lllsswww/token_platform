@@ -1,0 +1,10 @@
+[
+  {
+    "id": 1,
+    "name": "vast-a",
+    "state": "ONLINE",
+    "physical_space_wo_overhead": 109951162777600,
+    "physical_space_in_use_wo_overhead": 43980465111040,
+    "enable_encryption": true
+  }
+]

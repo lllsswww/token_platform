@@ -113,7 +113,7 @@ func TestRefundNotAllowedForResourceOrder(t *testing.T) {
 }
 
 func TestBalanceOrderIsNotCreatedFromAmount(t *testing.T) {
-	_, _, err := (&Service{}).buildOrderItems(context.Background(), CreateOrderIn{TenantID: 1, Amount: "10"})
+	_, _, _, err := (&Service{}).buildOrderItems(context.Background(), CreateOrderIn{TenantID: 1, Amount: "10"})
 	if !errors.Is(err, ErrInvalidAmount) {
 		t.Fatalf("amount-only order: %v", err)
 	}

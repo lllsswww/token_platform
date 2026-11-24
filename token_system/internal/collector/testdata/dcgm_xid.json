@@ -1,0 +1,10 @@
+{
+  "status": "success",
+  "data": {
+    "resultType": "vector",
+    "result": [
+      {"metric": {"__name__": "DCGM_FI_DEV_XID_ERRORS", "UUID": "GPU-a0", "modelName": "NVIDIA A100-SXM4-80GB", "Hostname": "gpu-a"}, "value": [1710000000, "0"]},
+      {"metric": {"__name__": "DCGM_FI_DEV_XID_ERRORS", "UUID": "GPU-xid", "modelName": "NVIDIA A100-SXM4-80GB", "Hostname": "gpu-a"}, "value": [1710000000, "79"]}
+    ]
+  }
+}

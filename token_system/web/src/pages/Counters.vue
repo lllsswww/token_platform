@@ -1,8 +1,5 @@
 <template>
   <section class="card">
-    <p class="lead tight">
-      只读 Redis 计数，不是账单。RPM/TPM 看当前分钟，QPS 看当前秒，配额是本自然月已用请求次数。
-    </p>
     <div v-if="error" class="alert err">{{ error }}</div>
     <div v-if="data && !data.redis" class="alert err">Redis 未连接，计数器为空。限流/配额在网关上会按故障策略放行或拒绝。</div>
 

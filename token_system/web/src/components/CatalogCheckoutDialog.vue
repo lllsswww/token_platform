@@ -3,6 +3,7 @@
     <section class="card checkout-panel" role="dialog" aria-modal="true" :aria-label="co.title">
       <h2 class="section-label" style="margin-top:0;">{{ co.title }}</h2>
       <p class="muted tiny">按量的部分这次应付是 0，用了再扣。包月费用已经算在下面：支付后入账，开通时扣回这一笔，不会从原来的余额再扣一次。必须一起开通的网络和存储会自动加进来。</p>
+      <p v-if="co.bindNote" class="muted tiny" data-bind-note>{{ co.bindNote }}</p>
       <div v-if="canPickTenant" style="margin:12px 0;">
         <label>开通到哪个租户</label>
         <TenantSelect v-model="tenant" :tenants="tenants" required placeholder="选择租户" />

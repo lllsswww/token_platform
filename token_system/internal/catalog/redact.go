@@ -22,6 +22,15 @@ func (d JobDTO) ForTenant() JobDTO {
 		}
 		d.Instances = out
 	}
+	if d.Steps != nil {
+		out := make([]StepDTO, len(d.Steps))
+		for i, st := range d.Steps {
+			st.ErrorMessage = redact.PublicText(st.ErrorMessage)
+			st.CompensateError = redact.PublicText(st.CompensateError)
+			out[i] = st
+		}
+		d.Steps = out
+	}
 	return d
 }
 

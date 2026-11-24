@@ -1,6 +1,6 @@
-# 集群代理任务通道（批次 5A）
+# 集群代理任务通道
 
-本文是控制面与集群内代理之间的契约。代理负责在本集群里执行一条任务并回写结果。当前实现是可运行的队列和一只模拟代理，**没有**连接 Kubernetes、VAST 或 UFM，也**没有**改开通流程。
+本文是控制面与集群内代理之间的契约。代理负责在本集群里执行一条任务并回写结果。开通**默认不走这个队列**。`PROVISION_EXECUTOR=agent`（控制面和 billing 必须相同）时，GPU、存储、网络的开通和释放会入队。付款回调和重试请求在入队后就返回，billing 和控制面里的驱动按 `provisioning_step` 接着做，直到回写或超时。留空的 `PROVISION_TASK_WAIT` 是 15 分钟。控制面和 billing **不**连接 Kubernetes、VAST 或 UFM，也**不**保存 kubeconfig。集群内的 `cmd/agent` 只执行 `gpu.deploy` / `gpu.release`。
 
 现场规格按 2026-11-17 确认的开发期默认值落地（对应方案 §10.7）：
 
@@ -15,13 +15,14 @@
 | 存储保留 | GPU 释放后默认再留 7 天（`catalog.DefaultStorageRetain`） |
 | 密钥 | Kubernetes Secret，不用 Vault |
 
-## 不在本批里的事
+## 不在这条通道里的事
 
-- 开通 saga（`catalog/provision.go`）仍是同步调用，不会把任务放进这个队列。
+- 默认配置（`PROVISION_EXECUTOR=local`，或不设置）下，开通 saga 仍直接调用本机算力分配器和 `ObservedStorage` / `ObservedNetwork`，不写这个队列。
+- `PROVISION_EXECUTOR=agent` 时，只有 GPU、存储、网络的开通和释放入队（`gpu.deploy` / `gpu.release` / `storage.create` / `storage.release` / `network.attach` / `network.release`）。校验绑定、选择集群、写入绑定、结算预付仍在平台进程里做，并写入 `provisioning_step`。进程重启后，驱动从这些步骤接着做，不重新入队已经成功的一步。等不到回写就失败，并走原来的补偿（对已经入队的实例再写一条释放任务）。补偿先等这一步自己的释放；释放还在排队时，迟到的开通成功会取消释放，实例继续往下开通。释放正被某个代理领着时，迟到的成功先记在这条开通任务上（状态仍是 `timed_out`，`error` 为 `late_success`），等租约结束、释放回到排队后再取消释放并继续开通。释放已经成功时，迟到的成功仍是 `TASK_CLOSED`。若代理在释放被取消之后仍然删掉了实例并回写成功，平台不再把这台实例留在运行中。控制台上对已开通订单的人工释放只入队就返回，实例仍显示运行，驱动要等代理确认删除后才标成已释放并退回库存；超时或失败后再点一次会重新派发。强制释放仍在这次请求里等回写。
 - 没有管理端登记接口。登记是 `Book.Enroll`，或直接写入令牌的 SHA-256。
-- 下单不会调用 `catalog.PlanBindTo`。
-- `inventory.GPUHolds` 的 SQL 仍是 `status IN ('creating','running')`。见文末的切换条件。
-- 没有新的环境变量。队列在控制面进程里始终挂载；库迁移之后即可用。
+- 下单在带 `bind_to` 时调用 `catalog.PlanBindTo`，并把结果写入 `purchase_anchor`（批次 5F）。不带 `bind_to` 的订单与以前一样。
+- 节点级 `inventory.GPUHolds`：`creating` 全部计入；`running` 只计入上报里还没标成 `allocated` 的卡。见文末。池级 `UsedGPUs`（没有节点上报时）仍是 `creating` 和 `running`。
+- 开通要改走队列时才有新的环境变量：`PROVISION_EXECUTOR=local|agent`（默认 `local`）和 `PROVISION_TASK_WAIT`（只在 `agent` 时使用，默认 15 分钟，最长 24 小时）。
 
 ## 身份
 
@@ -43,10 +44,12 @@ VALUES ('cluster-a', '<sha256 hex>', 'enabled');
 | 路径 | 作用 |
 | --- | --- |
 | `/agent/v1/heartbeat` | 刷新 `cluster_agent.last_seen_at`。body `{owner?}`，响应 `{ok, cluster_ref}` |
-| `/agent/v1/tasks/claim` | 领取。body `{task_id?, wait_sec?, owner?}` |
+| `/agent/v1/tasks/claim` | 领取。body `{task_id?, wait_sec?, owner?, kinds?}` |
 | `/agent/v1/tasks/:id/result` | 回写。body `{status, outputs?, error?, owner?}` |
 
 `wait_sec` 只在 HTTP 层，0–20 秒，每 200ms 看一次队列。队列接口本身不等待。
+
+`kinds` 可选。缺省或空数组时，匿名领取仍是本集群最老的一条，与以前相同。非空时只领这些类型，未知类型是 400 `INVALID_TASK`。指定 `task_id` 时不按 `kinds` 过滤。`cmd/agent` 只传 `gpu.deploy` 和 `gpu.release`，存储和网络任务继续留在队列里。
 
 领取和回写的响应是 `{task, replay}`。没有任务时领取返回 200 `{"task":null}`。
 
@@ -82,8 +85,13 @@ VALUES ('cluster-a', '<sha256 hex>', 'enabled');
 ```text
 pending → claimed → succeeded
                   → failed
-pending|claimed → timed_out   （deadline_at <= now，终态，不能再完成，也不能重新打开）
+pending|claimed → timed_out   （deadline_at <= now）
+timed_out → succeeded   （仅限带 instance_id 的开通任务；配对的释放还没被领取、也还没成功。仍在排队的释放同时改为 cancelled）
+timed_out 保持 timed_out     （开通任务的释放正被领着：回写 200，结果先记下，error 为 late_success，实例先不改成运行）
+cancelled|timed_out → succeeded （仅限释放任务：代理报告实例已经删掉。取消之后的回写 error 为「删除发生在取消之后」）
+释放已经成功时，迟到的开通成功仍是 TASK_CLOSED
 claimed → pending             （lease_until <= now 且截止时间还没到；attempt 已加过，下次领取再加）
+timed_out|failed|cancelled → pending （仅限释放任务，并且是调用方明确重试；入队本身不会把终态打开）
 ```
 
 - 租约在入队时定好，代理不能延长。0 表示 30 秒（`DefaultLease`），按整秒，1 秒到 30 分钟。
@@ -106,7 +114,7 @@ claimed → pending             （lease_until <= now 且截止时间还没到�
 
 ## 追加购买 bind_to
 
-`catalog.PlanBindTo` 只做校验，不读库存，也不写订单。
+`catalog.PlanBindTo` 只做校验，不读库存，也不写订单。下单（批次 5F）在它通过之后，再按原实例所在集群检查可售量，通过才把这一行写入 `purchase_anchor`。原集群不够时返回「原集群资源不足」，不改选其他集群；错误文本不含集群名。客户页面只显示实例号。
 
 - 新订单必须落在原实例所在集群。请求里若写了别的集群，拒绝，错误是「追加购买只能落在原实例所在的集群」，**不出现集群名字**（租户侧不展示集群）。
 - 买家必须是原实例的租户，否则「不能把资源追加到其他租户的实例」。
@@ -114,15 +122,35 @@ claimed → pending             （lease_until <= now 且截止时间还没到�
 - `RetainFor` 为 0 时用 7 天；`SameLifecycle` 时不写保留截止时间。
 - `store.SavePurchaseAnchor` 对完全相同的行再写一次是空操作；同一订单号内容不同则拒绝。
 
-## GPU 占用何时改口径
+## GPU 占用
 
-节点级 `GPUHolds` 现在把 `creating` 和 `running` 的卡都扣掉。没有真实 K8s 时，平台实例不会出现在采集器的 `allocated` 里，所以必须这样扣，否则超卖。
+节点级可售量用 `inventory.GPUHolds`，再由 `ApplyGPUHolds` 从空闲卡里减去。
 
-真实集群代理把运行中的 Pod 算进上报的 `allocated` 之后，`running` 若继续在这里扣，同一张卡会被扣两次，变成少卖。那一次改动要和真实 Provider 一起做：`GPUHolds` 只扣 `creating`，或按设备 UUID 对账。本批不改这条 SQL。
+- `creating` 全部计入。副本还没被采集器标成 `allocated`。
+- `running` 只计入「同集群、同节点、同型号」的上报 `allocated` 还没盖住的部分。型号比较不区分大小写。
+- 没有节点名的 `running`（节点级分配之前的实例）用同集群同型号、命名节点上多出来的 `allocated` 去抵。抵完仍多出来的卡，再按原来的方式摊到各节点。
+
+因此：采集器已经把运行中的 Pod 算进 `allocated` 之后，这张卡不会再因为 `running` 被扣第二次。没有 Pod 的本机实例（上报里 `allocated` 是 0）仍然扣 `running`，默认的本机分配器不会因为这条改动超卖。池级 `store.UsedGPUs` 不看上报，仍统计 `creating` 和 `running`。
+
+## GPU 工作负载
+
+`cmd/agent` 使用集群内 ServiceAccount 或本机 kubeconfig（只在代理进程里），向平台领取任务。平台不保存 kubeconfig。
+
+- Namespace：`t-<tenant_id>`。没有就创建。释放时不删 Namespace。
+- Deployment：`replicas=1`，镜像默认 `vllm/vllm-openai:v0.32.0`，`--tensor-parallel-size` 等于 `gpu_count`，申请 `nvidia.com/gpu`。名字是 `instance_id`（须为 DNS-1123）。
+- Service：ClusterIP，端口 8000。回写地址 `http://<instance>.<namespace>.svc.cluster.local:8000`，另有 `api_key`、`engine_version`、`served_model`、`provider=vllm`。
+- 标签：`token-platform/tenant-id`、`token-platform/instance-id`、`token-platform/order-id`、`token-platform/sku`。
+- 同一名字再次执行不会创建第二份。截止时间前未就绪则删除 Deployment 和 Service。
+- 释放参数带 `tenant_id`。缺了就失败，不猜 Namespace。
+- 开通参数带 `order_id`（可空，空则标签用开通任务号）。
+- 不挂存储卷，不改 PKey，不做 mTLS。模型路径是 `<model_root>/<model>`，默认 `/models/<model>`。卷在存储批次再挂；现在看不到文件的副本会在超时后被删掉。
+- `nodeSelector` 的键默认 `nvidia.com/gpu.product`，值是任务里的 `gpu_type`。它必须和节点标签一致，否则副本排不上，超时后删除。
+
+示例：`configs/agent.example.yaml`。`go run ./cmd/agent --config configs/agent.example.yaml --token <集群令牌>`。
 
 ## 模拟代理
 
-`cmd/agentmock` 不创建任何 Kubernetes 对象。它领取一条 `claimed` 任务，回写：
+`cmd/agentmock` 不创建任何 Kubernetes 对象，也不按 `kinds` 过滤。它领取一条 `claimed` 任务，回写：
 
 ```json
 {"provider":"mock","kind":"<任务类型>","task_id":"<任务号>"}

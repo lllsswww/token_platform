@@ -123,14 +123,9 @@ function Start-GoServicesInDocker {
     $line = $line.Replace('127.0.0.1:9092', 'kafka:19092')
     $kept.Add($line)
   }
-  $kept.Add('CP_HTTP_ADDR=0.0.0.0:8081')
-  $kept.Add('GW_HTTP_ADDR=0.0.0.0:8080')
-  $kept.Add('METERING_HTTP_ADDR=0.0.0.0:8082')
-  $kept.Add('BILLING_HTTP_ADDR=0.0.0.0:8083')
-  $kept.Add('COMPUTE_HTTP_ADDR=0.0.0.0:8084')
-  $kept.Add('INFERENCE_HTTP_ADDR=0.0.0.0:18090')
-  $kept.Add('AI_HTTP_ADDR=0.0.0.0:8085')
-  $kept.Add('FAKE_UPSTREAM_ADDR=0.0.0.0:18080')
+  foreach ($s in $Services) {
+    $kept.Add("$($s.EnvKey)=0.0.0.0:$($s.Port)")
+  }
   $kept.Add('TZ=Asia/Shanghai')
   $envFile = Join-Path $Bin 'docker.env'
   [System.IO.File]::WriteAllText($envFile, (($kept -join "`n") + "`n"), $utf8)
@@ -201,15 +196,31 @@ while (-not (Test-PortListen 9092)) {
 }
 Write-Host '[ok] Kafka listening'
 
+$envMap = @{}
+$envFilePath = Join-Path $Root 'configs\local.env'
+if (Test-Path $envFilePath) {
+  foreach ($line in [System.IO.File]::ReadAllLines($envFilePath)) {
+    $trim = $line.Trim()
+    if ($trim -eq '' -or $trim.StartsWith('#')) { continue }
+    if ($trim -match '^([A-Za-z0-9_]+)=(.*)$') {
+      $envMap[$Matches[1]] = $Matches[2].Trim()
+    }
+  }
+}
+function Get-ListenPort([string]$Key, [int]$Fallback) {
+  $addr = $script:envMap[$Key]
+  if ($addr -match ':(\d+)\s*$') { return [int]$Matches[1] }
+  return $Fallback
+}
 $services = @(
-  @{ Name = 'controlplane'; Port = 8081 },
-  @{ Name = 'gateway';      Port = 8080 },
-  @{ Name = 'billing';      Port = 8083 },
-  @{ Name = 'metering';     Port = 8082 },
-  @{ Name = 'fakeupstream'; Port = 18080 },
-  @{ Name = 'compute';      Port = 8084 },
-  @{ Name = 'inference';    Port = 18090 },
-  @{ Name = 'aiplatform';   Port = 8085 }
+  @{ Name = 'controlplane'; EnvKey = 'CP_HTTP_ADDR';       Port = (Get-ListenPort 'CP_HTTP_ADDR' 8081) },
+  @{ Name = 'gateway';      EnvKey = 'GW_HTTP_ADDR';       Port = (Get-ListenPort 'GW_HTTP_ADDR' 8080) },
+  @{ Name = 'billing';      EnvKey = 'BILLING_HTTP_ADDR';  Port = (Get-ListenPort 'BILLING_HTTP_ADDR' 8083) },
+  @{ Name = 'metering';     EnvKey = 'METERING_HTTP_ADDR'; Port = (Get-ListenPort 'METERING_HTTP_ADDR' 8082) },
+  @{ Name = 'fakeupstream'; EnvKey = 'FAKE_UPSTREAM_ADDR'; Port = (Get-ListenPort 'FAKE_UPSTREAM_ADDR' 18080) },
+  @{ Name = 'compute';      EnvKey = 'COMPUTE_HTTP_ADDR';  Port = (Get-ListenPort 'COMPUTE_HTTP_ADDR' 8084) },
+  @{ Name = 'inference';    EnvKey = 'INFERENCE_HTTP_ADDR'; Port = (Get-ListenPort 'INFERENCE_HTTP_ADDR' 18090) },
+  @{ Name = 'aiplatform';   EnvKey = 'AI_HTTP_ADDR';       Port = (Get-ListenPort 'AI_HTTP_ADDR' 8085) }
 )
 
 # go run drops the binary in the user go-build cache, which Application Control blocks.
@@ -267,7 +278,7 @@ Write-Host ''
 Write-Host 'Console: http://127.0.0.1:5173/login  (admin / admin123)'
 Write-Host 'Portal:  http://127.0.0.1:5173/portal/login'
 Write-Host 'First go run may take tens of seconds. Port check:'
-foreach ($p in 8081, 8080, 8082, 8083, 8084, 8085, 18080, 18090, 5173) {
+foreach ($p in (@($services | ForEach-Object { $_.Port }) + 5173)) {
   $c = Get-NetTCPConnection -LocalPort $p -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
   if ($c) { Write-Host ("OK   {0}" -f $p) } else { Write-Host ("DOWN {0}" -f $p) }
 }

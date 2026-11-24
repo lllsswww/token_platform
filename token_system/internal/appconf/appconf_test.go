@@ -62,6 +62,29 @@ func TestResourceAlertThresholds(t *testing.T) {
 	}
 }
 
+func TestProvisionExecutorDefaultsToLocal(t *testing.T) {
+	t.Setenv("PROVISION_EXECUTOR", "")
+	t.Setenv("PROVISION_TASK_WAIT", "")
+	if got := Load().ProvisionExecutor; got != "local" {
+		t.Fatalf("executor %q", got)
+	}
+	if Load().ProvisionTaskWait != 0 {
+		t.Fatalf("wait %s", Load().ProvisionTaskWait)
+	}
+	t.Setenv("PROVISION_EXECUTOR", " AGENT ")
+	t.Setenv("PROVISION_TASK_WAIT", "45s")
+	c := Load()
+	if c.ProvisionExecutor != "agent" || c.ProvisionTaskWait != 45*time.Second {
+		t.Fatalf("agent: %+v", c.ProvisionExecutor)
+	}
+	t.Setenv("PROVISION_EXECUTOR", "k8s")
+	t.Setenv("PROVISION_TASK_WAIT", "soon")
+	c = Load()
+	if c.ProvisionExecutor != "local" || c.ProvisionTaskWait != 0 {
+		t.Fatalf("fallback: executor %q wait %s", c.ProvisionExecutor, c.ProvisionTaskWait)
+	}
+}
+
 func TestInventorySourceDefaultsToLegacy(t *testing.T) {
 	cases := map[string]string{"": "legacy", "legacy": "legacy", "report": "report", " REPORT ": "report", "reprot": "legacy", "quota": "legacy"}
 	for in, want := range cases {

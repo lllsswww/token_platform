@@ -608,8 +608,12 @@ func TestMixedBillingSettlementColumns(t *testing.T) {
 			t.Fatalf("%s missing", name)
 		}
 	}
-	if strings.Contains(strings.ToLower(tableDDL(schemaSQL, "usage_event")), "cost_amount") {
+	event := tableDDL(schemaSQL, "usage_event")
+	if strings.Contains(strings.ToLower(event), "cost_amount") {
 		t.Fatal("usage_event must stay free of cost_amount")
+	}
+	if !strings.Contains(event, "idx_usage_event_resource (resource_id, created_at)") {
+		t.Fatal("usage_event missing idx_usage_event_resource")
 	}
 }
 
@@ -768,6 +772,34 @@ func TestExportTaskSchema(t *testing.T) {
 	} {
 		if !strings.Contains(body, col) {
 			t.Fatalf("export_task missing %s", col)
+		}
+	}
+}
+
+func TestProvisioningStepSchema(t *testing.T) {
+	body := tableDDL(schemaSQL, "provisioning_step")
+	if body == "" {
+		t.Fatal("schema.sql has no provisioning_step table")
+	}
+	for _, col := range []string{
+		"provisioning_id VARCHAR(64) NOT NULL",
+		"seq INT NOT NULL",
+		"attempt INT NOT NULL DEFAULT 0",
+		"kind VARCHAR(16) NOT NULL",
+		"resource_type VARCHAR(16) NOT NULL DEFAULT ''",
+		"sku_code VARCHAR(64) NOT NULL DEFAULT ''",
+		"name VARCHAR(128) NOT NULL DEFAULT ''",
+		"status VARCHAR(16) NOT NULL",
+		"error_message VARCHAR(512) NOT NULL DEFAULT ''",
+		"compensate_status VARCHAR(16) NOT NULL DEFAULT ''",
+		"compensate_error VARCHAR(512) NOT NULL DEFAULT ''",
+		"started_at DATETIME(3) NOT NULL",
+		"finished_at DATETIME(3) NULL",
+		"INDEX idx_prov_step_job (provisioning_id, seq)",
+		"UNIQUE KEY uk_prov_step (provisioning_id, seq)",
+	} {
+		if !strings.Contains(body, col) {
+			t.Fatalf("provisioning_step missing %s", col)
 		}
 	}
 }

@@ -1,6 +1,5 @@
 <template>
   <section class="card">
-    <p class="lead tight">把试调用或客户端返回的 request_id 贴进来。时间线来自网关闸门；用量和流水是同一条请求的旁证，不是第二套系统。</p>
     <form class="toolbar" @submit.prevent="lookup">
       <label class="grow" style="margin:0;">
         Request ID

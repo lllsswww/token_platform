@@ -121,15 +121,6 @@ export function useCatalogShelf(data, surface) {
       : '目前没有必须一起买的搭配。'
   ))
 
-  const viewNote = computed(() => ({
-    all: '套餐一次配齐；自由搭配自己选 GPU、存储和网络；单品用来只补其中一类。',
-    bundle: '按场景挑选。一套里的商品会一起开通。',
-    compose: '依次选择 GPU、存储和网络。确认时按已发布价格加总。',
-    sku: '单品用来在已有资源之外单独扩容。只买存储或网络时，不会自动再带 GPU。',
-    compute: '买 GPU 时，必须的网络和存储会自动加进订单，不用再单独找。',
-    storage: '存储按容量卖。卖完就不能再下单。',
-    network: '网络按带宽卖。卖完就不能再下单。',
-  }[view.value] || ''))
   const bundleEmpty = computed(() => {
     if (keyword.value.trim() || poolFilter.value) return '没有符合条件的套餐。'
     return surface.bundleEmpty(shelfFilter.value)
@@ -171,7 +162,6 @@ export function useCatalogShelf(data, surface) {
     offShelfCount,
     hintCount,
     pairHint,
-    viewNote,
     bundleEmpty,
     skuEmpty,
     skuCount,

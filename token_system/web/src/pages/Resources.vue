@@ -1,6 +1,5 @@
 <template>
   <section class="card">
-    <p class="lead tight">开通成功后的实例。释放后 GPU 卡退回计算池，绑定一并停用。在商品广场下架不会自动释放这里的实例。订单不退款。</p>
     <div v-if="error" class="alert err">{{ error }}</div>
     <div v-if="notice" class="alert ok">{{ notice }}</div>
     <div class="toolbar">
@@ -46,6 +45,15 @@
         <p class="muted tiny">开通 {{ item.provisioning_id }}</p>
         <p v-if="item.status === 'RELEASED'" class="muted tiny">已释放。这里没有删除按钮，回到商品广场即可删除对应商品。</p>
         <div class="actions" style="margin-top:auto; justify-content:flex-start;">
+          <Can cap="order.write">
+            <router-link
+              v-if="item.status === 'RUNNING' && item.resource_type !== 'token'"
+              class="btn link"
+              :to="{ path: '/catalog', query: { bind_to: item.instance_id } }"
+            >
+              追加购买
+            </router-link>
+          </Can>
           <Can cap="provisioning.release">
             <button
               v-if="item.status !== 'RELEASED'"
@@ -158,8 +166,10 @@ async function release(item) {
   error.value = ''
   notice.value = ''
   try {
-    await api.releaseResource(item.instance_id)
-    notice.value = '已释放。同一次开通的绑定资源一并停用。'
+    const out = await api.releaseResource(item.instance_id)
+    notice.value = out?.status && out.status !== 'RELEASED'
+      ? '已提交释放，完成后状态会变成已释放。同一开通任务里的资源会一起停用。'
+      : '已释放。同一次开通的绑定资源一并停用。'
     await reload()
   } catch (e) {
     toast.error(e)

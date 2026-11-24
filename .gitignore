@@ -1,4 +1,7 @@
-﻿.cursor/
+﻿.cursor/*
+!.cursor/rules/
+.cursor/rules/*
+!.cursor/rules/cluster-deploy-target.mdc
 .idea/
 .vscode/
 *.swp

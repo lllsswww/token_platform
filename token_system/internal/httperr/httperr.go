@@ -37,6 +37,7 @@ const (
 	CodeInventoryUnreported      = "INVENTORY_UNREPORTED"
 	CodeInventoryStale           = "INVENTORY_STALE"
 	CodeNoJointCluster           = "NO_JOINT_CLUSTER"
+	CodeAnchorClusterShort       = "ANCHOR_CLUSTER_SHORT"
 	CodeSKUOffShelf              = "SKU_OFF_SHELF"
 	CodeDeliveryNotReady         = "DELIVERY_NOT_READY"
 	CodeSKUPriceMissing          = "SKU_PRICE_MISSING"

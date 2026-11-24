@@ -114,6 +114,28 @@
       </dl>
       <p v-if="job?.rollback_reason" class="alert err" data-ro-reason>{{ job.rollback_reason }}</p>
 
+      <h3 class="prov-h">计量样本</h3>
+      <p v-if="samplesError" class="alert err" role="alert" data-ro-samples-error>{{ samplesError }}</p>
+      <p v-else-if="samplesLoading" class="muted tiny">正在读取计量样本…</p>
+      <p v-else-if="!detailError && !samples.length" class="muted tiny" data-ro-samples-empty>还没有计量样本。</p>
+      <table v-else-if="samples.length" class="price-table" data-ro-samples>
+        <thead><tr><th>时间</th><th>用量</th><th>费用来源</th></tr></thead>
+        <tbody>
+          <tr v-for="row in samples" :key="row.request_id">
+            <td>
+              <div>{{ formatFullTime(row.at) }}</div>
+              <div v-if="row.sample_from" class="muted tiny">{{ formatFullTime(row.sample_from) }} – {{ formatFullTime(row.sample_to) }}</div>
+            </td>
+            <td class="mono" data-ro-sample-usage>{{ sampleUsageText(row) }}</td>
+            <td data-ro-sample-source>{{ sampleSourceText(row) }}</td>
+          </tr>
+        </tbody>
+      </table>
+      <p v-if="samples.length && samplesTotal > samples.length" class="muted tiny" data-ro-samples-more>
+        最近 {{ samples.length }} 条，共 {{ samplesTotal }} 条。
+        <button class="btn secondary btn-sm" type="button" data-ro-samples-more-btn :disabled="samplesMore" @click="moreSamples">更早的样本</button>
+      </p>
+
       <div class="actions prov-detail-actions">
         <Can cap="provisioning.retry">
           <button v-if="canOfferRetry(detail)" class="btn btn-sm" type="button" data-ro-detail-retry :disabled="busy === detail.instance_id" @click="retry(detail)">重试</button>
@@ -189,23 +211,89 @@ const detail = ref(null)
 const job = ref(null)
 const detailLoading = ref(false)
 const detailError = ref('')
+const samples = ref([])
+const samplesTotal = ref(0)
+const samplesPage = ref(1)
+const samplesLoading = ref(false)
+const samplesMore = ref(false)
+const samplesError = ref('')
+
+function sampleUsageText(row) {
+  const n = row?.usage ?? ''
+  const unit = { gpu_second: 'GPU·秒', token: 'tokens', quantity: '用量' }[row?.usage_unit] || ''
+  return unit ? `${n} ${unit}` : String(n)
+}
+
+function sampleSourceText(row) {
+  const ref = row?.cost_source_ref || ''
+  if (row?.cost_source === 'sku') return ref ? `商品价 · ${ref}` : '商品价'
+  if (row?.cost_source === 'model') return ref ? `模型价 · ${ref}` : '模型价'
+  return ref || '未标注'
+}
+
+async function loadSamples(id, page = 1) {
+  if (page <= 1) {
+    samplesLoading.value = true
+    samplesError.value = ''
+    samples.value = []
+    samplesTotal.value = 0
+    samplesPage.value = 1
+  } else {
+    samplesMore.value = true
+  }
+  try {
+    const out = await api.listResourceSamples(id, `page=${page}&page_size=20`)
+    if (detail.value?.instance_id !== id) return
+    const items = out?.items || []
+    samples.value = page <= 1 ? items : samples.value.concat(items)
+    samplesTotal.value = Number(out?.total) || 0
+    samplesPage.value = page
+  } catch (e) {
+    if (detail.value?.instance_id !== id) return
+    if (page <= 1) samplesError.value = e?.message || '计量样本读取失败'
+    else toast.error(e)
+  } finally {
+    if (detail.value?.instance_id === id) {
+      samplesLoading.value = false
+      samplesMore.value = false
+    }
+  }
+}
+
+function moreSamples() {
+  const id = detail.value?.instance_id
+  if (!id || samplesMore.value) return
+  return loadSamples(id, samplesPage.value + 1)
+}
 
 async function openDetail(row) {
   detail.value = row
   job.value = null
   detailError.value = ''
+  samples.value = []
+  samplesTotal.value = 0
+  samplesPage.value = 1
+  samplesError.value = ''
+  samplesMore.value = false
+  samplesLoading.value = true
   detailLoading.value = true
   const id = row.instance_id
   try {
     const full = await api.getResource(id)
     if (detail.value?.instance_id !== id) return
     detail.value = full
+    const pending = [loadSamples(id)]
     if (full.provisioning_id) {
-      const j = await api.getProvisioning(full.provisioning_id)
-      if (detail.value?.instance_id === id) job.value = j
+      pending.push(api.getProvisioning(full.provisioning_id).then((j) => {
+        if (detail.value?.instance_id === id) job.value = j
+      }))
     }
+    await Promise.all(pending)
   } catch (e) {
-    if (detail.value?.instance_id === id) detailError.value = e.message
+    if (detail.value?.instance_id === id) {
+      detailError.value = e.message
+      samplesLoading.value = false
+    }
   } finally {
     if (detail.value?.instance_id === id) detailLoading.value = false
   }
@@ -215,6 +303,12 @@ function closeDetail() {
   detail.value = null
   job.value = null
   detailError.value = ''
+  samples.value = []
+  samplesTotal.value = 0
+  samplesPage.value = 1
+  samplesError.value = ''
+  samplesMore.value = false
+  samplesLoading.value = false
 }
 
 // --- actions ---------------------------------------------------------------
@@ -224,7 +318,7 @@ async function retry(row) {
     level: 'caution',
     title: '重试开通',
     message: `重新执行开通任务 ${row.provisioning_id}？`,
-    impact: ['会在本次请求里重新跑完整的开通流程，可能需要一些时间。', '重试后仍然失败的，可以再强制释放。'],
+    impact: ['会重新执行这一单。本机开通在这次请求里做完；集群代理开通在入队后就返回，结果随后出现在列表里。', '重试后仍然失败的，可以再强制释放。'],
     confirmText: '重试',
   })
   if (!ok) return

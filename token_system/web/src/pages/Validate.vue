@@ -1,8 +1,5 @@
 <template>
   <section class="card">
-    <p class="lead tight">
-      非法参数在校验闸返回，不会转发。空列表表示不额外限制。规则进快照，网关不查库。
-    </p>
     <div v-if="error" class="alert err">{{ error }}</div>
 
     <div class="toolbar">

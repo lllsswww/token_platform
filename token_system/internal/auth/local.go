@@ -150,11 +150,11 @@ func (p *Local) CurrentUser(ctx context.Context, userID int64) (Identity, error)
 		if kind == "" {
 			kind = "enterprise"
 		}
-		scope = DataScope{Type: "tenant", TenantID: &tid, TenantKind: kind}
+		scope = DataScope{Type: "tenant", TenantID: &tid, TenantKind: kind, TenantName: strings.TrimSpace(chosen.TenantName)}
 	}
 
 	return Identity{
-		User:               UserInfo{ID: u.ID, Name: u.Name, Email: u.Email, EmailStatus: u.EmailStatus, Phone: u.Phone},
+		User:               UserInfo{ID: u.ID, Name: u.Name, DisplayName: strings.TrimSpace(u.DisplayName), Email: u.Email, EmailStatus: u.EmailStatus, Phone: u.Phone},
 		Roles:              roleCodes,
 		Capabilities:       caps,
 		DataScope:          scope,

@@ -40,6 +40,21 @@ const (
 	JobRolledBack   = "ROLLED_BACK"
 	JobPartial      = "PARTIAL"
 
+	// Saga step kinds (batch 6A). A provision step is one resource of the plan.
+	StepKindCheck     = "check"
+	StepKindCluster   = "cluster"
+	StepKindProvision = "provision"
+	StepKindBind      = "bind"
+	StepKindSettle    = "settle"
+
+	StepRunning   = "running"
+	StepSucceeded = "succeeded"
+	StepFailed    = "failed"
+
+	// Compensation is a column of the step, not a second row.
+	StepCompensateOK     = "succeeded"
+	StepCompensateFailed = "failed"
+
 	BundleStandard = "standard"
 	BundleCustom   = "custom"
 
@@ -522,6 +537,8 @@ type Job struct {
 	CreatedAt   time.Time
 	UpdatedAt   time.Time
 	Instances   []Instance
+	// Steps is filled only for the detail read. List queries leave it nil.
+	Steps []Step
 }
 
 type JobDTO struct {
@@ -538,6 +555,62 @@ type JobDTO struct {
 	CreatedAt      string          `json:"created_at"`
 	UpdatedAt      string          `json:"updated_at"`
 	Instances      []InstanceDTO   `json:"instances,omitempty"`
+	Steps          []StepDTO       `json:"steps,omitempty"`
+}
+
+// Step is one row of provisioning_step: the start, the outcome and, when the
+// Saga rolls the step back, the compensation result.
+type Step struct {
+	ID               int64
+	ProvisioningID   string
+	Seq              int
+	Attempt          int
+	Kind             string
+	ResourceType     string
+	SKUCode          string
+	Name             string
+	Status           string
+	ErrorMessage     string
+	CompensateStatus string
+	CompensateError  string
+	StartedAt        time.Time
+	FinishedAt       time.Time
+	HasFinished      bool
+}
+
+type StepDTO struct {
+	Seq              int    `json:"seq"`
+	Attempt          int    `json:"attempt"`
+	Kind             string `json:"kind"`
+	ResourceType     string `json:"resource_type,omitempty"`
+	SKUCode          string `json:"sku_code,omitempty"`
+	Name             string `json:"name"`
+	Status           string `json:"status"`
+	ErrorMessage     string `json:"error_message,omitempty"`
+	CompensateStatus string `json:"compensate_status,omitempty"`
+	CompensateError  string `json:"compensate_error,omitempty"`
+	StartedAt        string `json:"started_at"`
+	FinishedAt       string `json:"finished_at,omitempty"`
+}
+
+func (st Step) ToDTO() StepDTO {
+	dto := StepDTO{
+		Seq:              st.Seq,
+		Attempt:          st.Attempt,
+		Kind:             st.Kind,
+		ResourceType:     st.ResourceType,
+		SKUCode:          st.SKUCode,
+		Name:             st.Name,
+		Status:           st.Status,
+		ErrorMessage:     st.ErrorMessage,
+		CompensateStatus: st.CompensateStatus,
+		CompensateError:  st.CompensateError,
+		StartedAt:        st.StartedAt.Format(time.RFC3339Nano),
+	}
+	if st.HasFinished {
+		dto.FinishedAt = st.FinishedAt.Format(time.RFC3339Nano)
+	}
+	return dto
 }
 
 func (j Job) ToDTO() JobDTO {
@@ -562,6 +635,12 @@ func (j Job) ToDTO() JobDTO {
 	}
 	for _, inst := range j.Instances {
 		dto.Instances = append(dto.Instances, inst.ToDTO())
+	}
+	if len(j.Steps) > 0 {
+		dto.Steps = make([]StepDTO, len(j.Steps))
+		for i, st := range j.Steps {
+			dto.Steps[i] = st.ToDTO()
+		}
 	}
 	return dto
 }

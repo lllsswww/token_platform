@@ -347,6 +347,23 @@ func (s *Store) SetInstanceStatus(ctx context.Context, tx queryer, instanceID, s
 	return err
 }
 
+// OrderAnchorCluster is the cluster an additional purchase was pinned to.
+// found is false when the order has no purchase_anchor row.
+func (s *Store) OrderAnchorCluster(ctx context.Context, orderNo string) (string, bool, error) {
+	if s == nil || s.DB == nil || strings.TrimSpace(orderNo) == "" {
+		return "", false, nil
+	}
+	var cluster string
+	err := s.DB.QueryRowContext(ctx, `SELECT cluster_ref FROM purchase_anchor WHERE order_no = ?`, orderNo).Scan(&cluster)
+	if isNoRows(err) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return strings.TrimSpace(cluster), true, nil
+}
+
 func (s *Store) GetInstance(ctx context.Context, id string) (Instance, error) {
 	inst, err := scanInstance(s.DB.QueryRowContext(ctx, instanceSelect+` WHERE i.instance_id = ?`, id))
 	if err != nil {
@@ -817,6 +834,32 @@ func (s *Store) StuckJobs(ctx context.Context, statuses []string, before time.Ti
 		if oldest.Valid && (out.Oldest.IsZero() || oldest.Time.Before(out.Oldest)) {
 			out.Oldest = oldest.Time
 		}
+	}
+	return out, rows.Err()
+}
+
+// ListDrivingJobIDs returns jobs the agent driver should keep moving.
+// Oldest updates come first so one busy job does not hide the rest.
+func (s *Store) ListDrivingJobIDs(ctx context.Context, limit int) ([]string, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	rows, err := s.DB.QueryContext(ctx, `
+		SELECT provisioning_id FROM provisioning_job
+		WHERE status IN (?, ?)
+		ORDER BY updated_at ASC, provisioning_id ASC
+		LIMIT ?`, JobPending, JobProvisioning, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]string, 0)
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
 	}
 	return out, rows.Err()
 }

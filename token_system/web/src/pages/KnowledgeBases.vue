@@ -1,8 +1,5 @@
 <template>
   <section class="card">
-    <p class="lead tight">
-      原文进对象存储，库里只留 <span class="mono">object_key</span>。知识库是资料，不是模型。建好并索引变绿后，到 <router-link to="/playground">试调用</router-link> 里选任意已有模型再勾选这个库即可问答。
-    </p>
     <div v-if="error" class="alert err">{{ error }}</div>
     <div v-if="notice" class="alert ok">
       <template v-if="noticePlayground">知识库已创建。上传文档后，到 <router-link to="/playground">试调用</router-link> 里选模型并勾选这个库。</template>

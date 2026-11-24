@@ -5,7 +5,6 @@
       <button v-if="canOrders" type="button" :class="{ on: section === 'orders' }" @click="openSection('orders')">订单</button>
       <button v-if="canInvoices" type="button" :class="{ on: section === 'invoices' }" @click="openSection('invoices')">发票</button>
     </div>
-    <p v-if="sectionNote" class="muted tiny bill-section-note">{{ sectionNote }}</p>
 
     <section v-if="section === 'usage'" class="bill-usage">
       <form class="bill-toolbar" @submit.prevent="query">
@@ -137,10 +136,6 @@ function allowedSection(name) {
 }
 
 const section = computed(() => allowedSection(String(route.query.section || 'usage')))
-const sectionNote = computed(() => {
-  if (section.value === 'invoices') return '企业开票资料、申请与红冲。金额来自已出账账单，不能手填。'
-  return ''
-})
 
 function openSection(name) {
   const next = allowedSection(name)
@@ -529,7 +524,6 @@ function exportCsv() {
 
 <style scoped>
 .bill-sections { margin-bottom: 0.35rem; }
-.bill-section-note { margin: 0 0 0.85rem; }
 .bill-usage { margin-top: 0.35rem; }
 
 .bill-toolbar {

@@ -197,9 +197,12 @@ func (s *Server) Engine() *gin.Engine {
 		priv.GET("/tenants", s.requireCap("tenant.read"), s.listTenants)
 		priv.POST("/tenants", s.requireCap("tenant.write"), s.requirePlatformAudience(), s.createTenant)
 		priv.GET("/tenants/:id", s.requireCap("tenant.read"), s.getTenant)
+		priv.POST("/tenants/:id/owner", s.requireCap("tenant.write"), s.requirePlatformAudience(), s.attachTenantOwner)
+		priv.POST("/tenants/:id/account", s.requireCap("tenant.write"), s.requirePlatformAudience(), s.ensureTenantAccountRow)
 		priv.PUT("/tenants/:id", s.requireCap("tenant.write"), s.requirePlatformAudience(), s.updateTenant)
 		priv.POST("/tenants/:id/suspend", s.requireCap("tenant.write"), s.requirePlatformAudience(), s.suspendTenant)
 		priv.POST("/tenants/:id/unsuspend", s.requireCap("tenant.write"), s.requirePlatformAudience(), s.unsuspendTenant)
+		priv.DELETE("/tenants/:id", s.requireCap("tenant.write"), s.requirePlatformAudience(), s.deleteTenant)
 		priv.PUT("/tenants/:id/billing", s.requireCap("tenant.billing.write"), s.requirePlatformAudience(), s.updateTenantBilling)
 
 		priv.GET("/tokens", s.requireCap("token.read"), s.listTokens)
@@ -421,6 +424,7 @@ func (s *Server) Engine() *gin.Engine {
 
 		priv.GET("/resources", s.requireCap("provisioning.read"), s.listResources)
 		priv.GET("/resources/:id", s.requireCap("provisioning.read"), s.getResource)
+		priv.GET("/resources/:id/samples", s.requireCap("provisioning.read"), s.listResourceSamples)
 		priv.GET("/resources/:id/force-release", s.requireCap("resource.force_release"), s.requirePlatformAudience(), s.previewForceRelease(catalog.ForceTargetInstance))
 		priv.POST("/resources/:id/force-release", s.requireCap("resource.force_release"), s.requirePlatformAudience(), s.requireReauthAlways(0), s.requireReasonAlways(catalog.ForceReleaseMinReason), s.forceRelease(catalog.ForceTargetInstance))
 		priv.GET("/members", s.requireCap("member.read"), s.listMembers)

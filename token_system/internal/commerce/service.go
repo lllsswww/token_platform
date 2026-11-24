@@ -14,6 +14,7 @@ import (
 	"token_system/internal/catalog"
 	"token_system/internal/notify"
 	"token_system/internal/observe"
+	"token_system/internal/store"
 )
 
 type Service struct {
@@ -297,6 +298,11 @@ type CreateOrderIn struct {
 	Items    []OrderLineIn `json:"items"`
 	Compose  bool          `json:"compose"`
 	IdemKey  string        `json:"idem_key"`
+	// BindTo is the instance an additional purchase stays with. Empty for an
+	// ordinary order. ClusterRef, when set, must be that instance's cluster;
+	// the platform does not move the order, and the customer UI does not send it.
+	BindTo     string `json:"bind_to,omitempty"`
+	ClusterRef string `json:"cluster_ref,omitempty"`
 }
 
 type OrderLineIn struct {
@@ -321,11 +327,17 @@ func (s *Service) CreateOrder(ctx context.Context, in CreateOrderIn) (Order, err
 	if in.Compose && (in.BundleID > 0 || strings.TrimSpace(in.SKUCode) != "") {
 		return Order{}, fmt.Errorf("%w: 自由搭配只提交 items", catalog.ErrInvalid)
 	}
-	items, total, err := s.buildOrderItems(ctx, in)
+	items, total, anchor, err := s.buildOrderItems(ctx, in)
 	if err != nil {
 		return Order{}, err
 	}
-	hash := hashBody(fmt.Sprintf("%d|%s|%s|%d|%t|%s", in.TenantID, total.StringFixed(8), cur, in.BundleID, in.Compose, itemHash(items)))
+	// The extra fields are omitted when this is not an additional purchase, so
+	// an idempotency key recorded before bind_to existed still matches.
+	ident := fmt.Sprintf("%d|%s|%s|%d|%t|%s", in.TenantID, total.StringFixed(8), cur, in.BundleID, in.Compose, itemHash(items))
+	if strings.TrimSpace(in.BindTo) != "" || strings.TrimSpace(in.ClusterRef) != "" {
+		ident += "|" + strings.TrimSpace(in.BindTo) + "|" + strings.TrimSpace(in.ClusterRef)
+	}
+	hash := hashBody(ident)
 	if in.IdemKey != "" {
 		if rec, err := s.reuseIdem(ctx, in.IdemKey, IdemOrder, hash); err != nil {
 			return Order{}, err
@@ -354,6 +366,12 @@ func (s *Service) CreateOrder(ctx context.Context, in CreateOrderIn) (Order, err
 	if err := s.Store.InsertOrder(ctx, tx, o); err != nil {
 		return Order{}, err
 	}
+	if strings.TrimSpace(in.BindTo) != "" {
+		anchor.OrderNo = o.OrderNo
+		if err := savePurchaseAnchorTx(ctx, tx, anchor); err != nil {
+			return Order{}, err
+		}
+	}
 	if in.IdemKey != "" {
 		if err := s.Store.InsertIdem(ctx, tx, in.IdemKey, IdemOrder, OrderCreated, hash, o.OrderNo); err != nil {
 			if isDup(err) {
@@ -373,7 +391,7 @@ func (s *Service) CreateOrder(ctx context.Context, in CreateOrderIn) (Order, err
 	return s.Store.GetOrder(ctx, o.OrderNo)
 }
 
-func (s *Service) buildOrderItems(ctx context.Context, in CreateOrderIn) ([]OrderItem, decimal.Decimal, error) {
+func (s *Service) buildOrderItems(ctx context.Context, in CreateOrderIn) ([]OrderItem, decimal.Decimal, catalog.PurchaseAnchor, error) {
 	codes := make([]string, 0)
 	for _, it := range in.Items {
 		if c := strings.TrimSpace(it.SKUCode); c != "" && !strings.EqualFold(c, SKUBalance) {
@@ -386,7 +404,7 @@ func (s *Service) buildOrderItems(ctx context.Context, in CreateOrderIn) ([]Orde
 	}
 	if in.BundleID > 0 || len(codes) > 0 {
 		if s.Catalog == nil {
-			return nil, decimal.Zero, fmt.Errorf("catalog is not configured")
+			return nil, decimal.Zero, catalog.PurchaseAnchor{}, fmt.Errorf("catalog is not configured")
 		}
 		qtyByCode := map[string]decimal.Decimal{}
 		for _, it := range in.Items {
@@ -397,9 +415,19 @@ func (s *Service) buildOrderItems(ctx context.Context, in CreateOrderIn) ([]Orde
 				}
 			}
 		}
-		plan, err := s.Catalog.PreviewPlanWithQty(ctx, codes, qtyByCode, in.BundleID, in.Compose)
+		var bind *catalog.BindToRequest
+		if id := strings.TrimSpace(in.BindTo); id != "" {
+			bind = &catalog.BindToRequest{
+				OrderNo:          "preview",
+				AnchorInstanceID: id,
+				BuyerTenantID:    in.TenantID,
+				RequestedCluster: in.ClusterRef,
+				Now:              s.now(),
+			}
+		}
+		plan, anchor, err := s.Catalog.PreviewPlanBound(ctx, codes, qtyByCode, in.BundleID, in.Compose, bind)
 		if err != nil {
-			return nil, decimal.Zero, err
+			return nil, decimal.Zero, catalog.PurchaseAnchor{}, err
 		}
 		items := make([]OrderItem, 0, len(plan))
 		total := decimal.Zero
@@ -421,9 +449,23 @@ func (s *Service) buildOrderItems(ctx context.Context, in CreateOrderIn) ([]Orde
 			})
 			total = total.Add(amt)
 		}
-		return items, total, nil
+		return items, total, anchor, nil
 	}
-	return nil, decimal.Zero, fmt.Errorf("%w: 预付入账请使用充值单，订单只出售商品", ErrInvalidAmount)
+	return nil, decimal.Zero, catalog.PurchaseAnchor{}, fmt.Errorf("%w: 预付入账请使用充值单，订单只出售商品", ErrInvalidAmount)
+}
+
+func savePurchaseAnchorTx(ctx context.Context, tx *sql.Tx, anchor catalog.PurchaseAnchor) error {
+	row := store.PurchaseAnchor{
+		OrderNo:          anchor.OrderNo,
+		AnchorInstanceID: anchor.AnchorInstanceID,
+		TenantID:         anchor.TenantID,
+		ClusterRef:       anchor.ClusterRef,
+		Status:           anchor.Status,
+	}
+	if anchor.HasRetainUntil {
+		row.StorageRetainUntil = sql.NullTime{Time: anchor.StorageRetainUntil, Valid: true}
+	}
+	return (&store.Store{}).SavePurchaseAnchorTx(ctx, tx, row)
 }
 
 func orderHasExplicitSKU(in CreateOrderIn) bool {

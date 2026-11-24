@@ -147,6 +147,10 @@ func (b *SQLBook) Claim(ctx context.Context, in ClaimRequest) (Task, bool, error
 		return Task{}, false, err
 	}
 	now := normNow(in.Now)
+	clause, kindArgs, err := kindClause(in.Kinds)
+	if err != nil {
+		return Task{}, false, err
+	}
 	var id string
 	if in.TaskID != "" {
 		id, err = normTaskID(in.TaskID)
@@ -178,13 +182,13 @@ func (b *SQLBook) Claim(ctx context.Context, in ClaimRequest) (Task, bool, error
 	default:
 		cur, err = b.lockOne(ctx, tx, `
 			SELECT task_id FROM cluster_task
-			WHERE cluster_ref = ? AND status = 'claimed' AND lease_owner = ?
-			ORDER BY created_at, task_id LIMIT 1 FOR UPDATE`, cluster, owner)
+			WHERE cluster_ref = ? AND status = 'claimed' AND lease_owner = ?`+clause+`
+			ORDER BY created_at, task_id LIMIT 1 FOR UPDATE`, append([]any{cluster, owner}, kindArgs...)...)
 		if errors.Is(err, sql.ErrNoRows) {
 			cur, err = b.lockOne(ctx, tx, `
 				SELECT task_id FROM cluster_task
-				WHERE cluster_ref = ? AND status = 'pending'
-				ORDER BY created_at, task_id LIMIT 1 FOR UPDATE`, cluster)
+				WHERE cluster_ref = ? AND status = 'pending'`+clause+`
+				ORDER BY created_at, task_id LIMIT 1 FOR UPDATE`, append([]any{cluster}, kindArgs...)...)
 		}
 		if errors.Is(err, sql.ErrNoRows) {
 			return Task{}, false, ErrEmpty
@@ -229,6 +233,35 @@ func (b *SQLBook) Claim(ctx context.Context, in ClaimRequest) (Task, bool, error
 	}
 	got, err := b.load(ctx, b.DB, cur.TaskID)
 	return got, false, err
+}
+
+func (b *SQLBook) Get(ctx context.Context, taskID string) (Task, error) {
+	id, err := normTaskID(taskID)
+	if err != nil {
+		return Task{}, err
+	}
+	tx, err := b.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return Task{}, err
+	}
+	defer tx.Rollback()
+	if err := expireTx(ctx, tx, time.Now()); err != nil {
+		return Task{}, err
+	}
+	cur, err := b.loadTx(ctx, tx, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		if cerr := tx.Commit(); cerr != nil {
+			return Task{}, cerr
+		}
+		return Task{}, ErrNotFound
+	}
+	if err != nil {
+		return Task{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Task{}, err
+	}
+	return cur, nil
 }
 
 func (b *SQLBook) Finish(ctx context.Context, in FinishRequest) (Task, bool, error) {
@@ -283,13 +316,42 @@ func (b *SQLBook) Finish(ctx context.Context, in FinishRequest) (Task, bool, err
 		return Task{}, false, ErrNotFound
 	}
 	if terminal(cur.Status) {
-		if !sameResult(cur, in.Status, outputs, errText) {
-			return Task{}, false, ErrClosed
+		if sameResult(cur, in.Status, outputs, errText) {
+			if err := tx.Commit(); err != nil {
+				return Task{}, false, err
+			}
+			return cur, true, nil
 		}
-		if err := tx.Commit(); err != nil {
-			return Task{}, false, err
+		if in.Status == StatusSucceeded && releaseDeletionAccepted(cur) {
+			noteReleaseDeletion(&cur, outputs, now)
+			if _, err := tx.ExecContext(ctx, `
+				UPDATE cluster_task
+				SET status = ?, result_json = ?, error_text = ?, finished_at = ?,
+				    lease_owner = '', lease_until = NULL
+				WHERE task_id = ? AND status IN ('cancelled', 'timed_out')`,
+				cur.Status, outputs, cur.Error, now, id); err != nil {
+				return Task{}, false, err
+			}
+			if err := tx.Commit(); err != nil {
+				return Task{}, false, err
+			}
+			got, err := b.load(ctx, b.DB, id)
+			return got, false, err
 		}
-		return cur, true, nil
+		switch lateOutcome(cur, nil) {
+		case "adopt", "park":
+			adopted, replay, aerr := b.settleLateSuccess(ctx, tx, cur, outputs, now)
+			if aerr == nil {
+				if err := tx.Commit(); err != nil {
+					return Task{}, false, err
+				}
+				return adopted, replay, nil
+			}
+			if !errors.Is(aerr, ErrClosed) {
+				return Task{}, false, aerr
+			}
+		}
+		return Task{}, false, ErrClosed
 	}
 	if cur.Status != StatusClaimed || cur.LeaseOwner != owner {
 		return Task{}, false, ErrNotClaimed
@@ -312,6 +374,272 @@ func (b *SQLBook) Finish(ctx context.Context, in FinishRequest) (Task, bool, err
 	}
 	got, err := b.load(ctx, b.DB, id)
 	return got, false, err
+}
+
+func (b *SQLBook) settleLateSuccess(ctx context.Context, tx *sql.Tx, cur Task, outputs string, now time.Time) (Task, bool, error) {
+	instanceID := InstanceIDOf(cur.Params)
+	var rel *Task
+	loaded, err := b.loadTx(ctx, tx, ReleaseTaskID(instanceID))
+	if err == nil {
+		rel = &loaded
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return Task{}, false, err
+	}
+	switch lateOutcome(cur, rel) {
+	case "park":
+		replay := parkLateSuccess(&cur, outputs, now)
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE cluster_task
+			SET result_json = ?, error_text = ?, finished_at = ?,
+			    lease_owner = '', lease_until = NULL
+			WHERE task_id = ? AND status = 'timed_out'`,
+			outputs, cur.Error, now, cur.TaskID); err != nil {
+			return Task{}, false, err
+		}
+		got, err := b.loadTx(ctx, tx, cur.TaskID)
+		return got, replay, err
+	case "adopt":
+		if err := cancelReleaseTx(ctx, tx, rel, now); err != nil {
+			return Task{}, false, err
+		}
+		res, err := tx.ExecContext(ctx, `
+			UPDATE cluster_task
+			SET status = ?, result_json = ?, error_text = '', finished_at = ?,
+			    lease_owner = '', lease_until = NULL
+			WHERE task_id = ? AND status = 'timed_out'`,
+			StatusSucceeded, outputs, now, cur.TaskID)
+		if err != nil {
+			return Task{}, false, err
+		}
+		n, _ := res.RowsAffected()
+		if n == 0 {
+			return Task{}, false, ErrClosed
+		}
+		got, err := b.loadTx(ctx, tx, cur.TaskID)
+		return got, false, err
+	default:
+		return Task{}, false, ErrClosed
+	}
+}
+
+func cancelReleaseTx(ctx context.Context, tx *sql.Tx, rel *Task, now time.Time) error {
+	if rel == nil || !cancelPendingRelease(rel, now) {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, `
+		UPDATE cluster_task
+		SET status = ?, error_text = ?, finished_at = ?, lease_owner = '', lease_until = NULL
+		WHERE task_id = ? AND status = 'pending'`,
+		rel.Status, rel.Error, now, rel.TaskID)
+	return err
+}
+
+func (b *SQLBook) AdoptParked(ctx context.Context, taskID string, now time.Time) (Task, error) {
+	id, err := normTaskID(taskID)
+	if err != nil {
+		return Task{}, err
+	}
+	now = normNow(now)
+	tx, err := b.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return Task{}, err
+	}
+	defer tx.Rollback()
+	if err := expireTx(ctx, tx, now); err != nil {
+		return Task{}, err
+	}
+	cur, err := b.loadTx(ctx, tx, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Task{}, ErrNotFound
+	}
+	if err != nil {
+		return Task{}, err
+	}
+	if cur.Status == StatusSucceeded {
+		if err := tx.Commit(); err != nil {
+			return Task{}, err
+		}
+		return cur, nil
+	}
+	if cur.Status != StatusTimedOut || cur.Error != LateSuccessParked || len(cur.Result) == 0 {
+		return Task{}, ErrNotReady
+	}
+	var rel *Task
+	loaded, err := b.loadTx(ctx, tx, ReleaseTaskID(InstanceIDOf(cur.Params)))
+	if err == nil {
+		rel = &loaded
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return Task{}, err
+	}
+	if rel != nil && rel.Status == StatusClaimed {
+		return Task{}, ErrHeld
+	}
+	if rel != nil && rel.Status == StatusSucceeded {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE cluster_task
+			SET error_text = 'deadline exceeded', result_json = NULL
+			WHERE task_id = ? AND status = 'timed_out' AND error_text = ?`,
+			id, LateSuccessParked); err != nil {
+			return Task{}, err
+		}
+		if err := tx.Commit(); err != nil {
+			return Task{}, err
+		}
+		return Task{}, ErrClosed
+	}
+	if err := cancelReleaseTx(ctx, tx, rel, now); err != nil {
+		return Task{}, err
+	}
+	res, err := tx.ExecContext(ctx, `
+		UPDATE cluster_task
+		SET status = ?, error_text = '', finished_at = ?,
+		    lease_owner = '', lease_until = NULL
+		WHERE task_id = ? AND status = 'timed_out' AND error_text = ?`,
+		StatusSucceeded, now, id, LateSuccessParked)
+	if err != nil {
+		return Task{}, err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return Task{}, ErrNotReady
+	}
+	if err := tx.Commit(); err != nil {
+		return Task{}, err
+	}
+	return b.load(ctx, b.DB, id)
+}
+
+func (b *SQLBook) RenewRelease(ctx context.Context, taskID string, deadline, now time.Time) (Task, error) {
+	id, err := normTaskID(taskID)
+	if err != nil {
+		return Task{}, err
+	}
+	now = normNow(now)
+	if deadline.IsZero() {
+		deadline = now.Add(DefaultDeadline)
+	}
+	if !deadline.After(now) || deadline.Sub(now) > MaxDeadline {
+		return Task{}, fmt.Errorf("%w: deadline", ErrBadTask)
+	}
+	tx, err := b.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return Task{}, err
+	}
+	defer tx.Rollback()
+	if err := expireTx(ctx, tx, now); err != nil {
+		return Task{}, err
+	}
+	cur, err := b.loadTx(ctx, tx, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Task{}, ErrNotFound
+	}
+	if err != nil {
+		return Task{}, err
+	}
+	if !isReleaseKind(cur.Kind) {
+		return Task{}, fmt.Errorf("%w: kind", ErrBadTask)
+	}
+	switch cur.Status {
+	case StatusPending, StatusClaimed, StatusSucceeded:
+		if err := tx.Commit(); err != nil {
+			return Task{}, err
+		}
+		return cur, nil
+	case StatusTimedOut, StatusFailed, StatusCancelled:
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE cluster_task
+			SET status = 'pending', error_text = '', result_json = NULL, finished_at = NULL,
+			    lease_owner = '', lease_until = NULL, deadline_at = ?
+			WHERE task_id = ? AND status IN ('timed_out', 'failed', 'cancelled')`,
+			deadline, id); err != nil {
+			return Task{}, err
+		}
+		if err := tx.Commit(); err != nil {
+			return Task{}, err
+		}
+		return b.load(ctx, b.DB, id)
+	default:
+		return Task{}, ErrBadTask
+	}
+}
+
+func (b *SQLBook) ListSucceededReleases(ctx context.Context, limit int) ([]Task, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	rows, err := b.DB.QueryContext(ctx, taskSelect+`
+		WHERE status = 'succeeded' AND kind IN (?, ?, ?)
+		ORDER BY finished_at DESC, task_id DESC
+		LIMIT ?`, KindGPURelease, KindStorageRelease, KindNetworkRelease, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]Task, 0)
+	for rows.Next() {
+		task, err := scanTask(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, task)
+	}
+	return out, rows.Err()
+}
+
+func (b *SQLBook) ReleaseIfAbandoned(ctx context.Context, provisionID string, rel EnqueueRequest) (Task, error) {
+	prepared, err := prepareEnqueue(rel)
+	if err != nil {
+		return Task{}, err
+	}
+	id, err := normTaskID(provisionID)
+	if err != nil {
+		return Task{}, err
+	}
+	tx, err := b.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return Task{}, err
+	}
+	defer tx.Rollback()
+	if err := expireTx(ctx, tx, prepared.CreatedAt); err != nil {
+		return Task{}, err
+	}
+	prov, err := b.loadTx(ctx, tx, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Task{}, ErrNotFound
+	}
+	if err != nil {
+		return Task{}, err
+	}
+	if prov.Status == StatusSucceeded {
+		return Task{}, ErrAdopted
+	}
+	if prov.Status == StatusPending || prov.Status == StatusClaimed {
+		return Task{}, ErrNotReady
+	}
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO cluster_task
+		  (task_id, cluster_ref, kind, params_json, status, attempt, lease_sec, deadline_at, created_at)
+		VALUES (?, ?, ?, ?, 'pending', 0, ?, ?, ?)`,
+		prepared.TaskID, prepared.ClusterRef, prepared.Kind, string(prepared.Params),
+		prepared.LeaseSec, prepared.DeadlineAt, prepared.CreatedAt); err != nil {
+		if !isDup(err) {
+			return Task{}, err
+		}
+	}
+	got, err := b.loadTx(ctx, tx, prepared.TaskID)
+	if err != nil {
+		return Task{}, err
+	}
+	if got.ClusterRef != prepared.ClusterRef || got.Kind != prepared.Kind || string(got.Params) != string(prepared.Params) {
+		return Task{}, ErrConflict
+	}
+	if err := tx.Commit(); err != nil {
+		return Task{}, err
+	}
+	return got, nil
 }
 
 func expireTx(ctx context.Context, tx *sql.Tx, now time.Time) error {
@@ -355,7 +683,11 @@ const taskSelect = `
 	       lease_owner, lease_until, deadline_at, result_json, error_text, created_at, finished_at
 	FROM cluster_task`
 
-func scanTask(row *sql.Row) (Task, error) {
+type rowScanner interface {
+	Scan(dest ...any) error
+}
+
+func scanTask(row rowScanner) (Task, error) {
 	var t Task
 	var params string
 	var leaseOwner, result sql.NullString

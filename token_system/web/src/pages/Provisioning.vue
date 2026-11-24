@@ -181,6 +181,24 @@
         </tbody>
       </table>
 
+      <h3 class="prov-h">开通步骤</h3>
+      <p v-if="!detailLoading && !detailSteps.length" class="muted tiny" data-detail-no-steps>这次开通没有步骤记录。</p>
+      <table v-else-if="detailSteps.length" class="price-table" data-detail-steps>
+        <thead><tr><th>步骤</th><th>状态</th><th>耗时</th><th>补偿</th></tr></thead>
+        <tbody>
+          <tr v-for="st in detailSteps" :key="`${st.attempt}-${st.seq}`" data-step-row :data-step-type="st.resource_type || st.kind" :data-step-attempt="st.attempt">
+            <td>
+              {{ stepTitle(st) }}<span v-if="detailHasRetry && st.attempt > 0" class="muted tiny"> · 第 {{ st.attempt + 1 }} 次</span>
+              <div v-if="st.error_message" class="danger-text tiny" data-step-error>{{ st.error_message }}</div>
+              <div v-if="st.compensate_error" class="danger-text tiny" data-step-compensate-error>补偿：{{ st.compensate_error }}</div>
+            </td>
+            <td><span class="badge" :class="stepClass(st.status)" data-step-status>{{ stepStatusLabel(st.status) }}</span></td>
+            <td data-step-duration>{{ stepDuration(st) || '—' }}</td>
+            <td data-step-compensate>{{ compensateLabel(st.compensate_status) || '—' }}</td>
+          </tr>
+        </tbody>
+      </table>
+
       <h3 class="prov-h">实例</h3>
       <p v-if="!detailInstances.length" class="muted tiny" data-detail-no-instances>还没有创建实例。</p>
       <table v-else class="price-table" data-detail-instances>
@@ -205,7 +223,6 @@
           <button v-if="portal && detail.status === 'ACTIVE' && hasRunning(detail)" class="btn secondary btn-sm" type="button" :disabled="busy === detail.provisioning_id" @click="release(detail)">释放资源</button>
         </Can>
       </div>
-      <p class="muted tiny">每一步（网络、存储、GPU）的耗时和补偿结果还没有记录，后续版本补充。</p>
     </aside>
   </div>
 
@@ -228,8 +245,9 @@ import { useConfirm } from '../composables/useConfirm'
 import { useToast } from '../composables/useToast'
 import {
   BATCH_RETRY_CONCURRENCY, JOB_STATUSES, MAX_BATCH_RETRY, PAGE_SIZE,
-  buildQuery, canRetry, durationText, filterProblem, formatFullTime, formatTime, instanceLabel, isInProgress,
+  buildQuery, canRetry, compensateLabel, durationText, filterProblem, formatFullTime, formatTime, instanceLabel, isInProgress,
   jobClass, jobLabel, needsPolling, pageCount, planItems, resourceTypeLabel, runLimited, skuSummary, statsCards,
+  stepClass, stepDuration, stepStatusLabel, stepTitle,
 } from '../provisioning-view'
 
 const { ask } = useConfirm()
@@ -472,6 +490,8 @@ const detailLoading = ref(false)
 const detailError = ref('')
 const detailPlan = computed(() => planItems(detail.value))
 const detailInstances = computed(() => detail.value?.instances || [])
+const detailSteps = computed(() => Array.isArray(detail.value?.steps) ? detail.value.steps : [])
+const detailHasRetry = computed(() => detailSteps.value.some((st) => Number(st.attempt) > 0))
 
 async function loadDetail(id, silent = false) {
   if (!silent) detailLoading.value = true
@@ -507,7 +527,7 @@ async function retry(row) {
     level: 'caution',
     title: '重试开通',
     message: `重新执行订单 ${row.order_id} 的开通？`,
-    impact: ['会在本次请求里重新跑完整的开通流程，可能需要一些时间。', '不会为同一订单创建第二份任务。'],
+    impact: ['会重新执行这一单。本机开通在这次请求里做完；集群代理开通在入队后就返回，结果随后出现在列表里。', '不会为同一订单创建第二份任务。'],
     confirmText: '重试',
   })
   if (!ok) return
@@ -515,12 +535,16 @@ async function retry(row) {
   try {
     await api.retryProvisioning(row.provisioning_id)
     toast.success('已重试')
-    await refreshAll()
   } catch (e) {
+    // The Saga still writes the failed step and the job status before it
+    // returns the error, so the open drawer has to be read again either way.
     toast.error(e)
-  } finally {
-    busy.value = ''
   }
+  await refreshAll()
+  if (detail.value?.provisioning_id === row.provisioning_id) {
+    await loadDetail(row.provisioning_id, true).catch(() => {})
+  }
+  busy.value = ''
 }
 
 async function release(row) {
@@ -534,9 +558,10 @@ async function release(row) {
   if (!ok) return
   busy.value = row.provisioning_id
   try {
-    await api.releaseProvisioning(row.provisioning_id)
-    toast.success('已释放本次开通的资源')
+    const out = await api.releaseProvisioning(row.provisioning_id)
     await refreshAll()
+    const pending = (out?.instances || []).some((x) => x.status && x.status !== 'RELEASED')
+    toast.success(pending ? '已提交释放，完成后列表会变成已释放' : '已释放本次开通的资源')
   } catch (e) {
     toast.error(e)
   } finally {
@@ -595,7 +620,7 @@ async function batchRetry() {
     level: 'caution',
     title: '批量重试开通',
     message: `重试选中的 ${ids.length} 个失败任务？`,
-    impact: [`每个任务都会重新跑完整的开通流程，最多同时 ${BATCH_RETRY_CONCURRENCY} 个，可能需要几分钟。`, '失败的任务不会中断其余任务。'],
+    impact: [`每个任务都会重新执行。本机开通在这次请求里做完；集群代理开通在入队后就返回。最多同时 ${BATCH_RETRY_CONCURRENCY} 个。`, '失败的任务不会中断其余任务。'],
     confirmText: '开始重试',
   })
   if (!ok) return

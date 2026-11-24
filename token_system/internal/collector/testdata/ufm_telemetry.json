@@ -1,0 +1,55 @@
+{
+  "data": {
+    "2021-12-01 19:12:06": {
+      "Port": {
+        "ec0d9a03007d7f0a_1": {
+          "statistics": {"Infiniband_MBOutRate": 1.0},
+          "guid": "ec0d9a03007d7f0a_1",
+          "name": "ufm-host87 mlx5_0"
+        }
+      }
+    },
+    "2021-12-01 19:12:36": {
+      "Port": {
+        "ec0d9a03007d7f0a_1": {
+          "statistics": {"Infiniband_MBInRate": 12.5, "Infiniband_MBOutRate": 3.25},
+          "guid": "ec0d9a03007d7f0a_1",
+          "name": "ufm-host87 mlx5_0"
+        },
+        "ec0d9a030029dba0_11": {
+          "statistics": {"Infiniband_MBInRate": 12.5, "Infiniband_MBOutRate": 3.25},
+          "guid": "ec0d9a030029dba0_11",
+          "name": "switchib:11"
+        }
+      }
+    }
+  },
+  "members": [
+    {
+      "description": "Computer IB Port",
+      "number": 1,
+      "physical_state": "Link Up",
+      "path": "default / Computer: ufm-host87 / HCA-1/1",
+      "logical_state": "Active",
+      "active_speed": "EDR",
+      "active_width": "4x",
+      "enabled_speed": ["SDR", "DDR", "QDR", "FDR", "EDR"],
+      "enabled_width": ["1x", "4x"],
+      "peer": "ec0d9a030029dba0_11",
+      "name": "ec0d9a03007d7f0a_1",
+      "guid": "ec0d9a03007d7f0a"
+    },
+    {
+      "description": "Switch IB Port",
+      "number": 11,
+      "physical_state": "Link Up",
+      "path": "default / Switch: switchib / 11",
+      "logical_state": "Active",
+      "active_speed": "EDR",
+      "active_width": "4x",
+      "peer": "ec0d9a03007d7f0a_1",
+      "name": "ec0d9a030029dba0_11",
+      "guid": "ec0d9a030029dba0"
+    }
+  ]
+}

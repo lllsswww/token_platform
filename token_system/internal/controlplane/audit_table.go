@@ -32,6 +32,7 @@ DELETE /safety/wordlists/:id safety.delete safety
 DELETE /safety/words/:id safety.delete safety
 DELETE /skus/:id sku.delete resource_sku
 DELETE /spend-budgets/:id budget.delete spend_budget
+DELETE /tenants/:id tenant.delete tenant
 DELETE /token-blacklist/:id token.blacklist.delete token_blacklist
 DELETE /validate-policies/:id validate.delete validate_policy
 
@@ -114,6 +115,8 @@ POST /sku-mappings sku.mapping.create sku_mapping
 POST /skus sku.create resource_sku
 POST /spend-budgets budget.create spend_budget
 POST /tenants tenant.create tenant
+POST /tenants/:id/account tenant.account.ensure tenant
+POST /tenants/:id/owner tenant.owner.attach tenant
 POST /tenants/:id/suspend tenant.suspend tenant
 POST /tenants/:id/unsuspend tenant.unsuspend tenant
 POST /token-blacklist token.blacklist.create token_blacklist

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"token_system/internal/clustertask"
 	"token_system/internal/inventory"
 	"token_system/internal/notify"
 
@@ -39,6 +40,13 @@ type Service struct {
 	// placed in one cluster that can sell all of its resources. Off (default),
 	// GPU stock is the pool capacity as before.
 	NodeGPU bool
+	// Tasks, when set, sends each GPU, storage and network step to the cluster
+	// queue and waits for the agent to write the result. Nil (the default)
+	// keeps Compute, Storage and Network on the local providers.
+	Tasks clustertask.Book
+	// TaskWait is how long one of those steps waits. <=0 uses
+	// clustertask.DefaultDeadline. Ignored when Tasks is nil.
+	TaskWait time.Duration
 }
 
 func NewService(store *Store) *Service {
@@ -680,30 +688,43 @@ func (s *Service) parseMapping(ctx context.Context, in MappingWrite) (Mapping, e
 }
 
 func (s *Service) PreviewPlan(ctx context.Context, codes []string, bundleID int64, compose bool) ([]PlanItem, error) {
-	return s.PreviewPlanWithQty(ctx, codes, nil, bundleID, compose)
+	plan, _, err := s.previewPlan(ctx, codes, nil, bundleID, compose, nil)
+	return plan, err
 }
 
 func (s *Service) PreviewPlanWithQty(ctx context.Context, codes []string, qtyByCode map[string]decimal.Decimal, bundleID int64, compose bool) ([]PlanItem, error) {
+	plan, _, err := s.previewPlan(ctx, codes, qtyByCode, bundleID, compose, nil)
+	return plan, err
+}
+
+// PreviewPlanBound is PreviewPlanWithQty for an additional purchase. bind nil
+// is an ordinary order. The returned anchor is not stored; the order service
+// writes it once the order number exists.
+func (s *Service) PreviewPlanBound(ctx context.Context, codes []string, qtyByCode map[string]decimal.Decimal, bundleID int64, compose bool, bind *BindToRequest) ([]PlanItem, PurchaseAnchor, error) {
+	return s.previewPlan(ctx, codes, qtyByCode, bundleID, compose, bind)
+}
+
+func (s *Service) previewPlan(ctx context.Context, codes []string, qtyByCode map[string]decimal.Decimal, bundleID int64, compose bool, bind *BindToRequest) ([]PlanItem, PurchaseAnchor, error) {
 	if compose && bundleID > 0 {
-		return nil, fmt.Errorf("%w: 自由搭配不能同时指定套餐", ErrInvalid)
+		return nil, PurchaseAnchor{}, fmt.Errorf("%w: 自由搭配不能同时指定套餐", ErrInvalid)
 	}
 	ctx = withSummaryCache(ctx)
 	skus, err := s.Store.ListSKUs(ctx, "", "")
 	if err != nil {
-		return nil, err
+		return nil, PurchaseAnchor{}, err
 	}
 	maps, err := s.Store.ListMappings(ctx, true)
 	if err != nil {
-		return nil, err
+		return nil, PurchaseAnchor{}, err
 	}
 	plan := make([]PlanItem, 0)
 	if bundleID > 0 {
 		b, err := s.Store.GetBundle(ctx, bundleID)
 		if err != nil {
-			return nil, err
+			return nil, PurchaseAnchor{}, err
 		}
 		if b.Status == StatusOffSale {
-			return nil, ErrOffShelf
+			return nil, PurchaseAnchor{}, ErrOffShelf
 		}
 		for _, it := range b.Items {
 			plan = append(plan, PlanItem{
@@ -715,7 +736,7 @@ func (s *Service) PreviewPlanWithQty(ctx context.Context, codes []string, qtyByC
 	for _, code := range codes {
 		sku, err := s.Store.GetSKUByCode(ctx, code)
 		if err != nil {
-			return nil, err
+			return nil, PurchaseAnchor{}, err
 		}
 		q := decimal.NewFromInt(1)
 		if qtyByCode != nil {
@@ -730,7 +751,7 @@ func (s *Service) PreviewPlanWithQty(ctx context.Context, codes []string, qtyByC
 	}
 	plan, err = ShapePlan(plan, skus, maps, compose)
 	if err != nil {
-		return nil, err
+		return nil, PurchaseAnchor{}, err
 	}
 	prices, _ := s.Store.CurrentSKUPrices(ctx, s.now())
 	byCode := map[string]SKU{}
@@ -744,20 +765,20 @@ func (s *Service) PreviewPlanWithQty(ctx context.Context, codes []string, qtyByC
 			plan[i].Name = sku.Name
 			plan[i].ResourceType = sku.ResourceType
 			if sku.ResourceType == TypeToken {
-				return nil, fmt.Errorf("%w: token 商品不再出售", ErrInvalid)
+				return nil, PurchaseAnchor{}, fmt.Errorf("%w: token 商品不再出售", ErrInvalid)
 			}
 			if sku.Status == StatusOffSale || !withinSaleWindow(sku, s.now()) {
-				return nil, fmt.Errorf("%w: %s", ErrOffShelf, sku.SKUCode)
+				return nil, PurchaseAnchor{}, fmt.Errorf("%w: %s", ErrOffShelf, sku.SKUCode)
 			}
 			if !sku.DeliveryReady {
-				return nil, fmt.Errorf("%w: %s", ErrNotDeliveryReady, sku.SKUCode)
+				return nil, PurchaseAnchor{}, fmt.Errorf("%w: %s", ErrNotDeliveryReady, sku.SKUCode)
 			}
 			inv := s.inventoryOf(ctx, sku)
 			if err := stockBlock(sku, inv); err != nil {
-				return nil, err
+				return nil, PurchaseAnchor{}, err
 			}
 			if inv != nil && !inv.Unlimited && inv.Available < unitsNeeded(sku, inv, plan[i].Quantity) {
-				return nil, fmt.Errorf("%w: %s", ErrInventory, sku.SKUCode)
+				return nil, PurchaseAnchor{}, fmt.Errorf("%w: %s", ErrInventory, sku.SKUCode)
 			}
 		}
 		if p, ok := prices[plan[i].SKUCode]; ok {
@@ -769,15 +790,24 @@ func (s *Service) PreviewPlanWithQty(ctx context.Context, codes []string, qtyByC
 			plan[i].UnitPriceStr = plan[i].UnitPrice.StringFixed(8)
 			plan[i].AmountStr = plan[i].Amount.StringFixed(8)
 		} else if plan[i].BillingMode == BillSubscription {
-			return nil, fmt.Errorf("%w: %s has no published price", ErrOffShelf, plan[i].SKUCode)
+			return nil, PurchaseAnchor{}, fmt.Errorf("%w: %s has no published price", ErrOffShelf, plan[i].SKUCode)
 		}
 		plan[i].QuantityStr = plan[i].Quantity.String()
 	}
+	// An additional purchase is checked only against the anchor cluster. The
+	// ordinary joint-cluster pick would move the order to wherever stock is.
+	if bind != nil {
+		anchor, err := s.PlanAdditionalPurchase(ctx, *bind, plan, byCode)
+		if err != nil {
+			return nil, PurchaseAnchor{}, err
+		}
+		return plan, anchor, nil
+	}
 	// Every resource of the order has to be sellable in one common cluster.
 	if err := s.checkJointCluster(ctx, plan, byCode); err != nil {
-		return nil, err
+		return nil, PurchaseAnchor{}, err
 	}
-	return plan, nil
+	return plan, PurchaseAnchor{}, nil
 }
 
 func withinSaleWindow(sku SKU, now time.Time) bool {

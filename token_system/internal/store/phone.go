@@ -149,6 +149,9 @@ func (s *Store) registerPhoneTx(in PhoneRegister, phone, displayName, tenantKind
 		VALUES (?, ?, ?, 1, 'active')`, userID, tenantID, role); err != nil {
 		return CustomerRegistered{}, err
 	}
+	if err := insertAccountTx(tx, tenantID, "CNY", false); err != nil {
+		return CustomerRegistered{}, err
+	}
 	if _, err := tx.Exec(`
 		INSERT INTO idempotency_record (idem_key, idem_type, biz_status, request_body_hash, resource_no)
 		VALUES (?, ?, 'created', ?, ?)`, phone, IdemRegister, in.BodyHash, strconv.FormatInt(userID, 10)); err != nil {

@@ -1,6 +1,5 @@
 <template>
   <section class="card">
-    <p class="lead tight">身份源只负责登录。菜单与按钮仍只认 <span class="mono">/auth/me</span> 下发的能力码。组名在这里映射成平台角色，不要写进前端。</p>
     <div v-if="error" class="alert err">{{ error }}</div>
 
     <div class="toolbar">

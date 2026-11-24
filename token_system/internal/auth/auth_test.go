@@ -182,7 +182,7 @@ func TestLocalPhonePasswordKeepsTenantBinding(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	row := UserRow{ID: 8, Name: "13800138000", PasswordHash: hash, Status: "active", Phone: "13800138000"}
+	row := UserRow{ID: 8, Name: "13800138000", PasswordHash: hash, Status: "active", Phone: "13800138000", DisplayName: "张三"}
 	p := NewLocal(&fakeDir{
 		phones: map[string]UserRow{"13800138000": row},
 		byID:   map[int64]UserRow{8: row},
@@ -190,7 +190,7 @@ func TestLocalPhonePasswordKeepsTenantBinding(t *testing.T) {
 			8: {{ID: 3, Code: "individual", Status: "active"}},
 		},
 		bindings: map[int64][]BindRow{
-			8: {{TenantID: 15, RoleCode: "individual", IsDefault: true, Status: "active", TenantKind: "personal"}},
+			8: {{TenantID: 15, RoleCode: "individual", IsDefault: true, Status: "active", TenantKind: "personal", TenantName: "张三"}},
 		},
 		caps: []string{"token.issue", "order.write"},
 	})
@@ -203,7 +203,7 @@ func TestLocalPhonePasswordKeepsTenantBinding(t *testing.T) {
 		t.Fatal(err)
 	}
 	tid, ok := ident.TenantScoped()
-	if !ok || tid != 15 || ident.DataScope.TenantKind != "personal" || ident.User.Phone != "13800138000" {
+	if !ok || tid != 15 || ident.DataScope.TenantKind != "personal" || ident.DataScope.TenantName != "张三" || ident.User.Phone != "13800138000" || ident.User.DisplayName != "张三" {
 		t.Fatalf("ident=%+v", ident)
 	}
 	if !ident.Has("token.issue") || !AllowsEntry("portal", ident) || AllowsEntry("console", ident) {

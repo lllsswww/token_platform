@@ -112,6 +112,8 @@ load_server_env() {
   INFERENCE_BACKEND_URL=${INFERENCE_BACKEND_URL:-}
   INFERENCE_MODELS=${INFERENCE_MODELS:-demo-gpu}
   AI_CHAT_MODEL=${AI_CHAT_MODEL:-demo-gpu}
+  # 这些开关的空值留到 write_local_env：server.env 优先，否则沿用已有 local.env，最后才用默认。
+  # 默认与进程内置一致（legacy / node / local / 关闭匿名上报），升级不会改掉已经选过的值。
 
   if [[ -z "$PUBLIC_HOST" ]]; then
     PUBLIC_HOST=$(detect_ip)
@@ -136,6 +138,25 @@ load_server_env() {
   if [[ "$PUBLIC_SCHEME" == https ]]; then
     echo "提示: PUBLIC_SCHEME=https，本脚本的入口仍是明文 HTTP。请在更前面的负载均衡终结 TLS。"
   fi
+}
+
+# pick prints server.env's value when it is non-empty, otherwise the same key
+# already in local.env, otherwise the default. server.env wins on purpose.
+pick() {
+  local key=$1 def=$2 cur=""
+  if [[ -n "${!key+x}" ]]; then
+    cur=${!key}
+  fi
+  if [[ -n "$cur" ]]; then
+    printf '%s' "$cur"
+    return
+  fi
+  cur=$(kv "$LOCAL_ENV" "$key")
+  if [[ -n "$cur" ]]; then
+    printf '%s' "$cur"
+    return
+  fi
+  printf '%s' "$def"
 }
 
 write_local_env() {
@@ -175,6 +196,56 @@ write_local_env() {
   CONSOLE_ORIGIN=$console_origin
   API_ORIGIN=$api_origin
 
+  INVENTORY_SOURCE=$(pick INVENTORY_SOURCE legacy)
+  GPU_ALLOCATION=$(pick GPU_ALLOCATION node)
+  PROVISION_EXECUTOR=$(pick PROVISION_EXECUTOR local)
+  INVENTORY_ALLOW_UNAUTH=$(pick INVENTORY_ALLOW_UNAUTH false)
+  PROVISION_TASK_WAIT=$(pick PROVISION_TASK_WAIT "")
+  PROVISION_SSE_INTERVAL=$(pick PROVISION_SSE_INTERVAL "")
+  VITE_IDLE_TIMEOUT_MIN=$(pick VITE_IDLE_TIMEOUT_MIN 0)
+  # 来源跟随本次对外地址。要固定成别的列表，写在 server.env，不要只改 local.env（下次部署会按地址重写）。
+  if [[ -z "${CP_ALLOWED_ORIGINS:-}" ]]; then
+    CP_ALLOWED_ORIGINS=$CONSOLE_ORIGIN
+    if [[ "$PORTAL_ORIGIN" != "$CONSOLE_ORIGIN" ]]; then
+      CP_ALLOWED_ORIGINS="${CP_ALLOWED_ORIGINS},${PORTAL_ORIGIN}"
+    fi
+  fi
+  case "$INVENTORY_SOURCE" in
+    legacy|report) ;;
+    *) die "INVENTORY_SOURCE 只能是 legacy 或 report" ;;
+  esac
+  case "$GPU_ALLOCATION" in
+    pool|node) ;;
+    *) die "GPU_ALLOCATION 只能是 pool 或 node" ;;
+  esac
+  case "$PROVISION_EXECUTOR" in
+    local|agent) ;;
+    *) die "PROVISION_EXECUTOR 只能是 local 或 agent" ;;
+  esac
+  case "$INVENTORY_ALLOW_UNAUTH" in
+    true|false) ;;
+    *) die "INVENTORY_ALLOW_UNAUTH 只能是 true 或 false" ;;
+  esac
+  if [[ ! "$VITE_IDLE_TIMEOUT_MIN" =~ ^[0-9]+$ ]]; then
+    die "VITE_IDLE_TIMEOUT_MIN 必须是整数分钟，0 表示关闭"
+  fi
+  if [[ "$INVENTORY_ALLOW_UNAUTH" == true ]]; then
+    echo "提示: INVENTORY_ALLOW_UNAUTH=true，任何人都能向 /v1/inventory 上报。生产请保持 false。"
+  fi
+  if [[ "$INVENTORY_SOURCE" != legacy ]]; then
+    echo "提示: 库存口径 INVENTORY_SOURCE=${INVENTORY_SOURCE}。没有采集器持续上报时，report 会让存储和网络的新单因库存过期被拒绝。"
+  fi
+  if [[ "$GPU_ALLOCATION" == pool ]]; then
+    echo "提示: GPU_ALLOCATION=pool，GPU 按算力池手填容量计数，不使用采集器上报的空闲卡。"
+  fi
+  if [[ "$PROVISION_EXECUTOR" == agent ]]; then
+    echo "提示: PROVISION_EXECUTOR=agent。本脚本不部署集群内代理；没有代理回写时开通会超时。"
+  fi
+
+  local extra_env=""
+  [[ -n "$PROVISION_TASK_WAIT" ]] && extra_env+="PROVISION_TASK_WAIT=${PROVISION_TASK_WAIT}"$'\n'
+  [[ -n "$PROVISION_SSE_INTERVAL" ]] && extra_env+="PROVISION_SSE_INTERVAL=${PROVISION_SSE_INTERVAL}"$'\n'
+
   cat > "$LOCAL_ENV" <<EOF
 # 由 deploy/install.sh 生成。密钥在再次执行时保持不变。对外地址来自 deploy/server.env。
 MYSQL_DSN=root:token@tcp(127.0.0.1:3307)/token_gw?parseTime=true&charset=utf8mb4&loc=Local&multiStatements=true
@@ -205,6 +276,11 @@ BILLING_RPC_URL=http://127.0.0.1:8083
 COMPUTE_HTTP_ADDR=127.0.0.1:8084
 COMPUTE_URL=http://127.0.0.1:8084
 INVENTORY_TOKEN=${inventory}
+INVENTORY_ALLOW_UNAUTH=${INVENTORY_ALLOW_UNAUTH}
+INVENTORY_SOURCE=${INVENTORY_SOURCE}
+GPU_ALLOCATION=${GPU_ALLOCATION}
+PROVISION_EXECUTOR=${PROVISION_EXECUTOR}
+${extra_env}CP_ALLOWED_ORIGINS=${CP_ALLOWED_ORIGINS}
 INFERENCE_HTTP_ADDR=127.0.0.1:18090
 INFERENCE_BACKEND_URL=${backend}
 INFERENCE_MODELS=${INFERENCE_MODELS}
@@ -221,6 +297,7 @@ proxy_control() {
       proxy_set_header Host $host;
       proxy_set_header X-Request-Id $http_x_request_id;
       proxy_set_header Cookie $http_cookie;
+      proxy_set_header Authorization $http_authorization;
       proxy_pass http://127.0.0.1:8081;
 EOF
 }
@@ -250,6 +327,17 @@ write_front_server() {
     location = /metrics { proxy_pass http://127.0.0.1:8080/metrics; }
     location /v1 {
 $(proxy_gateway)
+    }
+    location = /api/v1/provisioning/events {
+      proxy_http_version 1.1;
+      proxy_set_header Host \$host;
+      proxy_set_header X-Request-Id \$http_x_request_id;
+      proxy_set_header Cookie \$http_cookie;
+      proxy_set_header Authorization \$http_authorization;
+      proxy_buffering off;
+      proxy_cache off;
+      proxy_read_timeout 3600s;
+      proxy_pass http://127.0.0.1:8081;
     }
     location / {
 $(proxy_control)
@@ -320,7 +408,7 @@ start_deps() {
 
 build_web() {
   echo "==> 构建页面（网关地址 ${API_ORIGIN}）"
-  (cd "$ROOT/web" && npm ci && VITE_GATEWAY_URL="$API_ORIGIN" npm run build)
+  (cd "$ROOT/web" && npm ci && VITE_GATEWAY_URL="$API_ORIGIN" VITE_IDLE_TIMEOUT_MIN="${VITE_IDLE_TIMEOUT_MIN:-0}" npm run build)
   chmod -R a+rX "$ROOT/web/dist"
 }
 

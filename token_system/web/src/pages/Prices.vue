@@ -20,7 +20,6 @@
       <button class="btn secondary btn-sm" type="button" :disabled="loading" @click="load">刷新</button>
       <CsvExportButton filename="价格总览" :columns="exportColumns" :rows="shown" />
     </div>
-    <p class="muted tiny">这里只列现在生效的价格：每个对象取已发布且已到生效时间的最新一版。商品价到「商品管理」里改，模型价到「映射」里改。</p>
 
     <p v-if="loading" class="muted">正在读取价格…</p>
     <div v-else class="table-wrap">

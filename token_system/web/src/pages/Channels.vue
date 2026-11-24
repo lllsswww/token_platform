@@ -1,6 +1,5 @@
 <template>
   <section class="card">
-    <p class="lead tight">从下拉框选择内置厂商，填写密钥和模型名称，保存后即可通过映射调用。列表中没有的厂商，用「导入渠道」。</p>
     <div v-if="error" class="alert err">{{ error }}</div>
 
     <div v-if="providers.length" class="provider-pick">

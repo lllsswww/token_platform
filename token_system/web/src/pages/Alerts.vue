@@ -1,6 +1,5 @@
 <template>
   <section class="card">
-    <p class="lead tight">运维当前 firing。平台依赖、资源侧（开通、GPU 池、库存、价格、算力、实名）都在这里；阈值由服务端配置。同一条告警累计连续次数；静默后仍显示，但不再重复通知。客户站内信在通知，不嵌在本页。</p>
     <div class="toolbar alert-filters">
       <button class="btn secondary btn-sm" type="button" :disabled="loading" @click="refresh">刷新</button>
       <label class="inline-filter">级别

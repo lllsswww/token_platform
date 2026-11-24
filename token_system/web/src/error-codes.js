@@ -23,6 +23,15 @@ const CODES = {
   INVALID_REQUEST: { message: null, hint: '请检查填写的内容后重试。' },
   NOT_FOUND: { message: '对象不存在或已被删除', hint: '刷新列表后确认。' },
   PASSWORD_CHANGE_REQUIRED: { message: '需要先修改初始密码', hint: '修改密码后再继续。' },
+  KIND_REQUIRED: { message: '请选择个人或企业', hint: '个人是散户主账号，企业是企业主账号。' },
+  PHONE_REQUIRED: { message: '个人租户需要手机号', hint: '客户用这个手机号从门户登录。' },
+  OWNER_CONTACT_REQUIRED: { message: '请填写手机号或邮箱', hint: '企业主账号至少要有一种登录方式。' },
+  OWNER_EXISTS: { message: '这一户已经有主账号', hint: '刷新列表查看主账号，不要重复补开。' },
+  LOGIN_TAKEN: { message: '这个登录名已经有人使用', hint: '换一个手机号或邮箱。' },
+  EMAIL_TAKEN: { message: '这个邮箱已经注册', hint: '换一个邮箱，或让对方直接登录。' },
+  PHONE_TAKEN: { message: '这个手机号已经注册', hint: '换一个手机号，或让对方直接登录。' },
+  ENTERPRISE_EMAIL: { message: '这个邮箱属于已验证的企业域', hint: '个人租户不能用该邮箱。企业租户可以，或改用手机号。' },
+  MIXED_IDENTITY: { message: '个人租户上已经有其他成员', hint: '个人租户只能有一个主账号。' },
 
   // catalog (catalog.MapError and httperr)
   BUNDLE_BINDING_VIOLATION: { message: null, hint: '套餐里的资源绑定关系不满足，请先调整组合。' },
@@ -30,6 +39,7 @@ const CODES = {
   INVENTORY_UNREPORTED: { message: null, hint: '这类资源还没有集群上报。到“库存”确认采集是否接入，这不是售罄。' },
   INVENTORY_STALE: { message: null, hint: '上报已过期，数据恢复后才能下单。到“库存”查看最后上报时间，这不是售罄。' },
   NO_JOINT_CLUSTER: { message: null, hint: '订单里的资源没有一个集群能同时提供。按提示补齐缺的那类资源，或到“库存”查看各集群的上报。' },
+  ANCHOR_CLUSTER_SHORT: { message: null, hint: '这笔追加只能买原实例所在位置还有的数量，不能改到别处。' },
   SKU_OFF_SHELF: { message: '商品已下架', hint: '重新上架后再试。' },
   DELIVERY_NOT_READY: { message: '商品还不能交付', hint: '先到商品里补齐交付配置并标记可交付。' },
   SKU_PRICE_MISSING: { message: null, hint: '包月商品要先有生效中的价格才能上架。到商品卡片的「定价」发布价格后再上架。' },

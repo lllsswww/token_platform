@@ -27,6 +27,10 @@ type PageQuery struct {
 	// support a creation-time window (the CSV export uses it); zero = no bound.
 	From time.Time
 	To   time.Time
+	// OmitClosed, on the tenant list only, keeps active and grace_period.
+	// Suspended, disabled, retention and archived rows stay out: on the
+	// customer page, 停用 is deletion.
+	OmitClosed bool
 }
 
 // Norm returns the query with every field in its valid range: page >= 1,

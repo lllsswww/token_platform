@@ -13,12 +13,9 @@ import (
 // number of instances a cluster can still sell is not "idle cards / cards per
 // instance" but the sum over nodes of floor(node sellable / cards per
 // instance). A node's sellable cards are the idle cards its collector reported
-// (zero once the report is stale) minus the cards the platform has already
-// handed to instances placed on that node (Held): the platform's own
-// instances are not visible in the cluster until a real workload runs, so they
-// are subtracted here. Once a Kubernetes provider turns those cards into
-// "allocated" in the report, Held for running instances must stop counting
-// (see §12, batch 5), or the same card would be subtracted twice.
+// (zero once the report is stale) minus Held. Held is every creating instance,
+// plus running cards the report has not already marked allocated, so a running
+// pod is not subtracted twice and a local instance with no pod still is.
 
 // GPUHeld is the number of cards the platform has given to instances on one
 // node. NodeName is empty for instances that were placed at pool level (before
@@ -172,30 +169,60 @@ func (n GPUNodes) PickNode(need int) (GPUGroup, bool) {
 	return best, found
 }
 
-// GPUHolds reads the cards currently held by creating and running instances,
-// per cluster, node and GPU model. The cluster and model come from the
-// instance's pool.
-//
-// Both statuses are deducted on purpose while provisioning is still the local
-// allocator: a running instance is not visible in the collector's allocated
-// count. When a real cluster agent reports those pods inside allocated,
-// counting "running" here as well sells the same card short. That switch is
-// part of turning the real provider on, not of the task-queue proof. See
-// docs/cluster-agent.md.
+// GPUHolds is the node-level hold: creating cards, plus running cards the
+// latest report has not already counted as allocated. The cluster and model
+// come from the instance's pool. See NetGPUHolds.
 func (d *DB) GPUHolds(ctx context.Context) ([]GPUHeld, error) {
 	if d == nil || d.SQL == nil {
 		return nil, fmt.Errorf("inventory db is not configured")
 	}
+	creating, err := d.gpuCardsByStatus(ctx, "creating")
+	if err != nil {
+		return nil, err
+	}
+	running, err := d.gpuCardsByStatus(ctx, "running")
+	if err != nil {
+		return nil, err
+	}
+	allocated, err := d.gpuAllocated(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return NetGPUHolds(creating, running, allocated), nil
+}
+
+func (d *DB) gpuCardsByStatus(ctx context.Context, status string) ([]GPUHeld, error) {
 	rows, err := d.SQL.QueryContext(ctx, `
 		SELECT p.cluster_ref, i.node_name, p.gpu_type, SUM(i.gpu_count)
 		FROM compute_instance i
 		JOIN compute_pool p ON p.id = i.pool_id
-		WHERE i.status IN ('creating', 'running')
-		GROUP BY p.cluster_ref, i.node_name, p.gpu_type`)
+		WHERE i.status = ?
+		GROUP BY p.cluster_ref, i.node_name, p.gpu_type`, status)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
+	return scanGPUHeld(rows)
+}
+
+func (d *DB) gpuAllocated(ctx context.Context) ([]GPUHeld, error) {
+	rows, err := d.SQL.QueryContext(ctx, `
+		SELECT cluster_ref, node_name, model, COUNT(*)
+		FROM cluster_gpu
+		WHERE status = ?
+		GROUP BY cluster_ref, node_name, model`, GPUAllocated)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanGPUHeld(rows)
+}
+
+func scanGPUHeld(rows interface {
+	Next() bool
+	Scan(dest ...any) error
+	Err() error
+}) ([]GPUHeld, error) {
 	var out []GPUHeld
 	for rows.Next() {
 		var h GPUHeld

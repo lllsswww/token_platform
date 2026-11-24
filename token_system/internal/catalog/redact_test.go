@@ -27,6 +27,11 @@ func TestJobForTenantHidesClusterAndNodeEverywhere(t *testing.T) {
 			InstanceID: "i1", TenantID: 9, ClusterRef: "secret-A",
 			SpecJSON: json.RawMessage(`{"pool_id":3,"node_name":"secret-node","cluster_ref":"secret-A","gpu_count":4}`),
 		}},
+		Steps: []Step{{
+			Seq: 3, Kind: StepKindProvision, ResourceType: TypeCompute, Name: "GPU", Status: StepFailed,
+			ErrorMessage:    "容量不足。" + redact.DetailMark + "集群 secret-A",
+			CompensateError: "释放失败。" + redact.DetailMark + "节点 secret-node",
+		}},
 	}
 	tenant := mustMarshal(t, job.ToDTO().ForTenant())
 	for _, leaked := range []string{"secret-A", "secret-node", "cluster_ref", "node_name", redact.DetailMark} {
@@ -34,7 +39,7 @@ func TestJobForTenantHidesClusterAndNodeEverywhere(t *testing.T) {
 			t.Fatalf("%q reached the tenant: %s", leaked, tenant)
 		}
 	}
-	for _, kept := range []string{"没有任何集群能提供存储。", `"pool_id":3`, `"gpu_count":4`, `"instance_id":"i1"`} {
+	for _, kept := range []string{"没有任何集群能提供存储。", `"pool_id":3`, `"gpu_count":4`, `"instance_id":"i1"`, "容量不足。", "释放失败。"} {
 		if !strings.Contains(tenant, kept) {
 			t.Fatalf("%q was lost: %s", kept, tenant)
 		}
@@ -50,6 +55,9 @@ func TestJobForTenantHidesClusterAndNodeEverywhere(t *testing.T) {
 	_ = dto.ForTenant()
 	if dto.ClusterRef != "secret-A" || dto.Instances[0].ClusterRef != "secret-A" {
 		t.Fatal("ForTenant changed the DTO it was called on")
+	}
+	if !strings.Contains(dto.Steps[0].ErrorMessage, "secret-A") || !strings.Contains(dto.Steps[0].CompensateError, "secret-node") {
+		t.Fatal("ForTenant changed the step texts it was called on")
 	}
 }
 

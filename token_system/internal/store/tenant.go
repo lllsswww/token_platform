@@ -137,6 +137,19 @@ func (s *Store) UpdateTenant(t Tenant) error {
 	if err != nil {
 		return err
 	}
+	var kind string
+	if err := s.DB.QueryRow(`SELECT IFNULL(kind, 'enterprise') FROM tenant WHERE id = ?`, t.ID).Scan(&kind); err != nil {
+		return err
+	}
+	if kind == TenantPersonal {
+		if _, err := s.DB.Exec(`
+			UPDATE admin_user u
+			JOIN user_tenant_binding b ON b.user_id = u.id
+			SET u.display_name = ?
+			WHERE b.tenant_id = ? AND b.role_code = 'individual' AND b.status = 'active'`, t.Name, t.ID); err != nil {
+			return err
+		}
+	}
 	_, err = s.GetTenant(t.ID)
 	return err
 }

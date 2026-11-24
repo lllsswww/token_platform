@@ -81,9 +81,10 @@ func (s *Server) agentClaim(c *gin.Context) {
 		return
 	}
 	var body struct {
-		TaskID  string `json:"task_id"`
-		WaitSec int    `json:"wait_sec"`
-		Owner   string `json:"owner"`
+		TaskID  string   `json:"task_id"`
+		WaitSec int      `json:"wait_sec"`
+		Owner   string   `json:"owner"`
+		Kinds   []string `json:"kinds"`
 	}
 	if err := readAgentJSON(c, &body); err != nil {
 		failCode(c, http.StatusBadRequest, "请求体不合法", "INVALID_TASK")
@@ -96,7 +97,7 @@ func (s *Server) agentClaim(c *gin.Context) {
 	deadline := time.Now().Add(time.Duration(body.WaitSec) * time.Second)
 	for {
 		task, replay, err := s.Agents.Claim(c.Request.Context(), clustertask.ClaimRequest{
-			Cluster: cluster, Owner: body.Owner, TaskID: body.TaskID, Now: s.now(),
+			Cluster: cluster, Owner: body.Owner, TaskID: body.TaskID, Kinds: body.Kinds, Now: s.now(),
 		})
 		if err == nil {
 			c.JSON(http.StatusOK, gin.H{"task": task, "replay": replay})

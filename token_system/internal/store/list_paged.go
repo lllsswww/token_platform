@@ -42,6 +42,10 @@ func (s *Store) ListTenantsPage(p PageQuery, onlyID int64) ([]Tenant, int, error
 		clauses = append(clauses, "created_at < ?")
 		args = append(args, p.To)
 	}
+	if p.OmitClosed {
+		clauses = append(clauses, "status IN (?, ?)")
+		args = append(args, TenantActive, TenantGracePeriod)
+	}
 	where := whereSQL(clauses)
 	var total int
 	if err := s.DB.QueryRow(`SELECT COUNT(*) FROM tenant`+where, args...).Scan(&total); err != nil {

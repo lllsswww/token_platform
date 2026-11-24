@@ -104,9 +104,9 @@ type Conf struct {
 	// InventorySource picks where storage/network stock comes from: "legacy"
 	// (SKU spec.stock, the default) or "report" (collector reports in cluster_*).
 	InventorySource string
-	// GPUAllocation picks how GPU instances are placed and counted: "pool"
-	// (the pool's capacity, the default) or "node" (reported idle cards per
-	// node; an instance must fit on one node). Batch 1G.
+	// GPUAllocation picks how GPU instances are placed and counted: "node"
+	// (reported idle cards per node; an instance must fit on one node; the
+	// default) or "pool" (the pool's hand-filled capacity). Batch 1G.
 	GPUAllocation string
 	// Resource-side alert thresholds (batch 2C). All have defaults; see
 	// controlplane.AlertThresholds for what each one drives.
@@ -119,6 +119,14 @@ type Conf struct {
 	// means the console stream checks once a second. "0" or "off" turns the
 	// stream off and the provisioning page keeps its 8s poll.
 	ProvisionSSEInterval string
+	// ProvisionExecutor is "local" (default: the in-process compute allocator
+	// and Observed storage/network) or "agent" (each GPU, storage and network
+	// step is a cluster task). Control plane and billing must use the same value.
+	ProvisionExecutor string
+	// ProvisionTaskWait is how long one agent step waits for a result.
+	// <=0 means clustertask.DefaultDeadline (15 minutes). Only used when
+	// ProvisionExecutor is agent.
+	ProvisionTaskWait time.Duration
 }
 
 func Load() Conf {
@@ -216,13 +224,15 @@ func Load() Conf {
 		InventoryToken:             strings.TrimSpace(env("INVENTORY_TOKEN", "")),
 		InventoryAllowUnauth:       boolEnv("INVENTORY_ALLOW_UNAUTH", false),
 		InventorySource:            oneOf(env("INVENTORY_SOURCE", "legacy"), "legacy", "report"),
-		GPUAllocation:              oneOf(env("GPU_ALLOCATION", "pool"), "pool", "node"),
+		GPUAllocation:              oneOf(env("GPU_ALLOCATION", "node"), "node", "pool"),
 		AlertProvisioningStuck:     duration("ALERT_PROVISIONING_STUCK", 15*time.Minute),
 		CapacityAlertPct:           intEnv("CAPACITY_ALERT_PCT", 90),
 		InventoryStaleAlert:        duration("INVENTORY_STALE_ALERT", 2*time.Minute),
 		InventoryLowSellable:       intEnv("INVENTORY_LOW_SELLABLE_PCT", 10),
 		KYCBacklogAlert:            duration("KYC_BACKLOG_ALERT", 24*time.Hour),
 		ProvisionSSEInterval:       env("PROVISION_SSE_INTERVAL", ""),
+		ProvisionExecutor:          oneOf(env("PROVISION_EXECUTOR", "local"), "local", "agent"),
+		ProvisionTaskWait:          duration("PROVISION_TASK_WAIT", 0),
 	}
 }
 

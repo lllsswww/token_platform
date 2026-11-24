@@ -1,0 +1,22 @@
+{
+  "kind": "NodeList",
+  "apiVersion": "v1",
+  "metadata": {"resourceVersion": "1"},
+  "items": [
+    {
+      "metadata": {"name": "gpu-a", "labels": {"kubernetes.io/hostname": "gpu-a"}},
+      "spec": {},
+      "status": {"conditions": [{"type": "Ready", "status": "True"}]}
+    },
+    {
+      "metadata": {"name": "gpu-b", "labels": {"kubernetes.io/hostname": "gpu-b.dc.local"}},
+      "spec": {"unschedulable": true, "taints": [{"key": "node.kubernetes.io/unschedulable", "effect": "NoSchedule"}]},
+      "status": {"conditions": [{"type": "Ready", "status": "True"}]}
+    },
+    {
+      "metadata": {"name": "gpu-c", "labels": {"kubernetes.io/hostname": "gpu-c"}},
+      "spec": {"unschedulable": true},
+      "status": {"conditions": [{"type": "Ready", "status": "False"}]}
+    }
+  ]
+}

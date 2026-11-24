@@ -1,5 +1,5 @@
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { api } from '../api'
 
 // The "open an order for one SKU or one bundle" dialog: price preview, tenant
@@ -8,6 +8,7 @@ import { api } from '../api'
 //
 // onPlaced: called after an order was created, before leaving for /orders.
 export function useCatalogCheckout(data, { onPlaced } = {}) {
+  const route = useRoute()
   const router = useRouter()
 
   const checkout = ref(null) // { mode: 'sku' | 'bundle', sku, bundle }
@@ -16,6 +17,11 @@ export function useCatalogCheckout(data, { onPlaced } = {}) {
   const previewError = ref('')
   const previewLoading = ref(false)
   const submitting = ref(false)
+  const previewQuery = ref('')
+  // Additional purchase. The query carries the instance id only; the page never
+  // shows or sends a cluster name.
+  const bindTo = computed(() => (typeof route.query.bind_to === 'string' ? route.query.bind_to.trim() : ''))
+  const bindNote = computed(() => (bindTo.value ? `追加到已有实例 ${bindTo.value}。不能改到其他位置。` : ''))
 
   const previewTotal = computed(() => preview.value.reduce((n, x) => n + Number(x.amount || 0), 0))
   const title = computed(() => {
@@ -29,12 +35,22 @@ export function useCatalogCheckout(data, { onPlaced } = {}) {
     previewError.value = ''
   }
 
+  function previewSearch(query) {
+    if (!bindTo.value) return query
+    const q = new URLSearchParams(query)
+    q.set('bind_to', bindTo.value)
+    const id = data.orderTenantId(tenant.value)
+    if (id) q.set('tenant_id', String(id))
+    return q.toString()
+  }
+
   async function openPreview(query) {
+    previewQuery.value = query
     preview.value = []
     previewError.value = ''
     previewLoading.value = true
     try {
-      const res = await api.previewPlan(query)
+      const res = await api.previewPlan(previewSearch(query))
       preview.value = res.items || []
       if (!preview.value.length) previewError.value = '这单里没有可开通的商品。'
     } catch (e) {
@@ -67,7 +83,9 @@ export function useCatalogCheckout(data, { onPlaced } = {}) {
     submitting.value = true
     previewError.value = ''
     try {
-      const row = await api.createOrder({ tenant_id, ...buildBody() })
+      const body = { tenant_id, ...buildBody() }
+      if (bindTo.value) body.bind_to = bindTo.value
+      const row = await api.createOrder(body)
       data.notice = `已创建 ${row.order_no}。请到订单里完成支付。`
       checkout.value = null
       if (onPlaced) onPlaced()
@@ -90,6 +108,7 @@ export function useCatalogCheckout(data, { onPlaced } = {}) {
   }
   function setTenant(v) {
     tenant.value = v
+    if (bindTo.value && checkout.value && previewQuery.value) openPreview(previewQuery.value)
   }
 
   function onKey(ev) {
@@ -107,6 +126,8 @@ export function useCatalogCheckout(data, { onPlaced } = {}) {
     submitting,
     previewTotal,
     title,
+    bindTo,
+    bindNote,
     resetPreview,
     openPreview,
     openSku,

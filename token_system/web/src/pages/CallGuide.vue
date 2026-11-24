@@ -24,7 +24,6 @@
       </nav>
       <div class="guide-pane">
         <template v-if="activeCat === 'access'">
-    <p class="lead tight">用本平台网关地址和签发的 <span class="mono">sk-</span> Key 调用。协议是 HTTP POST + JSON，兼容 OpenAI。上游渠道地址和上游密钥不要写进客户端。</p>
     <table class="data">
       <tbody>
         <tr><th>网关 Base URL</th><td class="mono">{{ baseURL }}</td></tr>

@@ -417,7 +417,36 @@ describe('detail drawer', () => {
     expect(inst).toHaveLength(1)
     expect(inst[0].text()).toContain('inst-gpu')
     expect(inst[0].text()).toContain('已释放')
+    expect(drawer.find('[data-detail-no-steps]').text()).toContain('没有步骤记录')
     expect(drawer.text()).toContain('Beta') // tenant 10 (3 % 2 = 1)
+  })
+
+  it('shows network, storage and GPU in order, and keeps the failed step next to the ones that succeeded', async () => {
+    all = table(1)
+    all[0] = job(0, {
+      status: 'ROLLED_BACK',
+      rollback_reason: 'gpu: 容量不足',
+      steps: [
+        { seq: 1, attempt: 0, kind: 'provision', resource_type: 'network', name: '网络接入', status: 'succeeded', compensate_status: 'succeeded', started_at: '2026-11-18T02:00:00Z', finished_at: '2026-11-18T02:00:01Z' },
+        { seq: 2, attempt: 0, kind: 'provision', resource_type: 'storage', name: '并行存储', status: 'succeeded', compensate_status: 'succeeded', started_at: '2026-11-18T02:00:01Z', finished_at: '2026-11-18T02:00:02Z' },
+        { seq: 3, attempt: 0, kind: 'provision', resource_type: 'compute', name: 'GPU 推理', status: 'failed', error_message: 'gpu: 容量不足', started_at: '2026-11-18T02:00:02Z', finished_at: '2026-11-18T02:00:03Z' },
+        { seq: 4, attempt: 1, kind: 'provision', resource_type: 'network', name: '网络接入', status: 'succeeded', started_at: '2026-11-18T02:05:00Z', finished_at: '2026-11-18T02:05:01Z' },
+      ],
+    })
+    await mountPage()
+    await wrapper.find('[data-job="PRV000"] [data-open-detail]').trigger('click')
+    await flushPromises()
+    const rows = wrapper.findAll('[data-step-row]')
+    expect(rows.map((r) => r.attributes('data-step-type'))).toEqual(['network', 'storage', 'compute', 'network'])
+    expect(rows[0].find('[data-step-status]').text()).toBe('成功')
+    expect(rows[0].find('[data-step-compensate]').text()).toBe('已补偿')
+    expect(rows[0].text()).toContain('网络接入（网络）')
+    expect(rows[2].find('[data-step-status]').text()).toBe('失败')
+    expect(rows[2].find('[data-step-error]').text()).toBe('gpu: 容量不足')
+    expect(rows[2].find('[data-step-compensate]').text()).toBe('—')
+    expect(rows[2].text()).toContain('GPU')
+    expect(rows[3].text()).toContain('第 2 次')
+    expect(rows[0].text()).not.toContain('第 2 次')
   })
 
   it('shows the cluster the platform placed the order in, and nothing when it is unknown', async () => {

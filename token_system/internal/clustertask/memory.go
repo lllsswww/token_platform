@@ -3,6 +3,7 @@ package clustertask
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"sort"
 	"strings"
 	"sync"
@@ -12,11 +13,11 @@ import (
 // Memory is the in-process task queue. It follows the same rules as SQLBook
 // and is what the gateway tests drive.
 type Memory struct {
-	mu      sync.Mutex
-	tasks   map[string]*Task
-	agents  map[string]string // token hash -> cluster_ref
-	byClus  map[string]string // cluster_ref -> token hash
-	seen    map[string]time.Time
+	mu     sync.Mutex
+	tasks  map[string]*Task
+	agents map[string]string // token hash -> cluster_ref
+	byClus map[string]string // cluster_ref -> token hash
+	seen   map[string]time.Time
 }
 
 // NewMemory returns an empty queue with no enrolled agents.
@@ -117,6 +118,9 @@ func (m *Memory) Claim(_ context.Context, in ClaimRequest) (Task, bool, error) {
 		return Task{}, false, err
 	}
 	now := normNow(in.Now)
+	if _, _, err := kindClause(in.Kinds); err != nil {
+		return Task{}, false, err
+	}
 	var id string
 	if in.TaskID != "" {
 		id, err = normTaskID(in.TaskID)
@@ -144,15 +148,30 @@ func (m *Memory) Claim(_ context.Context, in ClaimRequest) (Task, bool, error) {
 		m.claimLocked(cur, owner, now)
 		return cur.clone(), false, nil
 	}
-	if cur := m.ownLeaseLocked(cluster, owner, now); cur != nil {
+	if cur := m.ownLeaseLocked(cluster, owner, now, in.Kinds); cur != nil {
 		return cur.clone(), false, nil
 	}
-	cur := m.oldestPendingLocked(cluster, now)
+	cur := m.oldestPendingLocked(cluster, now, in.Kinds)
 	if cur == nil {
 		return Task{}, false, ErrEmpty
 	}
 	m.claimLocked(cur, owner, now)
 	return cur.clone(), false, nil
+}
+
+func (m *Memory) Get(_ context.Context, taskID string) (Task, error) {
+	id, err := normTaskID(taskID)
+	if err != nil {
+		return Task{}, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.expireLocked(time.Now())
+	cur := m.tasks[id]
+	if cur == nil {
+		return Task{}, ErrNotFound
+	}
+	return cur.clone(), nil
 }
 
 func (m *Memory) Finish(_ context.Context, in FinishRequest) (Task, bool, error) {
@@ -199,6 +218,25 @@ func (m *Memory) Finish(_ context.Context, in FinishRequest) (Task, bool, error)
 		if sameResult(*cur, in.Status, outputs, errText) {
 			return cur.clone(), true, nil
 		}
+		if in.Status == StatusSucceeded && releaseDeletionAccepted(*cur) {
+			noteReleaseDeletion(cur, outputs, now)
+			return cur.clone(), false, nil
+		}
+		switch lateOutcome(*cur, m.releaseOf(cur)) {
+		case "adopt":
+			rel := m.releaseOf(cur)
+			cancelPendingRelease(rel, now)
+			cur.Status = StatusSucceeded
+			cur.Result = json.RawMessage(outputs)
+			cur.Error = ""
+			cur.FinishedAt = now
+			cur.LeaseOwner = ""
+			cur.LeaseUntil = time.Time{}
+			return cur.clone(), false, nil
+		case "park":
+			replay := parkLateSuccess(cur, outputs, now)
+			return cur.clone(), replay, nil
+		}
 		return Task{}, false, ErrClosed
 	}
 	if cur.Status != StatusClaimed || cur.LeaseOwner != owner {
@@ -213,6 +251,150 @@ func (m *Memory) Finish(_ context.Context, in FinishRequest) (Task, bool, error)
 		cur.Result = json.RawMessage(outputs)
 	}
 	return cur.clone(), false, nil
+}
+
+func (m *Memory) releaseOf(provision *Task) *Task {
+	id := InstanceIDOf(provision.Params)
+	if id == "" {
+		return nil
+	}
+	return m.tasks[ReleaseTaskID(id)]
+}
+
+func (m *Memory) ReleaseIfAbandoned(_ context.Context, provisionID string, rel EnqueueRequest) (Task, error) {
+	prepared, err := prepareEnqueue(rel)
+	if err != nil {
+		return Task{}, err
+	}
+	id, err := normTaskID(provisionID)
+	if err != nil {
+		return Task{}, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.expireLocked(prepared.CreatedAt)
+	prov := m.tasks[id]
+	if prov == nil {
+		return Task{}, ErrNotFound
+	}
+	if prov.Status == StatusSucceeded {
+		return Task{}, ErrAdopted
+	}
+	if prov.Status == StatusPending || prov.Status == StatusClaimed {
+		return Task{}, ErrNotReady
+	}
+	if cur, ok := m.tasks[prepared.TaskID]; ok {
+		if cur.ClusterRef != prepared.ClusterRef || cur.Kind != prepared.Kind || string(cur.Params) != string(prepared.Params) {
+			return Task{}, ErrConflict
+		}
+		return cur.clone(), nil
+	}
+	stored := prepared.clone()
+	m.tasks[prepared.TaskID] = &stored
+	return stored.clone(), nil
+}
+
+func (m *Memory) AdoptParked(_ context.Context, taskID string, now time.Time) (Task, error) {
+	id, err := normTaskID(taskID)
+	if err != nil {
+		return Task{}, err
+	}
+	now = normNow(now)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.expireLocked(now)
+	cur := m.tasks[id]
+	if cur == nil {
+		return Task{}, ErrNotFound
+	}
+	if cur.Status == StatusSucceeded {
+		return cur.clone(), nil
+	}
+	if cur.Status != StatusTimedOut || cur.Error != LateSuccessParked || len(cur.Result) == 0 {
+		return Task{}, ErrNotReady
+	}
+	rel := m.releaseOf(cur)
+	if rel != nil && rel.Status == StatusClaimed {
+		return Task{}, ErrHeld
+	}
+	if rel != nil && rel.Status == StatusSucceeded {
+		cur.Error = "deadline exceeded"
+		cur.Result = nil
+		return Task{}, ErrClosed
+	}
+	cancelPendingRelease(rel, now)
+	cur.Status = StatusSucceeded
+	cur.Error = ""
+	cur.FinishedAt = now
+	cur.LeaseOwner = ""
+	cur.LeaseUntil = time.Time{}
+	return cur.clone(), nil
+}
+
+func (m *Memory) RenewRelease(_ context.Context, taskID string, deadline, now time.Time) (Task, error) {
+	id, err := normTaskID(taskID)
+	if err != nil {
+		return Task{}, err
+	}
+	now = normNow(now)
+	if deadline.IsZero() {
+		deadline = now.Add(DefaultDeadline)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.expireLocked(now)
+	cur := m.tasks[id]
+	if cur == nil {
+		return Task{}, ErrNotFound
+	}
+	if !isReleaseKind(cur.Kind) {
+		return Task{}, fmt.Errorf("%w: kind", ErrBadTask)
+	}
+	switch cur.Status {
+	case StatusPending, StatusClaimed, StatusSucceeded:
+		return cur.clone(), nil
+	case StatusTimedOut, StatusFailed, StatusCancelled:
+		if !deadline.After(now) || deadline.Sub(now) > MaxDeadline {
+			return Task{}, fmt.Errorf("%w: deadline", ErrBadTask)
+		}
+		cur.Status = StatusPending
+		cur.Error = ""
+		cur.Result = nil
+		cur.FinishedAt = time.Time{}
+		cur.LeaseOwner = ""
+		cur.LeaseUntil = time.Time{}
+		cur.DeadlineAt = deadline
+		return cur.clone(), nil
+	default:
+		return Task{}, ErrBadTask
+	}
+}
+
+func (m *Memory) ListSucceededReleases(_ context.Context, limit int) ([]Task, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]Task, 0)
+	for _, t := range m.tasks {
+		if t.Status == StatusSucceeded && isReleaseKind(t.Kind) {
+			out = append(out, t.clone())
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].FinishedAt.Equal(out[j].FinishedAt) {
+			return out[i].FinishedAt.After(out[j].FinishedAt)
+		}
+		return out[i].TaskID > out[j].TaskID
+	})
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
 }
 
 func (m *Memory) expireLocked(now time.Time) {
@@ -243,10 +425,10 @@ func (m *Memory) claimLocked(t *Task, owner string, now time.Time) {
 	t.Attempt++
 }
 
-func (m *Memory) ownLeaseLocked(cluster, owner string, now time.Time) *Task {
+func (m *Memory) ownLeaseLocked(cluster, owner string, now time.Time, kinds []string) *Task {
 	var found *Task
 	for _, t := range m.tasks {
-		if t.ClusterRef != cluster || t.Status != StatusClaimed || t.LeaseOwner != owner || !t.LeaseUntil.After(now) {
+		if t.ClusterRef != cluster || t.Status != StatusClaimed || t.LeaseOwner != owner || !t.LeaseUntil.After(now) || !kindAllowed(kinds, t.Kind) {
 			continue
 		}
 		if found == nil || t.CreatedAt.Before(found.CreatedAt) || (t.CreatedAt.Equal(found.CreatedAt) && t.TaskID < found.TaskID) {
@@ -256,10 +438,10 @@ func (m *Memory) ownLeaseLocked(cluster, owner string, now time.Time) *Task {
 	return found
 }
 
-func (m *Memory) oldestPendingLocked(cluster string, now time.Time) *Task {
+func (m *Memory) oldestPendingLocked(cluster string, now time.Time, kinds []string) *Task {
 	var ids []string
 	for id, t := range m.tasks {
-		if t.ClusterRef == cluster && t.Status == StatusPending && t.DeadlineAt.After(now) {
+		if t.ClusterRef == cluster && t.Status == StatusPending && t.DeadlineAt.After(now) && kindAllowed(kinds, t.Kind) {
 			ids = append(ids, id)
 		}
 	}

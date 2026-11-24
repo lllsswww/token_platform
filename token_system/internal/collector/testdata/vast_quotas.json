@@ -1,0 +1,12 @@
+[
+  {
+    "id": 7,
+    "name": "models",
+    "path": "/models",
+    "hard_limit": 10995116277760,
+    "soft_limit": 0,
+    "used_capacity": 1073741824,
+    "used_effective_capacity": 536870912,
+    "state": "OK"
+  }
+]

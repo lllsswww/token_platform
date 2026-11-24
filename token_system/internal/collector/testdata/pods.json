@@ -1,0 +1,46 @@
+{
+  "kind": "PodList",
+  "apiVersion": "v1",
+  "metadata": {"resourceVersion": "1"},
+  "items": [
+    {
+      "metadata": {"name": "infer", "namespace": "tenant-a"},
+      "spec": {
+        "nodeName": "gpu-a",
+        "containers": [{"name": "vllm", "resources": {"requests": {"nvidia.com/gpu": "2"}}}]
+      },
+      "status": {"phase": "Running"}
+    },
+    {
+      "metadata": {"name": "hold", "namespace": "tenant-b"},
+      "spec": {
+        "nodeName": "gpu-b",
+        "containers": [{"name": "vllm", "resources": {"requests": {"cpu": "1", "nvidia.com/gpu": "1"}}}]
+      },
+      "status": {"phase": "Running"}
+    },
+    {
+      "metadata": {"name": "stuck", "namespace": "tenant-c"},
+      "spec": {
+        "nodeName": "gpu-c",
+        "containers": [{"name": "vllm", "resources": {"requests": {"nvidia.com/gpu": "1"}}}]
+      },
+      "status": {"phase": "Running"}
+    },
+    {
+      "metadata": {"name": "done", "namespace": "tenant-a"},
+      "spec": {
+        "nodeName": "gpu-a",
+        "containers": [{"name": "batch", "resources": {"requests": {"nvidia.com/gpu": "8"}}}]
+      },
+      "status": {"phase": "Succeeded"}
+    },
+    {
+      "metadata": {"name": "waiting", "namespace": "tenant-a"},
+      "spec": {
+        "containers": [{"name": "vllm", "resources": {"requests": {"nvidia.com/gpu": "4"}}}]
+      },
+      "status": {"phase": "Pending"}
+    }
+  ]
+}

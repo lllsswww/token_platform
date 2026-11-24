@@ -16,6 +16,7 @@ var ErrIdentityConflict = errors.New("identity conflict")
 type UserInfo struct {
 	ID          int64  `json:"id"`
 	Name        string `json:"name"`
+	DisplayName string `json:"display_name,omitempty"`
 	Email       string `json:"email,omitempty"`
 	EmailStatus string `json:"email_status,omitempty"`
 	Phone       string `json:"phone,omitempty"`
@@ -25,6 +26,7 @@ type DataScope struct {
 	Type       string `json:"type"`
 	TenantID   *int64 `json:"tenant_id,omitempty"`
 	TenantKind string `json:"tenant_kind,omitempty"`
+	TenantName string `json:"tenant_name,omitempty"`
 }
 
 type Identity struct {
@@ -113,6 +115,7 @@ type UserRow struct {
 	Email              string
 	EmailStatus        string
 	Phone              string
+	DisplayName        string
 	SigningEntity      string
 	IdPID              *int64
 	IdPSub             string
@@ -132,6 +135,7 @@ type BindRow struct {
 	IsDefault  bool
 	Status     string
 	TenantKind string
+	TenantName string
 }
 
 type IdPConfig struct {

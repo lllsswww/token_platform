@@ -1,10 +1,5 @@
 <template>
   <section class="card">
-    <p class="lead tight">
-      瞬时峰值用限流拦住。阈值全部来自配置，未配置即不限制。
-      QPS 按秒计，RPM 按分钟计。超限可以拒绝、短排队，或降级到另一条已映射的模型。
-      当前合并方式：<strong>{{ combineLabel }}</strong>。
-    </p>
     <div v-if="error" class="alert err">{{ error }}</div>
 
     <div class="toolbar">
@@ -179,10 +174,8 @@ const modelNames = ref([])
 const error = ref('')
 const editing = ref(false)
 const saving = ref(false)
-const combine = ref('inherit')
 const canWrite = computed(() => hasCap('ratelimit.write'))
 const canGlobal = computed(() => session.data_scope?.type !== 'tenant')
-const combineLabel = computed(() => combine.value === 'stricter' ? '更严的那档同时生效' : 'Key 覆盖租户，租户覆盖全局')
 const tokenSelectOptions = computed(() => tokenOptions(tokens.value))
 const userSelectOptions = computed(() => {
   if (users.value.length) {
@@ -285,12 +278,8 @@ async function loadLookups() {
 }
 
 async function load() {
-  const [list, meta] = await Promise.all([
-    api.listRateLimits(),
-    api.admissionMeta().catch(() => ({ limit_combine: 'inherit' })),
-  ])
+  const list = await api.listRateLimits()
   items.value = list.items || []
-  combine.value = meta.limit_combine || 'inherit'
   await loadLookups()
 }
 

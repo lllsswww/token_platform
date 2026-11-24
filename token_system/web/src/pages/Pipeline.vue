@@ -1,8 +1,5 @@
 <template>
   <section class="card">
-    <p class="lead tight">
-      网关只负责投递。停掉计量服务后转发仍然成功，这里的积压会变大。金额不会出现在这条管道里。
-    </p>
     <div v-if="error" class="alert err">{{ error }}</div>
     <div v-if="data && !data.kafka_ok" class="alert err">
       Kafka 连不上{{ data.kafka_error ? '：' + data.kafka_error : '' }}。网关仍可转发，用量会在恢复后补上（队列满时可能丢）。

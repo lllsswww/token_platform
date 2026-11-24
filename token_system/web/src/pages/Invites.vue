@@ -1,6 +1,5 @@
 <template>
   <section class="card">
-    <p class="lead tight">这些邀请发给当前登录账号。选「是」会成为该企业的子账号，费用记在企业主账号上；选「否」留在当前账号。打开链接不会自动加入。</p>
     <div v-if="error" class="alert err">{{ error }}</div>
     <div v-if="notice" class="alert ok">{{ notice }}</div>
     <div v-if="codeHint" class="alert ok">{{ codeHint }}</div>

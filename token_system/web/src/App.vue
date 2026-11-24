@@ -58,14 +58,15 @@
           >
             <span class="avatar">{{ initial }}</span>
             <span class="who-text">
-              <span class="who-name">{{ session.user?.name }}</span>
+              <span class="who-name">{{ shownName }}</span>
               <span v-if="roleText" class="who-role">{{ roleText }}</span>
             </span>
           </button>
           <div v-if="menuOpen" class="who-menu" role="menu">
             <div class="who-id">
-              <strong>{{ session.user?.name }}</strong>
+              <strong>{{ shownName }}</strong>
               <span v-if="roleText" class="who-role">{{ roleText }}</span>
+              <span v-if="portal" class="muted tiny">{{ scopeText }}</span>
               <span class="muted tiny">{{ session.user?.phone || session.user?.email || '未填写联系方式' }}</span>
             </div>
             <router-link v-if="hasCap('recharge.read')" to="/recharges" role="menuitem" @click="menuOpen = false">余额充值</router-link>
@@ -151,7 +152,6 @@
           <span aria-current="page">{{ currentPage.name }}</span>
         </nav>
         <h1>{{ currentPage.name }}</h1>
-        <p v-if="currentPage.blurb" class="lead">{{ currentPage.blurb }}</p>
       </div>
       <router-view />
     </main>
@@ -169,7 +169,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api } from './api'
-import { session, hasAny, hasCap, clearSession, scopeLabel, loginPath } from './auth'
+import { session, hasAny, hasCap, clearSession, accountName, scopeLabel, loginPath } from './auth'
 import { sessionRoleLabel } from './role-hints'
 import { registry, pageByPath, menuVisible } from './ui-registry'
 import { buildGroups, createNavState } from './nav-groups'
@@ -233,7 +233,8 @@ const pageTitle = computed(() => {
 const menuGroups = computed(() => buildGroups(menuItems.value))
 const currentPage = computed(() => pageByPath(route.path))
 const currentGroup = computed(() => currentPage.value?.group || '')
-const initial = computed(() => (session.user?.name || '?').slice(0, 1).toUpperCase())
+const shownName = computed(() => (portal.value ? accountName() : (session.user?.name || '')))
+const initial = computed(() => (shownName.value || session.user?.name || '?').slice(0, 1).toUpperCase())
 const scopeText = computed(() => scopeLabel())
 const roleText = computed(() => sessionRoleLabel(session.roles))
 

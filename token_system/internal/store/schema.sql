@@ -367,7 +367,8 @@ CREATE TABLE IF NOT EXISTS usage_event (
   PRIMARY KEY (request_id),
   INDEX idx_usage_event_created (created_at),
   INDEX idx_usage_event_tenant_created (tenant_id, created_at),
-  INDEX idx_usage_event_model_created (model, created_at)
+  INDEX idx_usage_event_model_created (model, created_at),
+  INDEX idx_usage_event_resource (resource_id, created_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- Phase 07: hourly aggregation for reports. No request_id, no cost_amount.
@@ -1377,4 +1378,25 @@ CREATE TABLE IF NOT EXISTS purchase_anchor (
   created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   INDEX idx_purchase_anchor_instance (anchor_instance_id),
   INDEX idx_purchase_anchor_tenant (tenant_id, status)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- Batch 6A: one row per Saga step. seq grows across retries, so an earlier
+-- attempt stays on the job. compensate_* is filled when that step is rolled back.
+CREATE TABLE IF NOT EXISTS provisioning_step (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  provisioning_id VARCHAR(64) NOT NULL,
+  seq INT NOT NULL,
+  attempt INT NOT NULL DEFAULT 0,
+  kind VARCHAR(16) NOT NULL,
+  resource_type VARCHAR(16) NOT NULL DEFAULT '',
+  sku_code VARCHAR(64) NOT NULL DEFAULT '',
+  name VARCHAR(128) NOT NULL DEFAULT '',
+  status VARCHAR(16) NOT NULL,
+  error_message VARCHAR(512) NOT NULL DEFAULT '',
+  compensate_status VARCHAR(16) NOT NULL DEFAULT '',
+  compensate_error VARCHAR(512) NOT NULL DEFAULT '',
+  started_at DATETIME(3) NOT NULL,
+  finished_at DATETIME(3) NULL,
+  INDEX idx_prov_step_job (provisioning_id, seq),
+  UNIQUE KEY uk_prov_step (provisioning_id, seq)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

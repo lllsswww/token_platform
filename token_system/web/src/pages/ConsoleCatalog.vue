@@ -13,7 +13,6 @@
       <button type="button" role="tab" :aria-selected="shelf.view === 'storage'" :class="{ 'is-on': shelf.view === 'storage' }" @click="setView('storage')">存储 {{ shelf.skuCount('storage') }}</button>
       <button type="button" role="tab" :aria-selected="shelf.view === 'network'" :class="{ 'is-on': shelf.view === 'network' }" @click="setView('network')">网络 {{ shelf.skuCount('network') }}</button>
     </div>
-    <p class="plaza-note">{{ shelf.viewNote }}</p>
 
     <div class="toolbar">
       <Can cap="sku.write">

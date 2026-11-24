@@ -50,6 +50,37 @@ export function instanceLabel(status) {
   return INSTANCE_LABELS[status] || status || ''
 }
 
+const STEP_LABELS = { running: '进行中', succeeded: '成功', failed: '失败' }
+const COMPENSATE_LABELS = { succeeded: '已补偿', failed: '补偿失败' }
+
+export function stepStatusLabel(status) {
+  return STEP_LABELS[status] || status || ''
+}
+
+export function stepClass(status) {
+  if (status === 'succeeded') return 'on'
+  if (status === 'failed') return 'danger-badge'
+  return 'warn'
+}
+
+export function compensateLabel(status) {
+  return COMPENSATE_LABELS[status] || ''
+}
+
+// Elapsed time of one Saga step. A step that has started and not finished is
+// still running, same wording as a job.
+export function stepDuration(step) {
+  return durationText({ started_at: step?.started_at, finished_at: step?.finished_at })
+}
+
+// "对象存储（存储）". The type is omitted when the name already is that word.
+export function stepTitle(step) {
+  const name = String(step?.name || '').trim()
+  const type = resourceTypeLabel(step?.resource_type)
+  if (name && type && name !== type) return `${name}（${type}）`
+  return name || type || '步骤'
+}
+
 // plan_json is an array of plan items; anything else (null, an object, text)
 // is treated as "no plan".
 export function planItems(job) {

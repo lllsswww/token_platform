@@ -1,8 +1,5 @@
 <template>
   <section class="card">
-    <p class="lead tight">
-      输入审核在校验通过之后、选路之前；输出审核只包装响应流。改词库后新请求按新规则生效。
-    </p>
     <div v-if="error" class="alert err">{{ error }}</div>
 
     <div class="toolbar">

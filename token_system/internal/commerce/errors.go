@@ -51,7 +51,7 @@ func MapError(err error) (int, string, string) {
 		return http.StatusBadRequest, httperr.CodeOrderStatusInvalid, err.Error()
 	case errors.Is(err, catalog.ErrBindingViolation):
 		return http.StatusBadRequest, httperr.CodeBundleBindingViolation, err.Error()
-	case errors.Is(err, catalog.ErrNoJointCluster), errors.Is(err, catalog.ErrInventoryUnreported), errors.Is(err, catalog.ErrInventoryStale):
+	case errors.Is(err, catalog.ErrAnchorShort), errors.Is(err, catalog.ErrNoJointCluster), errors.Is(err, catalog.ErrInventoryUnreported), errors.Is(err, catalog.ErrInventoryStale):
 		status, code, msg := catalog.MapError(err)
 		return status, code, msg
 	case errors.Is(err, catalog.ErrInventory):

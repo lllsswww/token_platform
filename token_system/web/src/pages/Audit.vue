@@ -1,6 +1,5 @@
 <template>
   <section class="card">
-    <p class="lead tight">写操作的追加记录。只能筛选，不能改、不能删。</p>
     <form class="filter-board" @submit.prevent="apply">
       <label>
         操作者

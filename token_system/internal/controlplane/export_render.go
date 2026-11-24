@@ -49,15 +49,33 @@ func (s *Server) renderTenantCSV(ctx context.Context, task store.ExportTask) ([]
 	rows, err := collectExport(func(page, size int) ([]store.Tenant, int, error) {
 		return s.Store.ListTenantsPage(store.PageQuery{
 			Page: page, PageSize: size, Q: filters["q"], Sort: filters["sort"], Order: filters["order"],
-			From: from, To: to,
+			From: from, To: to, OmitClosed: filters["omit_closed"] == "1",
 		}, task.ScopeTenantID)
 	})
 	if err != nil {
 		return nil, 0, err
 	}
-	header := []string{"ID", "名称", "状态", "宽限截止", "计费模式", "宽限天数", "失败调用", "出账周期", "计量窗口", "币种", "创建时间"}
+	ids := make([]int64, len(rows))
+	for i, row := range rows {
+		ids[i] = row.ID
+	}
+	facts, err := s.Store.TenantCustomerFacts(ids)
+	if err != nil {
+		return nil, 0, err
+	}
+	header := []string{"ID", "账号名", "类型", "实名", "开通", "主账号", "手机", "邮箱", "成员数", "状态", "宽限截止", "计费模式", "宽限天数", "失败调用", "出账周期", "计量窗口", "币种", "创建时间"}
 	out := make([][]string, 0, len(rows))
 	for _, row := range rows {
+		fact := facts[row.ID]
+		ownerName, ownerPhone, ownerEmail := "", "", ""
+		if fact.Owner != nil {
+			ownerName = fact.Owner.DisplayName
+			if ownerName == "" {
+				ownerName = fact.Owner.Name
+			}
+			ownerPhone = fact.Owner.Phone
+			ownerEmail = fact.Owner.Email
+		}
 		graceDays := ""
 		if row.GraceDays != nil {
 			graceDays = strconv.Itoa(*row.GraceDays)
@@ -69,6 +87,13 @@ func (s *Server) renderTenantCSV(ctx context.Context, task store.ExportTask) ([]
 		out = append(out, []string{
 			strconv.FormatInt(row.ID, 10),
 			row.Name,
+			tenantKindText(row.Kind),
+			tenantKYCText(row.KYCStatus),
+			tenantOpenedText(fact),
+			ownerName,
+			ownerPhone,
+			ownerEmail,
+			strconv.Itoa(fact.MemberCount),
 			tenantStatusText(row.Status, row.StatusReason),
 			graceUntil,
 			billingModeText(row.BillingMode),
@@ -81,6 +106,36 @@ func (s *Server) renderTenantCSV(ctx context.Context, task store.ExportTask) ([]
 		})
 	}
 	return csvFile(header, out), len(out), nil
+}
+
+func tenantKindText(kind string) string {
+	if kind == store.TenantPersonal {
+		return "个人"
+	}
+	return "企业"
+}
+
+func tenantKYCText(status string) string {
+	switch status {
+	case store.KYCVerified:
+		return "已认证"
+	case "rejected":
+		return "已驳回"
+	case "submitted", "reviewing":
+		return "审核中"
+	default:
+		return "未认证"
+	}
+}
+
+func tenantOpenedText(c store.TenantCustomer) string {
+	if c.Opened {
+		return "已开通"
+	}
+	if c.LoginReady {
+		return "缺计费账户"
+	}
+	return "未开通登录"
 }
 
 func (s *Server) renderAuditCSV(ctx context.Context, task store.ExportTask) ([]byte, int, error) {

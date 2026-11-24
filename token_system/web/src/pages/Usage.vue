@@ -1,6 +1,5 @@
 <template>
   <section class="card">
-    <p class="lead tight">每一次成功请求留下一条用量事实。<template v-if="!hideSummary">上面是本月按成员的汇总；</template>下面是请求明细，只有 tokens 与耗时。</p>
     <div v-if="error" class="alert err">{{ error }}</div>
 
     <form class="filter-board" @submit.prevent="applyFilters">

@@ -146,7 +146,6 @@
       </div>
     </form>
 
-    <p class="muted tiny">启用且渠道在线的对外模型会进入模型广场，和客户看到的是同一份名单。</p>
     <div v-if="groups.length === 0 && !editing" class="muted" data-routes-empty>
       {{ search.trim() ? '没有符合搜索条件的映射。' : '还没有映射。先建渠道，再把对外模型勾到一条或多条渠道上。' }}
     </div>

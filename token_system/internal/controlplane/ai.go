@@ -730,7 +730,7 @@ func (s *Server) getAIEntry(c *gin.Context) {
 			return
 		}
 	}
-	fail(c, http.StatusNotFound, "还没有映射指向 AI 渠道。请到映射页把任意对外名指到 http://127.0.0.1:8085/v1")
+	fail(c, http.StatusNotFound, "还没有映射指向 AI 渠道。请到映射页把任意对外名指到 http://"+host+"/v1")
 }
 
 func (s *Server) aiHostPort() string {

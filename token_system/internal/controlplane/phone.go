@@ -234,10 +234,18 @@ func (s *Server) registerByPhone(c *gin.Context, in registerBody) {
 		fail(c, http.StatusInternalServerError, "register failed")
 		return
 	}
+	accountName := strings.TrimSpace(in.DisplayName)
+	if accountName == "" {
+		accountName = phone
+	}
+	if _, err := store.NormalizeDisplayName(accountName); err != nil {
+		fail(c, http.StatusBadRequest, "display_name is too long")
+		return
+	}
 	created, err := s.Store.RegisterPhoneCustomer(store.PhoneRegister{
 		Kind:         "personal",
 		Phone:        phone,
-		DisplayName:  "个人" + phone,
+		DisplayName:  accountName,
 		PasswordHash: hash,
 		BodyHash:     store.RegisterBodyHash("personal", phone, in.Password),
 	})

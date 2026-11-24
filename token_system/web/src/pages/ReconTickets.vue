@@ -2,7 +2,6 @@
   <section class="card">
     <div v-if="error" class="alert err">{{ error }}</div>
     <div v-if="notice" class="alert ok">{{ notice }}</div>
-    <p class="muted tiny">对账差异只开单，不自动关单；关单前会重新对账，勾稽一致才可关闭。</p>
     <DataTable
       :columns="columns"
       v-bind="list.bind"

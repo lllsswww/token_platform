@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -49,23 +48,9 @@ func RegisterBodyHash(tenantName, email, password string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func (s *Store) RegisterCustomer(in CustomerRegister) (CustomerRegistered, error) {
-	out, err := s.registerCustomerTx(in)
-	if err == nil {
-		return out, nil
-	}
-	if !errors.Is(err, ErrEmailTaken) && !isDupErr(err) {
-		return CustomerRegistered{}, err
-	}
-	replay, ok, rerr := s.replayCustomer(in)
-	if rerr != nil {
-		return CustomerRegistered{}, rerr
-	}
-	if ok {
-		return replay, nil
-	}
-	return CustomerRegistered{}, ErrEmailTaken
-}
+// Self-service signup does not open an enterprise tenant on its own.
+// A person registers as an individual; enterprise review promotes that same
+// tenant. The control plane opens a tenant and its main login together.
 
 func (s *Store) replayCustomer(in CustomerRegister) (CustomerRegistered, bool, error) {
 	hash, resource, ok, err := s.getIdem(in.Email, IdemRegister)
@@ -81,84 +66,6 @@ func (s *Store) replayCustomer(in CustomerRegister) (CustomerRegistered, bool, e
 	}
 	loaded.Replay = true
 	return loaded, true, nil
-}
-
-func (s *Store) registerCustomerTx(in CustomerRegister) (CustomerRegistered, error) {
-	if hash, _, ok, err := s.getIdem(in.Email, IdemRegister); err != nil {
-		return CustomerRegistered{}, err
-	} else if ok {
-		if hash != in.BodyHash {
-			return CustomerRegistered{}, ErrEmailTaken
-		}
-		loaded, err := s.loadCustomerByEmail(in.Email)
-		if err != nil {
-			return CustomerRegistered{}, err
-		}
-		loaded.Replay = true
-		return loaded, nil
-	}
-	if _, err := s.GetAdminUserByEmail(in.Email); err == nil {
-		return CustomerRegistered{}, ErrEmailTaken
-	} else if !errors.Is(err, sql.ErrNoRows) {
-		return CustomerRegistered{}, err
-	}
-
-	tx, err := s.DB.Begin()
-	if err != nil {
-		return CustomerRegistered{}, err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	var roleID int64
-	if err := tx.QueryRow(`SELECT id FROM admin_role WHERE code = 'tenant_admin' AND status = 'active'`).Scan(&roleID); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return CustomerRegistered{}, ErrPortalRole
-		}
-		return CustomerRegistered{}, err
-	}
-	res, err := tx.Exec(`
-		INSERT INTO tenant (name, status, billing_cycle, metering_window, settlement_currency, billing_mode, kind, kyc_status)
-		VALUES (?, 'active', 'monthly', 'hourly', 'CNY', 'prepaid', 'enterprise', 'none')`, in.TenantName)
-	if err != nil {
-		return CustomerRegistered{}, err
-	}
-	tenantID, err := res.LastInsertId()
-	if err != nil {
-		return CustomerRegistered{}, err
-	}
-	res, err = tx.Exec(`
-		INSERT INTO admin_user (name, password_hash, status, email, email_status)
-		VALUES (?, ?, 'active', ?, 'unverified')`, in.Email, in.PasswordHash, in.Email)
-	if err != nil {
-		if isDupErr(err) {
-			return CustomerRegistered{}, ErrEmailTaken
-		}
-		return CustomerRegistered{}, err
-	}
-	userID, err := res.LastInsertId()
-	if err != nil {
-		return CustomerRegistered{}, err
-	}
-	if _, err := tx.Exec(`INSERT INTO admin_user_role (user_id, role_id) VALUES (?, ?)`, userID, roleID); err != nil {
-		return CustomerRegistered{}, err
-	}
-	if _, err := tx.Exec(`
-		INSERT INTO user_tenant_binding (user_id, tenant_id, role_code, is_default, status)
-		VALUES (?, ?, 'tenant_admin', 1, 'active')`, userID, tenantID); err != nil {
-		return CustomerRegistered{}, err
-	}
-	if _, err := tx.Exec(`
-		INSERT INTO idempotency_record (idem_key, idem_type, biz_status, request_body_hash, resource_no)
-		VALUES (?, ?, 'created', ?, ?)`, in.Email, IdemRegister, in.BodyHash, strconv.FormatInt(userID, 10)); err != nil {
-		if isDupErr(err) {
-			return CustomerRegistered{}, ErrEmailTaken
-		}
-		return CustomerRegistered{}, err
-	}
-	if err := tx.Commit(); err != nil {
-		return CustomerRegistered{}, err
-	}
-	return CustomerRegistered{UserID: userID, TenantID: tenantID}, nil
 }
 
 func (s *Store) loadCustomerByEmail(email string) (CustomerRegistered, error) {

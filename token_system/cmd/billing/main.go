@@ -13,6 +13,7 @@ import (
 	"token_system/internal/appconf"
 	"token_system/internal/billing"
 	"token_system/internal/catalog"
+	"token_system/internal/clustertask"
 	"token_system/internal/commerce"
 	"token_system/internal/compute"
 	"token_system/internal/ha"
@@ -56,6 +57,17 @@ func main() {
 	cat.InventorySource = cfg.InventorySource
 	cat.NodeGPU = cfg.GPUAllocation == "node"
 	log.Printf("inventory source for storage/network stock: %s; GPU allocation: %s", cfg.InventorySource, cfg.GPUAllocation)
+	if cfg.ProvisionExecutor == "agent" {
+		cat.Tasks = clustertask.NewSQL(st.DB)
+		cat.TaskWait = cfg.ProvisionTaskWait
+		wait := cfg.ProvisionTaskWait
+		if wait <= 0 {
+			wait = clustertask.DefaultDeadline
+		}
+		log.Printf("provision executor: agent (task wait %s)", wait)
+	} else {
+		log.Printf("provision executor: local")
+	}
 	cat.Compute = catalog.ComputeClientAlloc{Client: compute.NewClient(cfg.ComputeURL)}
 	cat.Billing = catalog.ChargeFunc(func(ctx context.Context, in catalog.DirectChargeReq) error {
 		return svc.DirectCharge(ctx, billing.DirectChargeReq{
@@ -103,6 +115,9 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if cfg.ProvisionExecutor == "agent" {
+		go cat.RunAgentDriver(ctx)
+	}
 
 	var rdb *redis.Client
 	if client, err := tokenstore.TryRedis(cfg.RedisAddr); err != nil {

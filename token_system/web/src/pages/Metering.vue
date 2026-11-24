@@ -1,8 +1,5 @@
 <template>
   <section class="card">
-    <p class="lead tight">
-      每个格子是租户计量窗口内（默认一小时）某模型、某渠道的合计。点开一行能看到里面的 request_id。这张表只做汇总，不会按格子出账单。
-    </p>
     <div v-if="error" class="alert err">{{ error }}</div>
 
     <form class="filter-board" @submit.prevent="applyFilters">

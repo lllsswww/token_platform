@@ -3,8 +3,9 @@
 // An agent running inside a cluster pulls tasks for its own cluster_ref and
 // writes one result back. The same task_id is idempotent: a repeated claim of
 // a finished task returns the stored result, and a repeated identical result
-// is accepted. This package does not talk to Kubernetes, VAST or UFM, and it
-// is not wired into the provisioning saga. See docs/cluster-agent.md.
+// is accepted. This package does not talk to Kubernetes, VAST or UFM.
+// The provisioning saga enqueues here only when PROVISION_EXECUTOR=agent.
+// The default path does not. See docs/cluster-agent.md.
 package clustertask
 
 import (
@@ -26,6 +27,9 @@ const (
 	StatusSucceeded = "succeeded"
 	StatusFailed    = "failed"
 	StatusTimedOut  = "timed_out"
+	// StatusCancelled is a release that was still queued when a late success
+	// for the same instance was accepted. The agent must not run it.
+	StatusCancelled = "cancelled"
 
 	KindGPUDeploy      = "gpu.deploy"
 	KindGPURelease     = "gpu.release"
@@ -39,10 +43,20 @@ const (
 	// enqueue time; the agent cannot extend it.
 	DefaultLease = 30 * time.Second
 	MaxLease     = 30 * time.Minute
-	// DefaultDeadline is the overall budget. Past it the task is timed_out and
-	// stays that way, even if nobody claimed it.
+	// DefaultDeadline is the overall budget. Past it the task is timed_out.
+	// A provision task that carries instance_id can still accept one success
+	// after that. A release that already succeeded keeps the success closed.
+	// A release that is only claimed parks the success until that claim ends.
 	DefaultDeadline = 15 * time.Minute
 	MaxDeadline     = 24 * time.Hour
+
+	// LateSuccessParked is the error_text on a timed-out provision whose
+	// success is stored but not adopted yet, because the paired release is
+	// still claimed. The status stays timed_out until AdoptParked.
+	LateSuccessParked = "late_success"
+	// DeletedAfterCancel is the error_text when an agent reports that it
+	// deleted the instance after the platform had cancelled that release.
+	DeletedAfterCancel = "删除发生在取消之后"
 
 	DefaultOwner = "agent"
 
@@ -71,6 +85,14 @@ var (
 	ErrClosed       = errors.New("task is already closed")
 	ErrNotClaimed   = errors.New("task is not claimed by this agent")
 	ErrBadTask      = errors.New("invalid task")
+	// ErrAdopted means the provision task is already succeeded, so the caller
+	// must not enqueue a release for it.
+	ErrAdopted = errors.New("provision result was adopted")
+	// ErrNotReady means the provision task is still pending or claimed.
+	ErrNotReady = errors.New("provision task is still open")
+	// ErrHeld means a late provision success is parked because the paired
+	// release is still claimed. The instance must not be marked running yet.
+	ErrHeld = errors.New("release is still claimed")
 )
 
 // Task is one unit of work for a single cluster.
@@ -107,10 +129,13 @@ type EnqueueRequest struct {
 // ClaimRequest asks for a task. An empty TaskID returns this owner's current
 // lease if it still has one, otherwise the oldest pending task. A set TaskID
 // returns that task: the stored result when it is already finished.
+// Kinds, when non-empty, limits the anonymous claim to those task types.
+// A set TaskID is not filtered. An unknown kind is ErrBadTask.
 type ClaimRequest struct {
 	Cluster string
 	Owner   string
 	TaskID  string
+	Kinds   []string
 	Now     time.Time
 }
 
@@ -132,6 +157,24 @@ type Book interface {
 	Enqueue(ctx context.Context, in EnqueueRequest) (Task, error)
 	Claim(ctx context.Context, in ClaimRequest) (task Task, replay bool, err error)
 	Finish(ctx context.Context, in FinishRequest) (task Task, replay bool, err error)
+	// Get returns one task and applies the same expiry as Claim: a deadline
+	// that has passed becomes timed_out. The provisioning saga polls this
+	// while it waits. Get does not claim the task.
+	Get(ctx context.Context, taskID string) (Task, error)
+	// ReleaseIfAbandoned enqueues rel only when the provision task is failed
+	// or timed out. A success that landed first returns ErrAdopted and writes
+	// no release. An already stored release is returned as it is.
+	ReleaseIfAbandoned(ctx context.Context, provisionID string, rel EnqueueRequest) (Task, error)
+	// AdoptParked turns a parked late success into succeeded and cancels a
+	// release that is still queued. ErrHeld means the release is still claimed.
+	// ErrClosed means the release already succeeded, so the success is dropped.
+	AdoptParked(ctx context.Context, taskID string, now time.Time) (Task, error)
+	// RenewRelease reopens a timed_out, failed or cancelled release so an
+	// explicit retry can dispatch it again. A pending, claimed or succeeded
+	// release is returned as it is. It does not reopen provision tasks.
+	RenewRelease(ctx context.Context, taskID string, deadline, now time.Time) (Task, error)
+	// ListSucceededReleases returns the newest succeeded release tasks.
+	ListSucceededReleases(ctx context.Context, limit int) ([]Task, error)
 	Heartbeat(ctx context.Context, cluster string, now time.Time) error
 }
 
@@ -143,11 +186,155 @@ func HashToken(token string) string {
 
 func terminal(status string) bool {
 	switch status {
-	case StatusSucceeded, StatusFailed, StatusTimedOut:
+	case StatusSucceeded, StatusFailed, StatusTimedOut, StatusCancelled:
 		return true
 	default:
 		return false
 	}
+}
+
+// InstanceIDOf reads params.instance_id. Tasks without it cannot accept a
+// late success: there is no release to cancel.
+func InstanceIDOf(params json.RawMessage) string {
+	var obj map[string]any
+	if err := json.Unmarshal(params, &obj); err != nil || obj == nil {
+		return ""
+	}
+	id, _ := obj["instance_id"].(string)
+	return strings.TrimSpace(id)
+}
+
+// ReleaseTaskID is the queue id of the release paired with an instance.
+// It matches the id the provisioning saga enqueues.
+func ReleaseTaskID(instanceID string) string {
+	instanceID = strings.TrimSpace(instanceID)
+	id := "r." + instanceID
+	if _, err := normTaskID(id); err == nil {
+		return id
+	}
+	sum := sha256.Sum256([]byte(id))
+	return "r." + hex.EncodeToString(sum[:16])
+}
+
+// lateOutcome says what a timed-out provision success may do.
+// "adopt" records it now and the caller cancels a still-queued release.
+// "park" stores the outputs while the release is claimed, without marking
+// the provision succeeded. "" means the success stays closed.
+func lateOutcome(provision Task, release *Task) string {
+	if provision.Status != StatusTimedOut || InstanceIDOf(provision.Params) == "" || !isProvisionKind(provision.Kind) {
+		return ""
+	}
+	if release == nil {
+		return "adopt"
+	}
+	switch release.Status {
+	case StatusSucceeded:
+		return ""
+	case StatusClaimed:
+		return "park"
+	default:
+		return "adopt"
+	}
+}
+
+// kindClause is the SQL fragment for an anonymous claim limited to kinds.
+// An empty list means every kind. Placeholders are appended to the query's args.
+func kindClause(kinds []string) (string, []any, error) {
+	if len(kinds) == 0 {
+		return "", nil, nil
+	}
+	seen := map[string]struct{}{}
+	marks := make([]string, 0, len(kinds))
+	args := make([]any, 0, len(kinds))
+	for _, k := range kinds {
+		k = strings.TrimSpace(k)
+		if _, ok := Kinds[k]; !ok {
+			return "", nil, fmt.Errorf("%w: kind", ErrBadTask)
+		}
+		if _, ok := seen[k]; ok {
+			continue
+		}
+		seen[k] = struct{}{}
+		marks = append(marks, "?")
+		args = append(args, k)
+	}
+	if len(marks) == 0 {
+		return "", nil, nil
+	}
+	return " AND kind IN (" + strings.Join(marks, ",") + ")", args, nil
+}
+
+func kindAllowed(kinds []string, kind string) bool {
+	if len(kinds) == 0 {
+		return true
+	}
+	for _, k := range kinds {
+		if strings.TrimSpace(k) == kind {
+			return true
+		}
+	}
+	return false
+}
+
+func isProvisionKind(kind string) bool {
+	switch kind {
+	case KindGPUDeploy, KindStorageCreate, KindNetworkAttach:
+		return true
+	default:
+		return false
+	}
+}
+
+func isReleaseKind(kind string) bool {
+	switch kind {
+	case KindGPURelease, KindStorageRelease, KindNetworkRelease:
+		return true
+	default:
+		return false
+	}
+}
+
+// releaseDeletionAccepted is true when an agent may still report that a
+// release deleted the instance after the task left the claimed state.
+func releaseDeletionAccepted(task Task) bool {
+	return isReleaseKind(task.Kind) && (task.Status == StatusCancelled || task.Status == StatusTimedOut)
+}
+
+func parkLateSuccess(cur *Task, outputs string, now time.Time) bool {
+	if cur.Error == LateSuccessParked && string(cur.Result) == outputs {
+		return true
+	}
+	cur.Result = json.RawMessage(outputs)
+	cur.Error = LateSuccessParked
+	cur.FinishedAt = now
+	cur.LeaseOwner = ""
+	cur.LeaseUntil = time.Time{}
+	return false
+}
+
+func noteReleaseDeletion(cur *Task, outputs string, now time.Time) {
+	wasCancelled := cur.Status == StatusCancelled
+	cur.Status = StatusSucceeded
+	cur.Result = json.RawMessage(outputs)
+	cur.Error = ""
+	if wasCancelled {
+		cur.Error = DeletedAfterCancel
+	}
+	cur.FinishedAt = now
+	cur.LeaseOwner = ""
+	cur.LeaseUntil = time.Time{}
+}
+
+func cancelPendingRelease(rel *Task, now time.Time) bool {
+	if rel == nil || rel.Status != StatusPending {
+		return false
+	}
+	rel.Status = StatusCancelled
+	rel.Error = "开通结果改为成功，释放已取消"
+	rel.FinishedAt = now
+	rel.LeaseOwner = ""
+	rel.LeaseUntil = time.Time{}
+	return true
 }
 
 func (t Task) clone() Task {

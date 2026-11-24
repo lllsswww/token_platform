@@ -1,8 +1,5 @@
 <template>
   <section class="card">
-    <p class="lead tight">
-      平台黑名单：Token 按哈希/前缀拦截；IP 按精确地址或 CIDR 全局拦截（先黑后白）。命中返回 403 BLACKLISTED，不转发。
-    </p>
     <div v-if="error" class="alert err">{{ error }}</div>
 
     <div class="toolbar">

@@ -1,6 +1,5 @@
 <template>
   <section class="card">
-    <p class="lead tight">工具在这里维护 schema 和启用状态。Agent 定义里只保存已启用工具的名称，编排代码不会写死 URL 列表。</p>
     <div v-if="error" class="alert err">{{ error }}</div>
     <div v-if="notice" class="alert ok">{{ notice }}</div>
 

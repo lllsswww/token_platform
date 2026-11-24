@@ -70,6 +70,18 @@ func main() {
 	cat.InventorySource = cfg.InventorySource
 	cat.NodeGPU = cfg.GPUAllocation == "node"
 	log.Printf("inventory source for storage/network stock: %s; GPU allocation: %s", cfg.InventorySource, cfg.GPUAllocation)
+	agents := clustertask.NewSQL(st.DB)
+	if cfg.ProvisionExecutor == "agent" {
+		cat.Tasks = agents
+		cat.TaskWait = cfg.ProvisionTaskWait
+		wait := cfg.ProvisionTaskWait
+		if wait <= 0 {
+			wait = clustertask.DefaultDeadline
+		}
+		log.Printf("provision executor: agent (task wait %s)", wait)
+	} else {
+		log.Printf("provision executor: local")
+	}
 	mailer := &controlplane.FakeMailer{}
 	notes := notify.New(st.DB, mailer, cfg.NotifyFeishuURL)
 	cat.Notices = notes
@@ -200,7 +212,7 @@ func main() {
 		Tracer:         tracer,
 		KafkaLagAlert:  cfg.KafkaLagAlert,
 		NodeGPU:        cfg.GPUAllocation == "node",
-		Agents:         clustertask.NewSQL(st.DB),
+		Agents:         agents,
 		AlertRules: controlplane.AlertThresholds{
 			ProvisioningStuck: cfg.AlertProvisioningStuck,
 			CapacityPct:       cfg.CapacityAlertPct,
@@ -227,6 +239,9 @@ func main() {
 	}
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
+	if cfg.ProvisionExecutor == "agent" {
+		go cat.RunAgentDriver(ctx)
+	}
 	go notes.Run(ctx, rdb)
 	go srv.RunObserve(ctx)
 	go srv.RunExports(ctx)

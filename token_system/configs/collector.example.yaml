@@ -1,0 +1,50 @@
+# In-cluster collector. One process per cluster_ref.
+#
+#   go run ./cmd/collector --config configs/collector.example.yaml --once
+#
+# Reads DCGM from Prometheus and Node/Pod from the Kubernetes API, then POSTs
+# gpus[] to the compute process. observed_at is never sent. A failed GPU read,
+# and an empty DCGM result, omit the gpus key (never []). A down exporter looks
+# like an empty vector; pushing [] would mark every card unhealthy.
+#
+# vast and ufm are off in this file, so a run still sends only gpus. On the
+# target cluster, fill both blocks. The process then GETs VAST capacity and
+# quotas and UFM port telemetry and adds one storage target and one network
+# target. It does not create a view, a PVC or a PKey. A failed or incomplete
+# read omits that class and does not send []. Bandwidth is the link capacity,
+# not the live port rate, and is not a hard limit promised to customers.
+# Credentials stay in this cluster file (or a Secret mounted as this file).
+# The platform process does not read them.
+#
+# Run a single replica. A second process for the same cluster_ref on this
+# machine refuses to start. MIG is not collected; mig_profile is always empty.
+cluster_ref: cluster-a
+url: http://127.0.0.1:8084/v1/inventory
+interval: 15s
+prometheus_url: http://127.0.0.1:9090
+# prometheus_token: ""
+# Leave kubeconfig empty to use the in-cluster service account
+# (list nodes, list pods). The token for the inventory POST is INVENTORY_TOKEN
+# or --token, not this kubeconfig.
+# kubeconfig: ""
+# model_map:
+#   "NVIDIA A100-SXM4-80GB": "A100"
+#
+# vast:
+#   url: https://vms.example
+#   username: collector
+#   password: ""
+#   # token: ""
+#   # insecure: false
+#   storage_class: vast-nfs
+#   protocol: nfs
+#   fabric: ib
+#   network_id: ib-default
+#   # empty endpoint: use the first address of the PROTOCOLS VIP pool
+#   endpoint: 10.8.0.10
+# ufm:
+#   url: https://ufm.example
+#   username: admin
+#   password: ""
+#   fabric: ib
+#   network_id: ib-default

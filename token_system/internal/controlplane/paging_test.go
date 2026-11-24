@@ -330,6 +330,46 @@ func TestPagedListsRejectInjection(t *testing.T) {
 	}
 }
 
+// omit_closed is the customer page: 停用 is deletion, so only active and
+// grace_period come back. A list that does not ask still returns every status,
+// because bills and provisioning pick tenants from the unfiltered list.
+func TestPagedTenantListOmitsClosedWhenAsked(t *testing.T) {
+	get := pgServer(t, auth.DataScope{Type: "platform"})
+	code, body := get("/api/v1/tenants?page=1")
+	if code != http.StatusOK {
+		t.Fatalf("status %d body %v", code, body)
+	}
+	call := pgListQuery(t, "FROM tenant")
+	if strings.Contains(call.query, "status IN") {
+		t.Fatalf("the default list must still return closed tenants: %s", call.query)
+	}
+	code, body = get("/api/v1/tenants?page=1&omit_closed=1")
+	if code != http.StatusOK {
+		t.Fatalf("status %d body %v", code, body)
+	}
+	call = pgListQuery(t, "FROM tenant")
+	if !strings.Contains(call.query, "status IN (?, ?)") {
+		t.Fatalf("omit_closed must keep only open statuses: %s", call.query)
+	}
+	var got []string
+	for _, a := range call.args {
+		if s, ok := a.(string); ok {
+			got = append(got, s)
+		}
+	}
+	if len(got) < 2 || got[0] != "active" || got[1] != "grace_period" {
+		t.Fatalf("status args %v, want active then grace_period", call.args)
+	}
+	code, body = get("/api/v1/tenants?page=1&omit_closed=0")
+	if code != http.StatusOK {
+		t.Fatalf("status %d body %v", code, body)
+	}
+	call = pgListQuery(t, "FROM tenant")
+	if strings.Contains(call.query, "status IN") {
+		t.Fatalf("omit_closed other than 1 must not filter: %s", call.query)
+	}
+}
+
 // A tenant-scoped session sees only itself in the tenant list, also when paged.
 func TestPagedTenantListIsScoped(t *testing.T) {
 	tid := int64(9)

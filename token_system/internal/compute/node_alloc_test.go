@@ -14,8 +14,9 @@ import (
 )
 
 // fakeNodes is the per-node book net of the platform's own instances, built
-// the way inventory.DB does it: reported groups minus the cards held by the
-// creating and running instances of the in-memory pool book.
+// the way inventory.DB.GPUHolds does it. Reported Allocated covers running
+// cards so they are not held again; with Allocated left at 0, creating and
+// running are both held, which is what these fixtures report.
 type fakeNodes struct {
 	groups []inventory.GPUGroup
 	book   *memBook
@@ -23,17 +24,27 @@ type fakeNodes struct {
 
 func (f fakeNodes) GPUNodeGroups(context.Context) ([]inventory.GPUGroup, error) {
 	sum := inventory.Summary{GPU: inventory.GPUSummary{Groups: append([]inventory.GPUGroup(nil), f.groups...)}}
-	var held []inventory.GPUHeld
+	var creating, running, allocated []inventory.GPUHeld
 	f.book.mu.Lock()
 	for _, in := range f.book.inst {
-		if !store.OccupyingGPUs(in.Status) {
-			continue
-		}
 		p := f.book.pools[in.PoolID]
-		held = append(held, inventory.GPUHeld{ClusterRef: p.ClusterRef, NodeName: in.NodeName, Model: p.GPUType, GPUs: in.GPUCount})
+		h := inventory.GPUHeld{ClusterRef: p.ClusterRef, NodeName: in.NodeName, Model: p.GPUType, GPUs: in.GPUCount}
+		switch in.Status {
+		case store.InstCreating:
+			creating = append(creating, h)
+		case store.InstRunning:
+			running = append(running, h)
+		}
 	}
 	f.book.mu.Unlock()
-	inventory.ApplyGPUHolds(&sum, held)
+	for _, g := range f.groups {
+		if g.Allocated > 0 {
+			allocated = append(allocated, inventory.GPUHeld{
+				ClusterRef: g.ClusterRef, NodeName: g.NodeName, Model: g.Model, GPUs: g.Allocated,
+			})
+		}
+	}
+	inventory.ApplyGPUHolds(&sum, inventory.NetGPUHolds(creating, running, allocated))
 	return sum.GPU.Groups, nil
 }
 

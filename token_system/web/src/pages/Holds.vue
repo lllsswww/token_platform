@@ -1,6 +1,5 @@
 <template>
   <section class="card">
-    <p class="lead tight">还没释放的占额。过期且没有心跳时，回收器会退回冻结并写流水，不会悄悄改余额。</p>
     <div v-if="error" class="alert err">{{ error }}</div>
 
     <form class="filter-board" @submit.prevent="applyFilters">

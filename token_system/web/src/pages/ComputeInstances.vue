@@ -1,6 +1,5 @@
 <template>
   <section class="card">
-    <p class="lead tight">发布模型时 Allocate 一次并保持 running。释放后卡退回计算池。时长按实例周期上报，不是按每次 HTTP 请求抢卡。</p>
     <div v-if="error" class="alert err">{{ error }}</div>
     <div v-if="notice" class="alert ok">{{ notice }}</div>
 

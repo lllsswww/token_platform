@@ -1,6 +1,5 @@
 <template>
   <section class="card">
-    <p class="lead tight">四个预置角色按「平台 / 租户」和「能改 / 只能看」切开。选中后勾选能力码；菜单只认勾上的码，不认角色中文名。</p>
     <div v-if="error" class="alert err">{{ error }}</div>
     <div v-if="notice" class="alert ok">{{ notice }}</div>
 

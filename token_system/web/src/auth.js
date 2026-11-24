@@ -37,12 +37,24 @@ export function clearSession() {
   session.mustChangePassword = false
 }
 
+export function accountName() {
+  const user = session.user || {}
+  const ds = session.data_scope
+  const roles = session.roles || []
+  const main = roles.includes('individual') || roles.includes('tenant_admin')
+  if (ds?.type === 'tenant' && main && ds.tenant_name) return ds.tenant_name
+  return user.display_name || user.name || '用户'
+}
+
 export function scopeLabel() {
   const ds = session.data_scope
   if (!ds) return ''
   if (ds.type === 'tenant') {
-    const kind = ds.tenant_kind === 'personal' ? '个人' : '组织'
-    return `${kind} #${ds.tenant_id}`
+    const name = ds.tenant_name || ''
+    const roles = session.roles || []
+    if (roles.includes('tenant_user')) return name ? `所属账号 ${name}` : '所属企业账号'
+    if (ds.tenant_kind === 'personal') return name ? `个人账号 ${name}` : '个人账号'
+    return name ? `企业账号 ${name}` : '企业账号'
   }
   return '平台'
 }

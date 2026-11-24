@@ -70,6 +70,47 @@ func (s *Store) GetUsageEvent(requestID string) (UsageRow, error) {
 	return scanUsage(row)
 }
 
+// resourceSampleWhere selects metering rows that belong to one resource
+// instance. tenant_id 0 is an unattributed sample the collector wrote before
+// it could resolve the tenant; rows explicitly tagged to another tenant stay out.
+func resourceSampleWhere(resourceID string, tenantID int64) (string, []any) {
+	return " WHERE e.resource_id = ? AND (e.tenant_id = ? OR e.tenant_id = 0)", []any{strings.TrimSpace(resourceID), tenantID}
+}
+
+// ListResourceUsageSamples returns usage_event rows for one instance, newest first.
+// An instance with no rows yields an empty slice and total 0, not an error.
+func (s *Store) ListResourceUsageSamples(resourceID string, tenantID int64, page, pageSize int) ([]UsageRow, int64, error) {
+	where, args := resourceSampleWhere(resourceID, tenantID)
+	var total int64
+	if err := s.DB.QueryRow(`SELECT COUNT(*) FROM usage_event e`+where, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	if page < 1 {
+		page = 1
+	}
+	if pageSize < 1 {
+		pageSize = 20
+	}
+	if pageSize > 50 {
+		pageSize = 50
+	}
+	args = append(args, pageSize, (page-1)*pageSize)
+	rows, err := s.DB.Query(usageSelect+where+` ORDER BY e.created_at DESC, e.request_id DESC LIMIT ? OFFSET ?`, args...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	out := make([]UsageRow, 0)
+	for rows.Next() {
+		item, err := scanUsage(rows)
+		if err != nil {
+			return nil, 0, err
+		}
+		out = append(out, item)
+	}
+	return out, total, rows.Err()
+}
+
 func (s *Store) ListUsageEvents(q UsageQuery) ([]UsageRow, int64, error) {
 	where, args := usageWhere(q)
 	var total int64

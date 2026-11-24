@@ -1,0 +1,17 @@
+{
+  "status": "success",
+  "data": {
+    "resultType": "vector",
+    "result": [
+      {"metric": {"__name__": "DCGM_FI_DEV_FB_TOTAL", "UUID": "GPU-a0", "modelName": "NVIDIA A100-SXM4-80GB", "Hostname": "gpu-a", "gpu": "0"}, "value": [1710000000, "81920"]},
+      {"metric": {"__name__": "DCGM_FI_DEV_FB_TOTAL", "UUID": "GPU-a1", "modelName": "NVIDIA A100-SXM4-80GB", "Hostname": "gpu-a", "gpu": "1"}, "value": [1710000000, "81920"]},
+      {"metric": {"__name__": "DCGM_FI_DEV_FB_TOTAL", "UUID": "GPU-a2", "modelName": "NVIDIA A100-SXM4-80GB", "Hostname": "gpu-a", "gpu": "2"}, "value": [1710000000, "81920"]},
+      {"metric": {"__name__": "DCGM_FI_DEV_FB_TOTAL", "UUID": "GPU-a3", "modelName": "NVIDIA A100-SXM4-80GB", "Hostname": "gpu-a", "gpu": "3"}, "value": [1710000000, "81920"]},
+      {"metric": {"__name__": "DCGM_FI_DEV_FB_TOTAL", "UUID": "GPU-xid", "modelName": "NVIDIA A100-SXM4-80GB", "Hostname": "gpu-a", "gpu": "4"}, "value": [1710000000, "81920"]},
+      {"metric": {"__name__": "DCGM_FI_DEV_FB_TOTAL", "UUID": "GPU-b0", "modelName": "NVIDIA H100 80GB HBM3", "Hostname": "gpu-b.dc.local", "gpu": "0"}, "value": [1710000000, "81559"]},
+      {"metric": {"__name__": "DCGM_FI_DEV_FB_TOTAL", "UUID": "GPU-b1", "modelName": "NVIDIA H100 80GB HBM3", "Hostname": "gpu-b.dc.local", "gpu": "1"}, "value": [1710000000, "81559"]},
+      {"metric": {"__name__": "DCGM_FI_DEV_FB_TOTAL", "UUID": "GPU-c0", "modelName": "NVIDIA A100-SXM4-80GB", "Hostname": "gpu-c", "gpu": "0"}, "value": [1710000000, "81920"]},
+      {"metric": {"__name__": "DCGM_FI_DEV_FB_TOTAL", "UUID": "MIG-skip", "modelName": "NVIDIA A100-SXM4-80GB", "Hostname": "gpu-a", "GPU_I_ID": "0", "GPU_I_PROFILE": "1g.10gb"}, "value": [1710000000, "10240"]}
+    ]
+  }
+}

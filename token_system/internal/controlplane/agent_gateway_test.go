@@ -157,3 +157,31 @@ func TestAgentMockOnceWritesTheResult(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestAgentClaimKindsSkipsStorage(t *testing.T) {
+	book := clustertask.NewMemory()
+	ctx := context.Background()
+	if err := book.Enroll(ctx, "cluster-a", agentToken); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	for _, kind := range []string{clustertask.KindStorageCreate, clustertask.KindGPUDeploy} {
+		if _, err := book.Enqueue(ctx, clustertask.EnqueueRequest{
+			TaskID: kind, ClusterRef: "cluster-a", Kind: kind,
+			Params: json.RawMessage(`{}`), Now: now, DeadlineAt: now.Add(24 * time.Hour),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		now = now.Add(time.Millisecond)
+	}
+	s := &Server{Agents: book, clock: func() time.Time { return now }}
+	r := s.Engine()
+	w := do(r, http.MethodPost, "/agent/v1/tasks/claim", `{"owner":"agent","kinds":["gpu.deploy","gpu.release"]}`, withHeader("Authorization", "Bearer "+agentToken))
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"kind":"gpu.deploy"`) {
+		t.Fatalf("claim: %d %s", w.Code, w.Body.String())
+	}
+	left, err := book.Get(ctx, clustertask.KindStorageCreate)
+	if err != nil || left.Status != clustertask.StatusPending {
+		t.Fatalf("storage %+v %v", left, err)
+	}
+}

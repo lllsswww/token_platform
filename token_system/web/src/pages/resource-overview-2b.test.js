@@ -54,6 +54,7 @@ beforeEach(() => {
   mocks.listTenants = vi.fn(async () => ({ items: [{ id: 9, name: 'Acme' }] }))
   mocks.getResource = vi.fn(async (id) => ({ ...rowsData.find((r) => r.instance_id === id), bindings: [{ id: 1, instance_id: id, bind_type: 'storage', bind_instance_id: 'ri-9', status: 'active' }] }))
   mocks.getProvisioning = vi.fn(async (id) => ({ provisioning_id: id, order_id: 'ORD1', status: 'FAILED', retry_count: 1, rollback_reason: 'storage failed', instances: [] }))
+  mocks.listResourceSamples = vi.fn(async () => ({ items: [], total: 0, page: 1, page_size: 20 }))
   mocks.previewForceRelease = vi.fn(async () => plan())
   mocks.forceRelease = vi.fn(async () => ({ ok: true, no_op: false, released: ['ri-1'], notified: true, refund: 'none' }))
   mocks.retryProvisioning = vi.fn(async () => ({}))
@@ -136,8 +137,62 @@ describe('resource overview', () => {
     expect(drawer.find('[data-ro-order]').text()).toBe('ORD1')
     expect(drawer.find('[data-ro-reason]').text()).toBe('storage failed')
     expect(drawer.find('[data-ro-detail-force]').exists()).toBe(true)
+    expect(drawer.find('[data-ro-samples-empty]').text()).toBe('还没有计量样本。')
+    expect(mocks.listResourceSamples).toHaveBeenCalledWith('ri-1', 'page=1&page_size=20')
     await drawer.find('[data-ro-close]').trigger('click')
     expect(wrapper.find('[data-ro-drawer]').exists()).toBe(false)
+  })
+
+  it('lists recent samples and shows an empty state without an error', async () => {
+    platform(CAPS)
+    mocks.listResourceSamples = vi.fn(async (id) => {
+      if (id === 'ri-3') return { items: [], total: 0, page: 1, page_size: 20 }
+      return {
+        items: [{
+          request_id: 'compute:ri-1:1',
+          at: '2026-11-18T02:00:00Z',
+          sample_from: '2026-11-18T01:59:00Z',
+          sample_to: '2026-11-18T02:00:00Z',
+          usage: '120',
+          usage_unit: 'gpu_second',
+          cost_source: 'sku',
+          cost_source_ref: 'gpu-a',
+        }],
+        total: 3,
+        page: 1,
+        page_size: 20,
+      }
+    })
+    await mountPage()
+    await rowOf('ri-1').find('[data-ro-open]').trigger('click')
+    await flushPromises()
+    const drawer = wrapper.find('[data-ro-drawer]')
+    expect(drawer.find('[data-ro-samples-empty]').exists()).toBe(false)
+    expect(drawer.find('[data-ro-samples-error]').exists()).toBe(false)
+    expect(drawer.find('[data-ro-sample-usage]').text()).toBe('120 GPU·秒')
+    expect(drawer.find('[data-ro-sample-source]').text()).toBe('商品价 · gpu-a')
+    expect(drawer.find('[data-ro-samples-more]').text()).toContain('共 3 条')
+    await drawer.find('[data-ro-samples-more-btn]').trigger('click')
+    await flushPromises()
+    expect(mocks.listResourceSamples).toHaveBeenLastCalledWith('ri-1', 'page=2&page_size=20')
+    await drawer.find('[data-ro-close]').trigger('click')
+    await flushPromises()
+    await rowOf('ri-3').find('[data-ro-open]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-ro-samples-empty]').text()).toBe('还没有计量样本。')
+    expect(wrapper.find('[data-ro-samples-error]').exists()).toBe(false)
+  })
+
+  it('keeps the rest of the drawer when the sample request fails', async () => {
+    platform(CAPS)
+    mocks.listResourceSamples = vi.fn(async () => { throw new Error('计量样本暂时不可用') })
+    await mountPage()
+    await rowOf('ri-1').find('[data-ro-open]').trigger('click')
+    await flushPromises()
+    const drawer = wrapper.find('[data-ro-drawer]')
+    expect(drawer.find('[data-ro-detail-id]').text()).toBe('ri-1')
+    expect(drawer.find('[data-ro-samples-error]').text()).toBe('计量样本暂时不可用')
+    expect(drawer.find('[data-ro-samples-empty]').exists()).toBe(false)
   })
 
   it('retries after a confirmation', async () => {

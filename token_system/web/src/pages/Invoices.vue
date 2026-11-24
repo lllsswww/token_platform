@@ -21,7 +21,6 @@
     <div v-if="portal" class="toolbar">
       <button v-if="canWrite" class="btn" type="button" @click="drawer = true">申请发票</button>
     </div>
-    <p v-if="portal" class="muted tiny">仅已出账账单可申请。金额由服务端按账单汇总，不能手填。个人租户不能开企业发票，抬头跟认证主体走。</p>
 
     <div v-if="drawer" class="drawer-mask" @click.self="drawer = false">
       <aside class="drawer" role="dialog" aria-label="申请发票">

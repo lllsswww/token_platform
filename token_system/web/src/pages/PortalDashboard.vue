@@ -3,8 +3,8 @@
     <header class="dash-head">
       <div>
         <p class="dash-kicker">客户门户</p>
-        <h1>{{ hello() }}，{{ session.user?.name || '用户' }}</h1>
-        <p class="lead">看本租户还能花多少、这个月用了多少、Key 和资源是否可用。范围：{{ scope }}。</p>
+        <h1>{{ hello() }}，{{ accountName() }}</h1>
+        <p class="lead">{{ accountLead }}</p>
       </div>
       <div class="dash-head-side">
         <span class="muted tiny">更新于 {{ updated || '—' }}</span>
@@ -121,7 +121,7 @@
 <script setup>
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { api } from '../api'
-import { session, hasCap, applyIdentity, scopeLabel } from '../auth'
+import { session, hasCap, applyIdentity, accountName } from '../auth'
 import { usePanel } from '../composables/usePanel'
 import BarChart from '../components/BarChart.vue'
 import HBarList from '../components/HBarList.vue'
@@ -188,7 +188,19 @@ const canUsage = computed(() => hasCap('usage.read'))
 const canAccount = computed(() => hasCap('account.read'))
 const canCredit = computed(() => hasCap('credit.read'))
 const showWallet = computed(() => canAccount.value || canCredit.value)
-const scope = computed(() => scopeLabel())
+const accountLead = computed(() => {
+  const ds = session.data_scope || {}
+  const name = accountName()
+  const roles = session.roles || []
+  if (roles.includes('tenant_user')) {
+    const owner = ds.tenant_name || '企业账号'
+    return `你是「${owner}」的子账号。用量和费用记在主账号上。看这个月用了多少、分给你的 Key 是否可用。`
+  }
+  if (ds.tenant_kind === 'personal') {
+    return `这是你的个人账号「${name}」。只有你一个主账号，不能创建子账号。企业认证通过后，同一账号可以创建子账号，费用仍记在这个账号上。`
+  }
+  return `这是企业账号「${name}」。子账号的用量和费用记在这个账号上。看还能花多少、这个月用了多少、Key 和资源是否可用。`
+})
 const emailUnverified = computed(() => session.requireVerifiedEmail && session.user?.email_status === 'unverified')
 const emailMissing = computed(() => !emailUnverified.value && !session.user?.email)
 

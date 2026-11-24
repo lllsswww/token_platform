@@ -42,7 +42,6 @@
       <button class="btn secondary btn-sm" type="button" :disabled="loading" @click="refresh">刷新</button>
       <span class="muted">{{ items.length }} 条</span>
     </div>
-    <p class="muted tiny">当前环境的邮件适配器只写日志，已发送表示适配器已接收。飞书未配置时，失败原因是未配置，站内信不受影响。</p>
     <div v-if="error" class="alert err">{{ error }}</div>
     <table class="data">
       <thead>

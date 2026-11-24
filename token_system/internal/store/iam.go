@@ -23,12 +23,13 @@ type AdminUser struct {
 	Email              string    `json:"email,omitempty"`
 	EmailStatus        string    `json:"email_status,omitempty"`
 	Phone              string    `json:"phone,omitempty"`
+	DisplayName        string    `json:"display_name,omitempty"`
 	SigningEntity      string    `json:"-"`
 	MustChangePassword bool      `json:"-"`
 	CreatedAt          time.Time `json:"created_at"`
 }
 
-const adminUserCols = `id, name, password_hash, status, idp_id, idp_sub, email, IFNULL(email_status, 'verified'), IFNULL(signing_entity, ''), IFNULL(phone, ''), IFNULL(must_change_password, 0)`
+const adminUserCols = `id, name, password_hash, status, idp_id, idp_sub, email, IFNULL(email_status, 'verified'), IFNULL(signing_entity, ''), IFNULL(phone, ''), IFNULL(display_name, ''), IFNULL(must_change_password, 0)`
 
 type AdminRole struct {
 	ID        int64  `json:"id"`
@@ -62,7 +63,7 @@ func scanAdminUserRow(scanner interface {
 	var hash, email, sub, phone sql.NullString
 	var idpID sql.NullInt64
 	var must int
-	err := scanner.Scan(&u.ID, &u.Name, &hash, &u.Status, &idpID, &sub, &email, &u.EmailStatus, &u.SigningEntity, &phone, &must)
+	err := scanner.Scan(&u.ID, &u.Name, &hash, &u.Status, &idpID, &sub, &email, &u.EmailStatus, &u.SigningEntity, &phone, &u.DisplayName, &must)
 	if err != nil {
 		return auth.UserRow{}, err
 	}
@@ -85,7 +86,7 @@ func scanAdminUserRecord(scanner interface {
 	var hash, email, sub, phone sql.NullString
 	var idpID sql.NullInt64
 	var must int
-	err := scanner.Scan(&u.ID, &u.Name, &hash, &u.Status, &idpID, &sub, &email, &u.EmailStatus, &u.SigningEntity, &phone, &must, &u.CreatedAt)
+	err := scanner.Scan(&u.ID, &u.Name, &hash, &u.Status, &idpID, &sub, &email, &u.EmailStatus, &u.SigningEntity, &phone, &u.DisplayName, &must, &u.CreatedAt)
 	if err != nil {
 		return AdminUser{}, err
 	}
@@ -181,7 +182,7 @@ func (s *Store) ListUserRoles(userID int64) ([]auth.RoleRow, error) {
 
 func (s *Store) ListUserBindings(userID int64) ([]auth.BindRow, error) {
 	rows, err := s.DB.Query(`
-		SELECT b.tenant_id, b.role_code, b.is_default, b.status, IFNULL(t.kind, 'enterprise')
+		SELECT b.tenant_id, b.role_code, b.is_default, b.status, IFNULL(t.kind, 'enterprise'), IFNULL(t.name, '')
 		FROM user_tenant_binding b
 		JOIN tenant t ON t.id = b.tenant_id
 		WHERE b.user_id = ?
@@ -194,7 +195,7 @@ func (s *Store) ListUserBindings(userID int64) ([]auth.BindRow, error) {
 	for rows.Next() {
 		var b auth.BindRow
 		var def int
-		if err := rows.Scan(&b.TenantID, &b.RoleCode, &def, &b.Status, &b.TenantKind); err != nil {
+		if err := rows.Scan(&b.TenantID, &b.RoleCode, &def, &b.Status, &b.TenantKind, &b.TenantName); err != nil {
 			return nil, err
 		}
 		b.IsDefault = def != 0

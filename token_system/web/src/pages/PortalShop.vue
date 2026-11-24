@@ -10,7 +10,10 @@
       <button type="button" role="tab" :aria-selected="shelf.view === 'compose'" :class="{ 'is-on': shelf.view === 'compose' }" @click="compose.openTab()">自由搭配</button>
       <button type="button" role="tab" :aria-selected="singleTabOn" :class="{ 'is-on': singleTabOn }" @click="shelf.setView('sku')">单品 {{ shelf.shelfSkus.length }}</button>
     </div>
-    <p class="plaza-note">{{ shelf.viewNote }}</p>
+    <p v-if="co.bindTo" class="plaza-note" data-bind-to>
+      正在为已有实例 {{ co.bindTo }} 追加购买。新买的资源跟这台实例走，这里不能另选位置。
+      <router-link to="/catalog">取消追加</router-link>
+    </p>
 
     <div class="toolbar">
       <label class="inline-filter grow">

@@ -153,7 +153,26 @@ func (s *Server) previewPlan(c *gin.Context) {
 	codes := splitCSV(c.Query("sku_code"))
 	bundleID, _ := strconv.ParseInt(c.Query("bundle_id"), 10, 64)
 	compose := c.Query("compose") == "1" || c.Query("compose") == "true"
-	plan, err := cat.PreviewPlan(c.Request.Context(), codes, bundleID, compose)
+	var bind *catalog.BindToRequest
+	if id := strings.TrimSpace(c.Query("bind_to")); id != "" {
+		buyer := int64(0)
+		if tid, scoped := s.scopeTenantID(c); scoped {
+			buyer = tid
+		} else if raw := strings.TrimSpace(c.Query("tenant_id")); raw != "" {
+			buyer, _ = strconv.ParseInt(raw, 10, 64)
+			if s.denyIfOutsideScope(c, buyer) {
+				return
+			}
+		}
+		bind = &catalog.BindToRequest{
+			OrderNo:          "preview",
+			AnchorInstanceID: id,
+			BuyerTenantID:    buyer,
+			RequestedCluster: c.Query("cluster_ref"),
+			Now:              time.Now(),
+		}
+	}
+	plan, _, err := cat.PreviewPlanBound(c.Request.Context(), codes, nil, bundleID, compose, bind)
 	if err != nil {
 		failCatalog(c, err)
 		return
@@ -516,6 +535,12 @@ func (s *Server) getProvisioning(c *gin.Context) {
 	if s.denyIfOutsideScope(c, item.TenantID) {
 		return
 	}
+	steps, err := cat.Store.ListSteps(c.Request.Context(), item.ProvisioningID)
+	if err != nil {
+		failCatalog(c, err)
+		return
+	}
+	item.Steps = steps
 	c.JSON(http.StatusOK, s.jobOut(c, item))
 }
 

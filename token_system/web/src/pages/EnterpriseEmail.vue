@@ -1,6 +1,5 @@
 <template>
   <section class="card">
-    <p class="lead tight">绑定当前企业已验证域名下的邮箱。未绑定不影响登录、看用量和签发自己的 Key。提交后、验证码通过之前，充值会被拦住；验证通过后恢复。已经验证过的地址，在新验证码通过之前仍然可用。</p>
     <div v-if="error" class="alert err">{{ error }}</div>
     <div v-if="notice" class="alert ok">{{ notice }}</div>
     <p v-if="currentEmail">当前邮箱：<span class="mono">{{ currentEmail }}</span> <span class="tiny muted">{{ statusText }}</span></p>

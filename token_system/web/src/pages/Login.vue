@@ -38,7 +38,7 @@
       <h2 class="auth-title">{{ title }}</h2>
       <p v-if="view === 'employee'" class="auth-note">企业邮箱加入后，需管理员启用才能登录。待启用时停留在此页，不会进入控制台。</p>
       <p v-if="notice" class="auth-note">{{ notice }}</p>
-      <p v-if="view === 'register'" class="auth-lead">用手机号和验证码创建普通账号。企业管理员要在登录后提交资料，审核通过才会授予。</p>
+      <p v-if="view === 'register'" class="auth-lead">用手机号注册你的账号。注册完成即建立，名称就是账号名。个人账号不能创建子账号；企业认证通过后，同一账号可以创建子账号，费用记在主账号上。</p>
       <p v-if="view === 'join'" class="auth-lead">已有门户账号请登录后接受邀请。还没有账号时，用邀请链接设置密码加入；邮箱域注册后需管理员启用。</p>
       <p v-if="devCode && (view === 'sms' || view === 'register')" class="auth-note">开发环境验证码 {{ devCode }}</p>
       <div v-if="error" class="alert err">
@@ -53,6 +53,11 @@
         <div>
           <label for="reg-phone">手机号</label>
           <input id="reg-phone" v-model="phone" type="tel" inputmode="numeric" required autocomplete="tel" placeholder="11 位手机号" />
+        </div>
+        <div>
+          <label for="reg-account">账号名</label>
+          <input id="reg-account" v-model="accountTitle" maxlength="128" autocomplete="nickname" placeholder="不填则使用手机号" />
+          <p class="auth-quiet">门户和账单都显示这个名字。登录仍用手机号。</p>
         </div>
         <div>
           <label for="reg-code">验证码</label>
@@ -239,7 +244,7 @@
       </div>
       <div v-if="helpOpen && (view === 'login' || view === 'employee' || view === 'sms' || view === 'password')" class="auth-help">
         <template v-if="portalEntry">
-          <p>未注册的手机号会进入注册页，注册后是普通账号。需要企业身份时，登录后提交企业认证，审核通过即成为企业管理员。</p>
+          <p>未注册的手机号会进入注册页。注册后即建立个人账号，不能创建子账号。需要企业身份时，登录后提交企业认证，通过后同一账号可以创建子账号，费用记在主账号上。</p>
           <p>登录可以用验证码，也可以用密码。忘记密码时改用验证码登录。</p>
           <p>企业员工用企业邮箱走员工登录，加入后需企业管理员启用。</p>
           <p>调用模型使用已签发的 sk- Key，不在这个页面登录。</p>
@@ -313,6 +318,7 @@ const route = useRoute()
 const router = useRouter()
 const name = ref('')
 const phone = ref('')
+const accountTitle = ref('')
 const invite = ref('')
 const email = ref('')
 const password = ref('')
@@ -390,6 +396,7 @@ function loginError(e) {
   if (e.code === 'CODE_EXPIRED' || e.message === 'code expired') return '验证码已过期，请重新获取'
   if (e.message === 'invalid code') return '验证码不正确'
   if (e.message === 'invalid phone') return '请填写有效的 11 位手机号'
+  if (e.message === 'display_name is too long') return '账号名不能超过 128 个字'
   if (e.message === 'password mismatch') return '两次输入的密码不一致'
   if (e.code === 'EMAIL_TAKEN' || e.message === 'email already registered') return '这个邮箱已经注册'
   if (e.code === 'MEMBER_PENDING') return '账号已登记，等待企业管理员启用后再登录'
@@ -547,6 +554,7 @@ async function register() {
       ? {
           path: 'personal',
           phone: phone.value.trim(),
+          display_name: accountTitle.value.trim(),
           code: smsCode.value.trim(),
           password: password.value,
           password_confirm: passwordConfirm.value,

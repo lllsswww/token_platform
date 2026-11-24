@@ -135,7 +135,7 @@ async function runRemote(q, mine) {
   if (hasCap('tenant.read')) {
     jobs.push({
       label: '租户',
-      run: async () => ((await api.listTenants({ page: 1, page_size: 5, q }))?.items || []).map(tenantResult),
+      run: async () => ((await api.listTenants({ page: 1, page_size: 5, q, omit_closed: '1' }))?.items || []).map(tenantResult),
     })
   }
   if (hasCap('sku.read') && q.length >= 2) {

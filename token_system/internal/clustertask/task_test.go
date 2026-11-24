@@ -249,3 +249,251 @@ func itoa(n int) string {
 	}
 	return string(b[i:])
 }
+
+func TestLateSuccessBeforeReleaseStarts(t *testing.T) {
+	runLateSuccess(t, NewMemory())
+}
+
+func runLateSuccess(t *testing.T, book Book) {
+	t.Helper()
+	ctx := context.Background()
+	now := time.Now().Add(-time.Second).Truncate(time.Millisecond)
+	prov, err := book.Enqueue(ctx, EnqueueRequest{
+		TaskID: "p.job.1", ClusterRef: "cluster-a", Kind: KindGPUDeploy,
+		Params:     json.RawMessage(`{"instance_id":"gpu-1"}`),
+		DeadlineAt: now.Add(time.Millisecond), Now: now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	timed, err := book.Get(ctx, prov.TaskID)
+	if err != nil || timed.Status != StatusTimedOut {
+		t.Fatalf("timeout %+v %v", timed, err)
+	}
+	rel, err := book.ReleaseIfAbandoned(ctx, prov.TaskID, EnqueueRequest{
+		TaskID: ReleaseTaskID("gpu-1"), ClusterRef: "cluster-a", Kind: KindGPURelease,
+		Params: json.RawMessage(`{"instance_id":"gpu-1"}`), Now: now.Add(time.Second),
+	})
+	if err != nil || rel.Status != StatusPending {
+		t.Fatalf("release %+v %v", rel, err)
+	}
+	done, replay, err := book.Finish(ctx, FinishRequest{
+		Cluster: "cluster-a", Owner: "mock", TaskID: prov.TaskID, Status: StatusSucceeded,
+		Outputs: json.RawMessage(`{"provider":"mock"}`), Now: now.Add(2 * time.Second),
+	})
+	if err != nil || replay || done.Status != StatusSucceeded || string(done.Result) == "" {
+		t.Fatalf("adopt replay=%v task=%+v err=%v", replay, done, err)
+	}
+	cancelled, err := book.Get(ctx, rel.TaskID)
+	if err != nil || cancelled.Status != StatusCancelled {
+		t.Fatalf("release after adopt %+v %v", cancelled, err)
+	}
+	if _, err := book.ReleaseIfAbandoned(ctx, prov.TaskID, EnqueueRequest{
+		TaskID: rel.TaskID, ClusterRef: "cluster-a", Kind: KindGPURelease,
+		Params: json.RawMessage(`{"instance_id":"gpu-1"}`), Now: now.Add(3 * time.Second),
+	}); !errors.Is(err, ErrAdopted) {
+		t.Fatalf("release after success: %v", err)
+	}
+
+	// A release that already succeeded keeps the late write closed.
+	closed, err := book.Enqueue(ctx, EnqueueRequest{
+		TaskID: "p.job.2", ClusterRef: "cluster-a", Kind: KindGPUDeploy,
+		Params: json.RawMessage(`{"instance_id":"gpu-2"}`), DeadlineAt: now.Add(time.Millisecond), Now: now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := book.Get(ctx, closed.TaskID); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := book.Claim(ctx, ClaimRequest{Cluster: "cluster-a", Owner: "mock", TaskID: ReleaseTaskID("gpu-2"), Now: now}); !errors.Is(err, ErrNotFound) && err != nil {
+		t.Fatal(err)
+	}
+	released, err := book.Enqueue(ctx, EnqueueRequest{
+		TaskID: ReleaseTaskID("gpu-2"), ClusterRef: "cluster-a", Kind: KindGPURelease,
+		Params: json.RawMessage(`{"instance_id":"gpu-2"}`), Now: now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimed, _, err := book.Claim(ctx, ClaimRequest{Cluster: "cluster-a", Owner: "mock", TaskID: released.TaskID, Now: now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := book.Finish(ctx, FinishRequest{
+		Cluster: "cluster-a", Owner: "mock", TaskID: claimed.TaskID, Status: StatusSucceeded,
+		Outputs: json.RawMessage(`{}`), Now: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := book.Finish(ctx, FinishRequest{
+		Cluster: "cluster-a", Owner: "mock", TaskID: closed.TaskID, Status: StatusSucceeded,
+		Outputs: json.RawMessage(`{"provider":"mock"}`), Now: now,
+	}); !errors.Is(err, ErrClosed) {
+		t.Fatalf("late success after a finished release: %v", err)
+	}
+
+	// A claimed release parks the success. It does not become succeeded, and
+	// it does not return ErrClosed. After the claim ends, the success is adopted.
+	held, err := book.Enqueue(ctx, EnqueueRequest{
+		TaskID: "p.job.3", ClusterRef: "cluster-a", Kind: KindGPUDeploy,
+		Params: json.RawMessage(`{"instance_id":"gpu-3"}`), DeadlineAt: now.Add(time.Millisecond), Now: now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := book.Get(ctx, held.TaskID); err != nil {
+		t.Fatal(err)
+	}
+	rel3, err := book.Enqueue(ctx, EnqueueRequest{
+		TaskID: ReleaseTaskID("gpu-3"), ClusterRef: "cluster-a", Kind: KindGPURelease,
+		Params:     json.RawMessage(`{"instance_id":"gpu-3"}`),
+		Lease:      30 * time.Second,
+		DeadlineAt: now.Add(10 * time.Minute),
+		Now:        now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := book.Claim(ctx, ClaimRequest{Cluster: "cluster-a", Owner: "mock", TaskID: rel3.TaskID, Now: now.Add(time.Second)}); err != nil {
+		t.Fatal(err)
+	}
+	parked, replay, err := book.Finish(ctx, FinishRequest{
+		Cluster: "cluster-a", Owner: "mock", TaskID: held.TaskID, Status: StatusSucceeded,
+		Outputs: json.RawMessage(`{"provider":"mock"}`), Now: now.Add(2 * time.Second),
+	})
+	if err != nil || replay || parked.Status != StatusTimedOut || parked.Error != LateSuccessParked || string(parked.Result) == "" {
+		t.Fatalf("park replay=%v task=%+v err=%v", replay, parked, err)
+	}
+	if _, err := book.AdoptParked(ctx, held.TaskID, now.Add(2*time.Second)); !errors.Is(err, ErrHeld) {
+		t.Fatalf("adopt while claimed: %v", err)
+	}
+	still, err := book.Get(ctx, rel3.TaskID)
+	if err != nil || still.Status != StatusClaimed {
+		t.Fatalf("release while parked %+v %v", still, err)
+	}
+	// The lease is 30s from the claim. One second later it is back to pending
+	// and the parked success can be adopted. The release is cancelled.
+	dropped := now.Add(2*time.Second + 30*time.Second)
+	adopted, err := book.AdoptParked(ctx, held.TaskID, dropped)
+	if err != nil || adopted.Status != StatusSucceeded {
+		t.Fatalf("adopt after the claim dropped: %+v %v", adopted, err)
+	}
+	droppedRelease, err := book.Get(ctx, rel3.TaskID)
+	if err != nil || droppedRelease.Status != StatusCancelled {
+		t.Fatalf("release after the claim dropped %+v %v", droppedRelease, err)
+	}
+	// The agent deleted the instance and reports that after the cancel.
+	deleted, _, err := book.Finish(ctx, FinishRequest{
+		Cluster: "cluster-a", Owner: "mock", TaskID: rel3.TaskID, Status: StatusSucceeded,
+		Outputs: json.RawMessage(`{}`), Now: dropped,
+	})
+	if err != nil || deleted.Status != StatusSucceeded || deleted.Error != DeletedAfterCancel {
+		t.Fatalf("delete after cancel %+v %v", deleted, err)
+	}
+	again, err := book.Get(ctx, held.TaskID)
+	if err != nil || again.Status != StatusSucceeded {
+		t.Fatalf("provision after the late delete %+v %v", again, err)
+	}
+}
+
+func TestRenewReleaseReopensOnlyAFinishedRelease(t *testing.T) {
+	runRenewRelease(t, NewMemory())
+}
+
+func runRenewRelease(t *testing.T, book Book) {
+	t.Helper()
+	ctx := context.Background()
+	now := time.Now().Add(-time.Second).Truncate(time.Millisecond)
+	task, err := book.Enqueue(ctx, EnqueueRequest{
+		TaskID: ReleaseTaskID("gpu-9"), ClusterRef: "cluster-a", Kind: KindGPURelease,
+		Params: json.RawMessage(`{"instance_id":"gpu-9"}`), DeadlineAt: now.Add(time.Millisecond), Now: now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	timed, err := book.Get(ctx, task.TaskID)
+	if err != nil || timed.Status != StatusTimedOut {
+		t.Fatalf("timeout %+v %v", timed, err)
+	}
+	renewed, err := book.RenewRelease(ctx, task.TaskID, now.Add(time.Minute), now.Add(time.Second))
+	if err != nil || renewed.Status != StatusPending || !renewed.DeadlineAt.After(now.Add(time.Second)) {
+		t.Fatalf("renew %+v %v", renewed, err)
+	}
+	if _, _, err := book.Claim(ctx, ClaimRequest{Cluster: "cluster-a", Owner: "mock", TaskID: task.TaskID, Now: now.Add(time.Second)}); err != nil {
+		t.Fatal(err)
+	}
+	held, err := book.RenewRelease(ctx, task.TaskID, now.Add(2*time.Minute), now.Add(time.Second))
+	if err != nil || held.Status != StatusClaimed {
+		t.Fatalf("claimed renew %+v %v", held, err)
+	}
+	prov, err := book.Enqueue(ctx, EnqueueRequest{
+		TaskID: "p.keep", ClusterRef: "cluster-a", Kind: KindGPUDeploy,
+		Params: json.RawMessage(`{"instance_id":"gpu-9"}`), DeadlineAt: now.Add(time.Millisecond), Now: now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := book.Get(ctx, prov.TaskID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := book.RenewRelease(ctx, prov.TaskID, now.Add(time.Minute), now.Add(time.Second)); err == nil {
+		t.Fatal("renew reopened a provision task")
+	}
+}
+
+func TestGetExpiresAPastDeadlineWithoutClaiming(t *testing.T) {
+	m := NewMemory()
+	now := time.Now().Truncate(time.Millisecond)
+	task, err := m.Enqueue(context.Background(), EnqueueRequest{
+		TaskID:     "gpu.deploy:1",
+		ClusterRef: "cluster-a",
+		Kind:       KindGPUDeploy,
+		Params:     json.RawMessage(`{"n":1}`),
+		Lease:      time.Second,
+		DeadlineAt: now.Add(40 * time.Millisecond),
+		Now:        now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(60 * time.Millisecond)
+	got, err := m.Get(context.Background(), task.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != StatusTimedOut || got.Attempt != 0 {
+		t.Fatalf("status %s attempt %d", got.Status, got.Attempt)
+	}
+	if _, err := m.Get(context.Background(), "missing-task"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing: %v", err)
+	}
+}
+
+func TestClaimKindsLeavesOtherWorkPending(t *testing.T) {
+	book := NewMemory()
+	now := time.Now().Add(time.Hour)
+	ctx := context.Background()
+	for _, kind := range []string{KindStorageCreate, KindGPUDeploy} {
+		if _, err := book.Enqueue(ctx, EnqueueRequest{
+			TaskID: kind, ClusterRef: "cluster-a", Kind: kind,
+			Params: json.RawMessage(`{}`), Now: now, DeadlineAt: now.Add(time.Minute),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		now = now.Add(time.Millisecond)
+	}
+	if _, _, err := book.Claim(ctx, ClaimRequest{Cluster: "cluster-a", Owner: "agent", Kinds: []string{"not-a-kind"}, Now: now}); !errors.Is(err, ErrBadTask) {
+		t.Fatalf("bad kind: %v", err)
+	}
+	task, _, err := book.Claim(ctx, ClaimRequest{
+		Cluster: "cluster-a", Owner: "agent", Kinds: []string{KindGPUDeploy, KindGPURelease}, Now: now,
+	})
+	if err != nil || task.Kind != KindGPUDeploy {
+		t.Fatalf("claimed %+v %v", task, err)
+	}
+	left, err := book.Get(ctx, KindStorageCreate)
+	if err != nil || left.Status != StatusPending {
+		t.Fatalf("storage task %+v %v", left, err)
+	}
+}

@@ -19,6 +19,8 @@ func TestSQLBookMatchesTheMemoryRules(t *testing.T) {
 		t.Fatal(err)
 	}
 	runBookScenarios(t, NewSQL(st.DB))
+	runLateSuccess(t, NewSQL(st.DB))
+	runRenewRelease(t, NewSQL(st.DB))
 
 	for _, tbl := range []string{"cluster_task", "cluster_agent", "purchase_anchor"} {
 		if _, err := st.DB.Exec("DROP TABLE " + tbl); err != nil {

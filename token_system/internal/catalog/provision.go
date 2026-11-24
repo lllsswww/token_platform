@@ -265,12 +265,13 @@ func (s *Service) execute(ctx context.Context, job Job, plan []PlanItem, byCode 
 			return s.execute(ctx, job, plan, byCode)
 		})
 	}
-	for i := range plan {
-		if plan[i].Amount.IsZero() && strings.TrimSpace(plan[i].AmountStr) != "" {
-			if d, err := decimal.NewFromString(plan[i].AmountStr); err == nil {
-				plan[i].Amount = d
-			}
+	fillPlanAmounts(plan)
+	if s.agentOn() {
+		err := s.advanceAgent(ctx, job, plan, byCode)
+		if errors.Is(err, errAgentHold) {
+			return nil
 		}
+		return err
 	}
 	now := s.now()
 	job.Status = JobProvisioning
@@ -281,14 +282,14 @@ func (s *Service) execute(ctx context.Context, job Job, plan []PlanItem, byCode 
 	}
 
 	created := make([]Instance, 0, len(plan))
-	undos := make([]func() error, 0)
+	undos := make([]stepUndo, 0)
 	var held []heldStock
 	fail := func(err error) error {
 		// rollback_reason is VARCHAR(512); the part every audience may read comes
 		// first, so a cut loses platform detail before it loses anything else.
 		reason := redact.Truncate(err.Error(), 400)
 		saveCtx := context.WithoutCancel(ctx)
-		undoErr := applyUndos(undos)
+		undoErr := applyStepUndos(saveCtx, s, undos)
 		if undoErr != nil {
 			log.Printf("provision compensate %s: %v", job.ProvisioningID, undoErr)
 		}
@@ -314,83 +315,115 @@ func (s *Service) execute(ctx context.Context, job Job, plan []PlanItem, byCode 
 	}
 
 	maps, _ := s.Store.ListMappings(ctx, true)
+	checkID, err := s.openStep(ctx, job, StepKindCheck, "", "", "校验绑定")
+	if err != nil {
+		return fail(err)
+	}
 	if err := ValidateBinding(plan, maps); err != nil {
+		return fail(s.abortStep(ctx, checkID, err))
+	}
+	if err := s.closeStep(ctx, checkID, StepSucceeded, nil); err != nil {
 		return fail(err)
 	}
 
-	cluster, err := s.planCluster(ctx, plan)
+	clusterID, err := s.openStep(ctx, job, StepKindCluster, "", "", "选择集群")
 	if err != nil {
 		return fail(err)
+	}
+	cluster, err := s.planCluster(ctx, plan)
+	if err != nil {
+		return fail(s.abortStep(ctx, clusterID, err))
+	}
+	// An additional purchase is already pinned. Do not let the ordinary pick
+	// move it onto a cluster that happens to have stock.
+	anchored, found, err := s.Store.OrderAnchorCluster(ctx, job.OrderID)
+	if err != nil {
+		return fail(s.abortStep(ctx, clusterID, err))
+	}
+	if found {
+		cluster, err = pinAnchorCluster(cluster, anchored, true)
+		if err != nil {
+			return fail(s.abortStep(ctx, clusterID, err))
+		}
 	}
 	// The platform picks the cluster every resource of the order is placed in
 	// (D12) and writes it on the job before anything is reserved.
 	cluster, err = s.selectCluster(ctx, plan, byCode, cluster)
 	if err != nil {
-		return fail(err)
+		if found && errors.Is(err, ErrNoJointCluster) {
+			err = ErrAnchorShort
+		}
+		return fail(s.abortStep(ctx, clusterID, err))
 	}
 	if cluster != "" && job.ClusterRef != cluster {
 		job.ClusterRef = cluster
 		if err := s.Store.UpdateJob(ctx, job); err != nil {
-			return fail(err)
+			return fail(s.abortStep(ctx, clusterID, err))
 		}
+	}
+	if err := s.closeStep(ctx, clusterID, StepSucceeded, nil); err != nil {
+		return fail(err)
 	}
 	ctx = inventory.WithCluster(ctx, cluster)
 	for _, item := range orderedPlan(plan) {
 		sku := byCode[item.SKUCode]
-		if err := s.reserveStock(ctx, sku, item); err != nil {
+		name := stepLabel(sku.Name, item.Name)
+		if name == "" {
+			name = stepLabel(sku.SKUCode, item.SKUCode)
+		}
+		resType := sku.ResourceType
+		if resType == "" {
+			resType = item.ResourceType
+		}
+		code := strings.TrimSpace(sku.SKUCode)
+		if code == "" {
+			code = item.SKUCode
+		}
+		stepID, err := s.openStep(ctx, job, StepKindProvision, resType, code, name)
+		if err != nil {
 			return fail(err)
+		}
+		if err := s.reserveStock(ctx, sku, item); err != nil {
+			return fail(s.abortStep(ctx, stepID, err))
 		}
 		held = append(held, heldStock{sku: sku, item: item})
 
-		inst, undo, err := s.createOne(ctx, job, item, sku)
+		inst, undo, err := s.createOne(withProvisionStep(ctx, stepID), job, item, sku)
+		tracked := stepUndo{id: stepID, undo: undo}
 		if err != nil {
 			if undo != nil {
-				undos = append(undos, undo)
+				undos = append(undos, tracked)
 			}
-			return fail(err)
+			return fail(s.abortStep(ctx, stepID, err))
 		}
 		created = append(created, inst)
 		if undo != nil {
-			undos = append(undos, undo)
+			undos = append(undos, tracked)
+		}
+		if err := s.closeStep(ctx, stepID, StepSucceeded, nil); err != nil {
+			return fail(err)
 		}
 	}
 
-	idBySKU := map[string]string{}
-	for _, inst := range created {
-		idBySKU[inst.SKUCode] = inst.InstanceID
-	}
-	tx, err := s.Store.DB.BeginTx(ctx, nil)
+	bindID, err := s.openStep(ctx, job, StepKindBind, "", "", "写入绑定")
 	if err != nil {
 		return fail(err)
 	}
-	for _, inst := range created {
-		bound := boundIDs(inst.SKUCode, idBySKU, maps)
-		_ = s.Store.SetInstanceStatus(ctx, tx, inst.InstanceID, InstRunning, bound, nil)
-		for _, bid := range bound {
-			rel := relationOf(inst.SKUCode, skuCodeOf(bid, created), maps)
-			if err := s.Store.InsertBinding(ctx, tx, Binding{
-				InstanceID:     inst.InstanceID,
-				BindType:       rel,
-				BindInstanceID: bid,
-				BindRule:       "config",
-				Status:         "active",
-			}); err != nil && !isDup(err) {
-				_ = tx.Rollback()
-				return fail(err)
-			}
-		}
-		if inst.OrderItemID > 0 {
-			if _, err := tx.ExecContext(ctx, `UPDATE order_item SET resource_instance_id = ? WHERE id = ?`, inst.InstanceID, inst.OrderItemID); err != nil {
-				_ = tx.Rollback()
-				return fail(err)
-			}
-		}
+	if err := s.writeBindings(ctx, created, maps); err != nil {
+		return fail(s.abortStep(ctx, bindID, err))
 	}
-	if err := tx.Commit(); err != nil {
+	if err := s.closeStep(ctx, bindID, StepSucceeded, nil); err != nil {
 		return fail(err)
 	}
 
+	settleID, err := s.openStep(ctx, job, StepKindSettle, "", "", "结算预付")
+	if err != nil {
+		return fail(err)
+	}
 	if err := s.settlePrepaid(ctx, job, plan); err != nil {
+		return fail(s.abortStep(ctx, settleID, err))
+	}
+	if err := s.closeStep(ctx, settleID, StepSucceeded, nil); err != nil {
 		return fail(err)
 	}
 
@@ -444,6 +477,25 @@ func (s *Service) createOne(ctx context.Context, job Job, item PlanItem, sku SKU
 	)
 	switch sku.ResourceType {
 	case TypeCompute:
+		if s.agentOn() {
+			id, out, err = s.agentProvision(ctx, job, sku, spec, qty)
+			if id != "" {
+				cid := id
+				cluster := inventory.ClusterFrom(ctx)
+				undo = func() error { return s.agentRelease(context.Background(), cluster, TypeCompute, cid, job.TenantID) }
+			}
+			if err != nil {
+				return Instance{}, undo, err
+			}
+			var placed struct {
+				PoolID int64 `json:"pool_id"`
+			}
+			_ = json.Unmarshal(out, &placed)
+			if perr := s.verifyPlacement(ctx, inventory.ClusterFrom(ctx), placed.PoolID); perr != nil {
+				return Instance{}, undo, perr
+			}
+			break
+		}
 		if s.Compute == nil {
 			return Instance{}, nil, fmt.Errorf("%w: compute allocator missing", ErrInventory)
 		}
@@ -487,6 +539,18 @@ func (s *Service) createOne(ctx context.Context, job Job, item PlanItem, sku SKU
 			return Instance{}, undo, perr
 		}
 	case TypeStorage:
+		if s.agentOn() {
+			id, out, err = s.agentProvision(ctx, job, sku, spec, qty)
+			if id != "" {
+				sid := id
+				cluster := inventory.ClusterFrom(ctx)
+				undo = func() error { return s.agentRelease(context.Background(), cluster, TypeStorage, sid, job.TenantID) }
+			}
+			if err != nil {
+				return Instance{}, undo, err
+			}
+			break
+		}
 		prov := s.Storage
 		if prov == nil {
 			prov = FakeStorage{}
@@ -498,6 +562,18 @@ func (s *Service) createOne(ctx context.Context, job Job, item PlanItem, sku SKU
 		sid := id
 		undo = func() error { return prov.Release(context.Background(), sid) }
 	case TypeNetwork:
+		if s.agentOn() {
+			id, out, err = s.agentProvision(ctx, job, sku, spec, qty)
+			if id != "" {
+				nid := id
+				cluster := inventory.ClusterFrom(ctx)
+				undo = func() error { return s.agentRelease(context.Background(), cluster, TypeNetwork, nid, job.TenantID) }
+			}
+			if err != nil {
+				return Instance{}, undo, err
+			}
+			break
+		}
 		prov := s.Network
 		if prov == nil {
 			prov = FakeNetwork{}
@@ -565,6 +641,50 @@ func (s *Service) createOne(ctx context.Context, job Job, item PlanItem, sku SKU
 		}
 		return nil
 	}, nil
+}
+
+func fillPlanAmounts(plan []PlanItem) {
+	for i := range plan {
+		if plan[i].Amount.IsZero() && strings.TrimSpace(plan[i].AmountStr) != "" {
+			if d, err := decimal.NewFromString(plan[i].AmountStr); err == nil {
+				plan[i].Amount = d
+			}
+		}
+	}
+}
+
+func (s *Service) writeBindings(ctx context.Context, created []Instance, maps []Mapping) error {
+	idBySKU := map[string]string{}
+	for _, inst := range created {
+		idBySKU[inst.SKUCode] = inst.InstanceID
+	}
+	tx, err := s.Store.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	for _, inst := range created {
+		bound := boundIDs(inst.SKUCode, idBySKU, maps)
+		_ = s.Store.SetInstanceStatus(ctx, tx, inst.InstanceID, InstRunning, bound, nil)
+		for _, bid := range bound {
+			rel := relationOf(inst.SKUCode, skuCodeOf(bid, created), maps)
+			if err := s.Store.InsertBinding(ctx, tx, Binding{
+				InstanceID:     inst.InstanceID,
+				BindType:       rel,
+				BindInstanceID: bid,
+				BindRule:       "config",
+				Status:         "active",
+			}); err != nil && !isDup(err) {
+				return err
+			}
+		}
+		if inst.OrderItemID > 0 {
+			if _, err := tx.ExecContext(ctx, `UPDATE order_item SET resource_instance_id = ? WHERE id = ?`, inst.InstanceID, inst.OrderItemID); err != nil {
+				return err
+			}
+		}
+	}
+	return tx.Commit()
 }
 
 func orderedPlan(plan []PlanItem) []PlanItem {

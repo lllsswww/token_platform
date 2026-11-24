@@ -3,6 +3,7 @@ package catalog
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 
@@ -12,6 +13,11 @@ import (
 var (
 	ErrBindingViolation = errors.New("bundle binding rule not satisfied")
 	ErrInventory        = errors.New("insufficient resource inventory")
+
+	// ErrAnchorShort is an additional purchase the original cluster cannot
+	// sell. The sentence does not name the cluster, and nothing in this error
+	// path may pick a different one.
+	ErrAnchorShort      = fmt.Errorf("%w: 原集群资源不足", ErrInventory)
 	ErrOffShelf         = errors.New("sku is off sale")
 	ErrNotDeliveryReady = errors.New("sku delivery is not ready")
 	ErrNotFound         = errors.New("not found")
@@ -58,6 +64,8 @@ func MapError(err error) (int, string, string) {
 		return 200, "", ""
 	case errors.Is(err, ErrBindingViolation):
 		return http.StatusBadRequest, httperr.CodeBundleBindingViolation, err.Error()
+	case errors.Is(err, ErrAnchorShort):
+		return http.StatusBadRequest, httperr.CodeAnchorClusterShort, inventoryText(err)
 	case errors.Is(err, ErrNoJointCluster):
 		return http.StatusBadRequest, httperr.CodeNoJointCluster, inventoryText(err)
 	case errors.Is(err, ErrInventoryUnreported):
