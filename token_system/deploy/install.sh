@@ -108,7 +108,6 @@ load_server_env() {
   PORTAL_HOST=${PORTAL_HOST:-}
   API_HOST=${API_HOST:-}
   ADMIN_BOOTSTRAP_PASSWORD=${ADMIN_BOOTSTRAP_PASSWORD:-}
-  WITH_FAKE_UPSTREAM=${WITH_FAKE_UPSTREAM:-0}
   INFERENCE_BACKEND_URL=${INFERENCE_BACKEND_URL:-}
   INFERENCE_MODELS=${INFERENCE_MODELS:-demo-gpu}
   AI_CHAT_MODEL=${AI_CHAT_MODEL:-demo-gpu}
@@ -134,7 +133,6 @@ load_server_env() {
     http|https) ;;
     *) die "PUBLIC_SCHEME 只能是 http 或 https" ;;
   esac
-  [[ "$WITH_FAKE_UPSTREAM" == 0 || "$WITH_FAKE_UPSTREAM" == 1 ]] || die "WITH_FAKE_UPSTREAM 只能是 0 或 1"
   if [[ "$PUBLIC_SCHEME" == https ]]; then
     echo "提示: PUBLIC_SCHEME=https，本脚本的入口仍是明文 HTTP。请在更前面的负载均衡终结 TLS。"
   fi
@@ -173,13 +171,9 @@ write_local_env() {
   [[ -n "$psp" ]] || psp=$(rand_hex 24)
   [[ -n "$inventory" ]] || inventory=$(rand_hex 24)
 
-  if [[ "$WITH_FAKE_UPSTREAM" == 1 ]]; then
-    backend="http://127.0.0.1:18080/v1"
-  elif [[ -n "$INFERENCE_BACKEND_URL" ]]; then
-    backend=$INFERENCE_BACKEND_URL
-  else
-    backend="http://127.0.0.1:18080/v1"
-    echo "提示: 未配置 INFERENCE_BACKEND_URL，推理仍指向 127.0.0.1:18080。没有假模型时调用会失败。"
+  backend=$(pick INFERENCE_BACKEND_URL "http://127.0.0.1:18080/v1")
+  if [[ -z "$INFERENCE_BACKEND_URL" && "$backend" == "http://127.0.0.1:18080/v1" ]]; then
+    echo "提示: 未配置 INFERENCE_BACKEND_URL，推理仍指向 127.0.0.1:18080。请改成真实的 OpenAI 兼容地址，否则调用会失败。"
   fi
 
   console_origin=$(origin_of "${CONSOLE_HOST:-$PUBLIC_HOST}")
@@ -420,10 +414,6 @@ build_go() {
     CGO_ENABLED=0 go build -C "$ROOT" -o "$ROOT/bin/$name" "./cmd/$name"
     echo "[build] $name"
   done
-  if [[ "$WITH_FAKE_UPSTREAM" == 1 ]]; then
-    CGO_ENABLED=0 go build -C "$ROOT" -o "$ROOT/bin/fakeupstream" ./cmd/fakeupstream
-    echo "[build] fakeupstream"
-  fi
 }
 
 write_unit() {
@@ -473,22 +463,14 @@ install_units() {
   write_unit compute "$wait_cp" token-controlplane.service
   write_unit gateway "$wait_cp" token-controlplane.service
   write_unit aiplatform "$wait_gw" token-gateway.service
-  if [[ "$WITH_FAKE_UPSTREAM" == 1 ]]; then
-    write_unit fakeupstream "" token-controlplane.service
-    write_unit inference "$wait_compute" "token-compute.service token-fakeupstream.service"
-  else
-    write_unit inference "$wait_compute" token-compute.service
-    systemctl disable --now token-fakeupstream.service >/dev/null 2>&1 || true
-  fi
+  write_unit inference "$wait_compute" token-compute.service
+  systemctl disable --now token-fakeupstream.service >/dev/null 2>&1 || true
   systemctl daemon-reload
 
   local name
   for name in controlplane billing metering compute gateway inference aiplatform; do
     systemctl enable "token-${name}.service" >/dev/null
   done
-  if [[ "$WITH_FAKE_UPSTREAM" == 1 ]]; then
-    systemctl enable token-fakeupstream.service >/dev/null
-  fi
 }
 
 start_units() {
@@ -499,10 +481,6 @@ start_units() {
   wait_http http://127.0.0.1:8083/healthz 60 || die "计费未就绪"
   wait_http http://127.0.0.1:8082/healthz 60 || die "计量未就绪"
   wait_http http://127.0.0.1:8084/healthz 60 || die "算力未就绪"
-  if [[ "$WITH_FAKE_UPSTREAM" == 1 ]]; then
-    systemctl restart token-fakeupstream
-    wait_http http://127.0.0.1:18080/healthz 30 || die "fakeupstream 未就绪"
-  fi
   systemctl restart token-inference
   wait_http http://127.0.0.1:18090/healthz 60 || die "推理未就绪"
   systemctl restart token-gateway
@@ -564,9 +542,6 @@ do_check() {
     "8085 /healthz"
     "18090 /healthz"
   )
-  if [[ "$WITH_FAKE_UPSTREAM" == 1 ]]; then
-    checks+=("18080 /healthz")
-  fi
   for name in "${checks[@]}"; do
     port=${name%% *}
     path=${name#* }

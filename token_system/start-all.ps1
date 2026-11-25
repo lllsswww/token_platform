@@ -110,7 +110,7 @@ function Start-GoServicesInDocker {
   $drop = @{
     CP_HTTP_ADDR = $true; GW_HTTP_ADDR = $true; METERING_HTTP_ADDR = $true
     BILLING_HTTP_ADDR = $true; COMPUTE_HTTP_ADDR = $true; INFERENCE_HTTP_ADDR = $true
-    AI_HTTP_ADDR = $true; FAKE_UPSTREAM_ADDR = $true; TZ = $true
+    AI_HTTP_ADDR = $true; TZ = $true
   }
   $kept = New-Object System.Collections.Generic.List[string]
   foreach ($line in [System.IO.File]::ReadAllLines($envSource)) {
@@ -217,7 +217,6 @@ $services = @(
   @{ Name = 'gateway';      EnvKey = 'GW_HTTP_ADDR';       Port = (Get-ListenPort 'GW_HTTP_ADDR' 8080) },
   @{ Name = 'billing';      EnvKey = 'BILLING_HTTP_ADDR';  Port = (Get-ListenPort 'BILLING_HTTP_ADDR' 8083) },
   @{ Name = 'metering';     EnvKey = 'METERING_HTTP_ADDR'; Port = (Get-ListenPort 'METERING_HTTP_ADDR' 8082) },
-  @{ Name = 'fakeupstream'; EnvKey = 'FAKE_UPSTREAM_ADDR'; Port = (Get-ListenPort 'FAKE_UPSTREAM_ADDR' 18080) },
   @{ Name = 'compute';      EnvKey = 'COMPUTE_HTTP_ADDR';  Port = (Get-ListenPort 'COMPUTE_HTTP_ADDR' 8084) },
   @{ Name = 'inference';    EnvKey = 'INFERENCE_HTTP_ADDR'; Port = (Get-ListenPort 'INFERENCE_HTTP_ADDR' 18090) },
   @{ Name = 'aiplatform';   EnvKey = 'AI_HTTP_ADDR';       Port = (Get-ListenPort 'AI_HTTP_ADDR' 8085) }

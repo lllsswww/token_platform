@@ -109,7 +109,7 @@
             </div>
             <div style="grid-column: 1 / -1;">
               <label>Base URL</label>
-              <input v-model="form.base_url" required placeholder="http://127.0.0.1:18080/v1" />
+              <input v-model="form.base_url" required placeholder="https://api.example.com/v1" />
             </div>
             <div>
               <label>上游密钥{{ form.id ? '（留空则不修改）' : '' }}</label>

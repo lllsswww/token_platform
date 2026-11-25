@@ -57,8 +57,7 @@ token_system/
 │   ├── collector/                   # 集群内采集：DCGM / Node / Pod，可选 VAST、UFM
 │   ├── agent/                       # 集群内 GPU 代理：创建或删除 vLLM
 │   ├── invsim/                      # 开发用库存模拟上报
-│   ├── agentmock/                   # 开发用任务回写，不连接 Kubernetes
-│   └── fakeupstream/                # 开发用假模型 :18080
+│   └── agentmock/                   # 开发用任务回写，不连接 Kubernetes
 ├── internal/                        # 业务包（仅本模块可引用）
 │   ├── gateway/                     # 中间件链、鉴权、转发、配置加载
 │   ├── auth/                        # 登录会话：密码 / OIDC / LDAP / 手机验证码
@@ -122,7 +121,7 @@ token_system/
 | 配置文件 | `configs/example.env` 复制为 `configs/local.env` | `MYSQL_DSN`、`LOCAL_SECRET_KEY` 为空时网关或控制面退出 |
 | Kubernetes、DCGM/Prometheus、VAST、UFM | 跑在目标集群里，本机调试不需要 | 采集器读监控并可选查询 VAST/UFM；GPU 代理创建 vLLM。平台进程不保存 kubeconfig |
 
-本机调试端口绑在 `127.0.0.1`：3307、6379、9092、8080–8085、18080、18090、5173。
+本机调试端口绑在 `127.0.0.1`：3307、6379、9092、8080–8085、18090、5173。
 
 服务器对公网只放行 `deploy/server.env` 的 `EDGE_PORT`（默认 8088）。业务进程仍听本机。入口拒绝 `/internal/`。支付回调打控制面的 `/api/v1/payments/callback`，不要打到只转发网关的 API 域名。
 
@@ -157,7 +156,7 @@ sudo bash deploy/install.sh stop       # 停止业务和容器，不删数据卷
 
 入口由脚本写成 `deploy/nginx.generated.conf`（`deploy/docker-compose.edge.yml`，host 网络）：`/v1`、`/healthz`、`/readyz`、`/metrics` 进网关，其余进控制面，`/internal/` 返回 404。填写 `API_HOST` 后，该域名整站进网关。
 
-日志：`journalctl -u token-gateway -f`。单元名还有 `token-controlplane`、`token-billing`、`token-metering`、`token-compute`、`token-inference`、`token-aiplatform`；打开假模型时还有 `token-fakeupstream`。采集器和 GPU 代理不在这台机器的 systemd 里，它们跑在集群内。
+日志：`journalctl -u token-gateway -f`。单元名还有 `token-controlplane`、`token-billing`、`token-metering`、`token-compute`、`token-inference`、`token-aiplatform`。采集器和 GPU 代理不在这台机器的 systemd 里，它们跑在集群内。
 
 不要执行 `docker compose down -v`，会删掉 MySQL 数据卷。
 
@@ -175,7 +174,7 @@ cd ..
 .\start-all.ps1
 ```
 
-脚本拉起依赖容器，等到 3307、6379、9092 在听，再编译并启动 8 个后端和 `web` 的 `npm run dev`。端口被占用时加 `-Force`（不结束 Docker 占用的端口）。
+脚本拉起依赖容器，等到 3307、6379、9092 在听，再编译并启动 7 个后端和 `web` 的 `npm run dev`。端口被占用时加 `-Force`（不结束 Docker 占用的端口）。
 
 预期出现 `Console: http://127.0.0.1:5173/login  (admin / admin123)`，以及 `OK   8081`。出现 `DOWN` 时看 `bin\<name>.err.log`。引导账号只在库里还没有用户时创建，密码是 `ADMIN_BOOTSTRAP_PASSWORD`。
 
@@ -195,7 +194,6 @@ go run ./cmd/controlplane
 go run ./cmd/billing
 go run ./cmd/metering
 go run ./cmd/compute
-go run ./cmd/fakeupstream
 go run ./cmd/inference
 go run ./cmd/gateway
 go run ./cmd/aiplatform
@@ -253,8 +251,8 @@ HTTPS 时把 `AUTH_PUBLIC_BASE` 设成 `https://` 公网地址，会话 Cookie �
 | Kafka | `KAFKA_BROKERS`、`KAFKA_TOPIC`、`KAFKA_SETTLED_TOPIC` | 计量必填。`off` 表示网关不投递用量 |
 | 计费 | `BILLING_HTTP_ADDR`、`HOLD_TTL`、`BILL_JOB_INTERVAL`、`PSP_*`、`GRACE_DAYS` | `PSP_NOTIFY_BASE` 必须是支付方能回调到的公网地址。`PSP_SANDBOX=true` 会立即标成已付，只用于联调 |
 | 库存与开通 | `INVENTORY_TOKEN`、`INVENTORY_SOURCE`、`GPU_ALLOCATION`、`PROVISION_EXECUTOR` | 见下面几条。控制面、billing、compute 读同一份配置，取值要一致 |
-| 推理与 AI | `INFERENCE_BACKEND_URL`、`INFERENCE_MODELS`、`AI_INTERNAL_KEY`、`OBJECT_STORE` | 假模型开启时后端地址会被写成 `:18080`。对象存储默认本地目录 |
-| 服务器入口 | `PUBLIC_HOST`、`PUBLIC_SCHEME`、`EDGE_PORT`、`CONSOLE_HOST`、`PORTAL_HOST`、`API_HOST`、`WITH_FAKE_UPSTREAM` | 只在 `deploy/server.env`。脚本本身只监听 HTTP，HTTPS 在入口前终结 TLS |
+| 推理与 AI | `INFERENCE_BACKEND_URL`、`INFERENCE_MODELS`、`AI_INTERNAL_KEY`、`OBJECT_STORE` | 后端须是 OpenAI 兼容地址。未配置时仍指向 `:18080`，该端口没有随平台启动的进程。对象存储默认本地目录 |
+| 服务器入口 | `PUBLIC_HOST`、`PUBLIC_SCHEME`、`EDGE_PORT`、`CONSOLE_HOST`、`PORTAL_HOST`、`API_HOST` | 只在 `deploy/server.env`。脚本本身只监听 HTTP，HTTPS 在入口前终结 TLS |
 | 前端构建 | `VITE_GATEWAY_URL`、`VITE_IDLE_TIMEOUT_MIN` | 构建期生效。空闲超时默认 0 |
 
 库存和开通只记默认行为，细项以 `configs/example.env` 为准：
@@ -276,8 +274,7 @@ HTTPS 时把 `AUTH_PUBLIC_BASE` 设成 `https://` 公网地址，会话 Cookie �
 | Billing | `127.0.0.1:8083` | `BILLING_HTTP_ADDR` | 冻结、结算、出账、对账 |
 | Compute | `127.0.0.1:8084` | `COMPUTE_HTTP_ADDR` | GPU 分配与释放、时长计量 |
 | AI Platform | `127.0.0.1:8085` | `AI_HTTP_ADDR` | RAG、Agent、知识库 |
-| Inference | `127.0.0.1:18090` | `INFERENCE_HTTP_ADDR` | OpenAI 兼容推理入口 |
-| fakeupstream | `127.0.0.1:18080` | `FAKE_UPSTREAM_ADDR` | 开发用假模型 |
+| Inference | `127.0.0.1:18090` | `INFERENCE_HTTP_ADDR` | OpenAI 兼容推理入口，转发到 `INFERENCE_BACKEND_URL` |
 | Nginx | `:8088` | `EDGE_PORT` | 可选统一入口 |
 | 前端 dev | `127.0.0.1:5173` | — | Vite，`/api` 与 `/internal` 代理到控制面 |
 
