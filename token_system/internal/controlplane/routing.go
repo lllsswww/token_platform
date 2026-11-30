@@ -69,6 +69,7 @@ func (s *Server) observeRouting(c *gin.Context) {
 		items = append(items, gin.H{
 			"channel_id":    ch.ID,
 			"channel_name":  ch.Name,
+			"adapter":       ch.Adapter,
 			"base_url":      ch.BaseURL,
 			"health_path":   ch.HealthPath,
 			"status":        ch.Status,

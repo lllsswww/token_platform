@@ -10,17 +10,25 @@ import (
 )
 
 type Snapshot struct {
-	Requests  int64            `json:"requests"`
-	Errors    int64            `json:"errors"`
-	Status429 int64            `json:"status_429"`
-	Rejects   map[string]int64 `json:"rejects,omitempty"`
-	QPS       float64          `json:"qps"`
-	ErrorRate float64          `json:"error_rate"`
-	P99MS     int64            `json:"p99_ms"`
-	UpdatedAt string           `json:"updated_at"`
-	Instance  string           `json:"instance,omitempty"`
-	RedisFail int64            `json:"redis_fail"`
-	WindowSec int64            `json:"window_sec"`
+	Requests  int64                    `json:"requests"`
+	Errors    int64                    `json:"errors"`
+	Status429 int64                    `json:"status_429"`
+	Rejects   map[string]int64         `json:"rejects,omitempty"`
+	QPS       float64                  `json:"qps"`
+	ErrorRate float64                  `json:"error_rate"`
+	P99MS     int64                    `json:"p99_ms"`
+	UpdatedAt string                   `json:"updated_at"`
+	Instance  string                   `json:"instance,omitempty"`
+	RedisFail int64                    `json:"redis_fail"`
+	WindowSec int64                    `json:"window_sec"`
+	Forward   map[string]ForwardSample `json:"forward,omitempty"`
+}
+
+// ForwardSample is forwarded-request count and latency for one adapter.
+// Empty adapter is reported as "direct".
+type ForwardSample struct {
+	Count int64 `json:"count"`
+	SumMS int64 `json:"sum_ms"`
 }
 
 type Registry struct {
@@ -33,6 +41,7 @@ type Registry struct {
 
 	mu       sync.Mutex
 	rejects  map[string]int64
+	forward  map[string]ForwardSample
 	lat      []int64
 	latPos   int
 	winStart time.Time
@@ -83,6 +92,42 @@ func (r *Registry) Observe(status int, latencyMS int64, gate string) {
 	r.mu.Unlock()
 }
 
+func (r *Registry) ObserveForward(adapter string, latencyMS int64) {
+	if r == nil {
+		return
+	}
+	name := forwardAdapter(adapter)
+	if latencyMS < 0 {
+		latencyMS = 0
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.forward == nil {
+		r.forward = map[string]ForwardSample{}
+	}
+	cur := r.forward[name]
+	cur.Count++
+	cur.SumMS += latencyMS
+	r.forward[name] = cur
+}
+
+func forwardAdapter(adapter string) string {
+	adapter = strings.TrimSpace(strings.ToLower(adapter))
+	if adapter == "" {
+		return "direct"
+	}
+	var b strings.Builder
+	for _, r := range adapter {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_' {
+			b.WriteRune(r)
+		}
+	}
+	if b.Len() == 0 {
+		return "direct"
+	}
+	return b.String()
+}
+
 func (r *Registry) RedisFail() {
 	if r != nil {
 		r.redisFail.Add(1)
@@ -95,9 +140,17 @@ func (r *Registry) Snapshot() Snapshot {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	var forward map[string]ForwardSample
+	if len(r.forward) > 0 {
+		forward = make(map[string]ForwardSample, len(r.forward))
+		for k, v := range r.forward {
+			forward[k] = v
+		}
+	}
 	out := Snapshot{
 		Requests:  r.reqs.Load(),
 		Errors:    r.errs.Load(),
+		Forward:   forward,
 		Status429: r.r429.Load(),
 		RedisFail: r.redisFail.Load(),
 		Instance:  r.Instance,
@@ -176,6 +229,30 @@ func PrometheusText(s Snapshot) string {
 		b.WriteString("\"} ")
 		b.WriteString(strconv.FormatInt(s.Rejects[k], 10))
 		b.WriteByte('\n')
+	}
+	if len(s.Forward) > 0 {
+		names := make([]string, 0, len(s.Forward))
+		for name := range s.Forward {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		b.WriteString("# HELP gateway_forward_latency_milliseconds_sum Forward latency summed by adapter.\n")
+		b.WriteString("# TYPE gateway_forward_latency_milliseconds_sum counter\n")
+		b.WriteString("# HELP gateway_forward_latency_milliseconds_count Forwarded requests by adapter.\n")
+		b.WriteString("# TYPE gateway_forward_latency_milliseconds_count counter\n")
+		for _, name := range names {
+			sample := s.Forward[name]
+			b.WriteString("gateway_forward_latency_milliseconds_sum{adapter=\"")
+			b.WriteString(name)
+			b.WriteString("\"} ")
+			b.WriteString(strconv.FormatInt(sample.SumMS, 10))
+			b.WriteByte('\n')
+			b.WriteString("gateway_forward_latency_milliseconds_count{adapter=\"")
+			b.WriteString(name)
+			b.WriteString("\"} ")
+			b.WriteString(strconv.FormatInt(sample.Count, 10))
+			b.WriteByte('\n')
+		}
 	}
 	return b.String()
 }

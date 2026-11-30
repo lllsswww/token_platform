@@ -2,7 +2,15 @@ package forward
 
 import (
 	"bytes"
+	"net/http"
+	"net/http/httptest"
 	"testing"
+	"time"
+
+	"token_system/internal/gateway/gwctx"
+	"token_system/internal/snapshot"
+
+	"github.com/gin-gonic/gin"
 )
 
 func TestJoinUpstreamUsesPathRelativeToV1(t *testing.T) {
@@ -54,6 +62,52 @@ func TestPrepareUpstreamBodyAsksStreamForUsage(t *testing.T) {
 	embed := prepareUpstreamBody([]byte(`{"model":"emb","stream":true}`), "/v1/embeddings", "")
 	if bytes.Contains(embed, []byte("include_usage")) {
 		t.Fatalf("embeddings must keep the client body, got %s", embed)
+	}
+}
+
+func TestLiteLLMDropsTenantAndUsesHopKey(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	var tenant, auth, reqID string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tenant = r.Header.Get("X-Tenant-Id")
+		auth = r.Header.Get("Authorization")
+		reqID = r.Header.Get("X-Request-Id")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"usage":{"prompt_tokens":1,"completion_tokens":2}}`))
+	}))
+	defer srv.Close()
+	fwd := New(time.Second)
+	fwd.Client = srv.Client()
+	call := func(adapter string) {
+		tenant, auth, reqID = "", "", ""
+		r := gin.New()
+		r.POST("/v1/chat/completions", func(c *gin.Context) {
+			c.Set(gwctx.RequestIDKey, "req-1")
+			c.Set(gwctx.TenantIDKey, int64(7))
+			c.Set(gwctx.PublicModelKey, "claude-sonnet")
+			c.Set(gwctx.RawBodyKey, []byte(`{"model":"claude-sonnet","messages":[]}`))
+			c.Set(gwctx.TargetKey, snapshot.RouteTarget{
+				ChannelID: 3, BaseURL: srv.URL + "/v1", Credential: "hop-key",
+				Adapter: adapter, UpstreamModel: "anthropic/claude-sonnet",
+			})
+			c.Request.Header.Set("Authorization", "Bearer sk-customer")
+			c.Request.Header.Set("X-Tenant-Id", "99")
+			fwd.Handle(c)
+		})
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+		r.ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("status %d %s", w.Code, w.Body.String())
+		}
+	}
+	call("litellm")
+	if tenant != "" || auth != "Bearer hop-key" || reqID != "req-1" {
+		t.Fatalf("litellm tenant %q auth %q req %q", tenant, auth, reqID)
+	}
+	call("")
+	if tenant != "7" || auth != "Bearer hop-key" {
+		t.Fatalf("direct tenant %q auth %q", tenant, auth)
 	}
 }
 

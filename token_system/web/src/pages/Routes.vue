@@ -20,7 +20,7 @@
       <div class="hint-row">同一对外模型可以挂多条渠道。权重只参与加权轮询。租户留空是公共池，填写后仅该租户能走到这条渠道。成本系数只给成本选路用。客户定价按对外模型一份；上游成本按这条渠道记，可空。渠道「下架」会使该模型在校验闸返回 MODEL_OFFLINE。状态为启用且渠道在线的对外模型，会同时出现在模型广场。</div>
       <div class="kind-switch wrap" role="tablist" aria-label="能力">
         <button
-          v-for="item in MODALITIES"
+          v-for="item in modalityChoices"
           :key="item.value"
           type="button"
           role="tab"
@@ -42,7 +42,7 @@
         </div>
         <div>
           <label>上游模型名 upstream_model</label>
-          <input v-model="form.upstream_model" required placeholder="可与对外名不同" />
+          <input v-model="form.upstream_model" required :placeholder="litellmChannel ? 'anthropic/claude-sonnet' : '可与对外名不同'" />
           <p v-if="upstreamHint" class="muted tiny">{{ upstreamHint }}</p>
           <div v-if="templateIDs.length || jimengChannel" class="chip-row">
             <button v-for="id in templateIDs" :key="id" class="chip" type="button" @click="form.upstream_model = id">{{ id }}</button>
@@ -182,6 +182,7 @@
                 <span class="dot" :class="channelDot(item)"></span>
                 {{ item.channel_name }}
               </span>
+              <div v-if="accessLabel(item)" class="muted tiny">{{ accessLabel(item) }}</div>
             </td>
             <td class="mono">{{ item.upstream_model }}</td>
             <td>{{ modalityLabel(item.modality) }}</td>
@@ -653,7 +654,21 @@ const pickedProvider = computed(() => {
   return providers.value.find((p) => p.code === ch.provider_code) || null
 })
 const templateIDs = computed(() => (pickedProvider.value && !pickedProvider.value.manual_upstream ? pickedProvider.value.models || [] : []))
-const upstreamHint = computed(() => (pickedProvider.value?.manual_upstream ? '上游模型填接入点或厂商文档中的模型名。' : ''))
+const litellmChannel = computed(() => {
+  const ch = channels.value.find((c) => Number(c.id) === Number(form.channel_id))
+  return ch?.adapter === 'litellm'
+})
+watch(litellmChannel, (on) => {
+  if (!on || shapeLocked.value) return
+  if (!['chat', 'completion', 'embedding'].includes(form.modality)) form.modality = 'chat'
+})
+const modalityChoices = computed(() => (
+  litellmChannel.value ? MODALITIES.filter((item) => item.value === 'chat' || item.value === 'completion' || item.value === 'embedding') : MODALITIES
+))
+const upstreamHint = computed(() => {
+  if (litellmChannel.value) return '填写内部协议转换别名，须带厂商前缀，例如 anthropic/claude-sonnet。客户价目挂在对外模型名上。'
+  return pickedProvider.value?.manual_upstream ? '上游模型填接入点或厂商文档中的模型名。' : ''
+})
 const jimengChannel = computed(() => {
   const ch = channels.value.find((c) => Number(c.id) === Number(form.channel_id))
   if (!ch) return false
@@ -665,8 +680,16 @@ function useJimeng() {
 }
 const channelSelectOptions = computed(() => channelOptions(availableChannels.value).map((o) => {
   const ch = availableChannels.value.find((c) => c.id === o.value)
-  return { ...o, label: ch ? `${ch.name} (${ch.status})` : o.label }
+  const kind = ch?.adapter === 'litellm' ? ' · 内部协议转换' : ''
+  return { ...o, label: ch ? `${ch.name} (${ch.status}${kind})` : o.label }
 }))
+
+function accessLabel(item) {
+  const ch = channels.value.find((c) => c.id === item.channel_id)
+  if (ch?.adapter === 'litellm') return '内部协议转换'
+  if (ch?.adapter === 'volc_visual') return '即梦视觉'
+  return ''
+}
 
 function channelDot(item) {
   const ch = channels.value.find((c) => c.id === item.channel_id)
@@ -760,6 +783,14 @@ async function save() {
   try {
     if (!shapeLocked.value && canPublish.value && listTouched() && !listReady()) {
       throw new FormError(isMedia(form.modality) ? '请填写大于 0 的单价，或留空暂不发布' : '请把该类型的定价填完整，或全部留空')
+    }
+    if (litellmChannel.value) {
+      if (!['chat', 'completion', 'embedding'].includes(form.modality || 'chat')) {
+        throw new FormError('协议转换渠道只支持对话、补全和向量')
+      }
+      if (!String(form.upstream_model || '').includes('/')) {
+        throw new FormError('上游模型须是厂商前缀/模型名')
+      }
     }
     const model = String(form.public_model || '').trim()
     const siblings = items.value.filter((row) => row.public_model === model && row.id !== form.id)

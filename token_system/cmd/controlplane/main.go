@@ -235,6 +235,8 @@ func main() {
 		Notes:                notes,
 		ReauthTTL:            cfg.ReauthTTL,
 		ReauthEnforce:        cfg.ReauthEnforce,
+		LiteLLMBaseURL:       cfg.LiteLLMBaseURL,
+		LiteLLMTimeoutMs:     cfg.LiteLLMTimeoutMs,
 		ProvisionSSEInterval: controlplane.ParseProvisionSSEInterval(cfg.ProvisionSSEInterval),
 	}
 	ctx, stop := context.WithCancel(context.Background())

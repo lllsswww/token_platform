@@ -41,6 +41,13 @@ type Provider struct {
 	AddressEditable bool
 	// ProbeURL is an absolute lightweight GET when it is not {BaseURL}/models.
 	ProbeURL string
+	// Protocol is "litellm" for internal protocol conversion. Empty means a direct OpenAI-compatible vendor.
+	Protocol string
+	// AliasPrefix is the required upstream alias prefix, such as "anthropic".
+	AliasPrefix string
+	// Adapter and TimeoutMs are copied onto the channel. Direct vendors leave both empty.
+	Adapter   string
+	TimeoutMs int
 }
 
 func (p Provider) healthPath(base string) string {
@@ -136,9 +143,36 @@ var providerCatalog = []Provider{
 	},
 }
 
+// protocolProviders are internal protocol-conversion cards. They stay out of
+// providerCatalog so an unconfigured deployment does not change the direct-vendor checks.
+var protocolProviders = []Provider{
+	{
+		Code: "anthropic", Name: "Claude", Site: "内部协议转换", CheckedOn: providerCheckedOn,
+		DocURL:   "https://docs.anthropic.com/en/api/messages",
+		Protocol: "litellm", AliasPrefix: "anthropic", ManualUpstream: true,
+	},
+	{
+		Code: "gemini", Name: "Gemini", Site: "内部协议转换", CheckedOn: providerCheckedOn,
+		DocURL:   "https://ai.google.dev/gemini-api/docs",
+		Protocol: "litellm", AliasPrefix: "gemini", ManualUpstream: true,
+	},
+	{
+		Code: "dashscope_native", Name: "通义原生", Site: "内部协议转换", CheckedOn: providerCheckedOn,
+		DocURL:   "https://help.aliyun.com/zh/model-studio/compatibility-of-openai-with-dashscope",
+		Protocol: "litellm", AliasPrefix: "dashscope", ManualUpstream: true,
+	},
+}
+
+func allProviders() []Provider {
+	out := make([]Provider, 0, len(providerCatalog)+len(protocolProviders))
+	out = append(out, providerCatalog...)
+	out = append(out, protocolProviders...)
+	return out
+}
+
 func providerByCode(code string) (Provider, bool) {
 	code = strings.TrimSpace(code)
-	for _, p := range providerCatalog {
+	for _, p := range allProviders() {
 		if p.Code == code {
 			return p, true
 		}
@@ -192,14 +226,19 @@ func providerChannelFields(tpl Provider, name, status, baseOverride string) (sto
 	default:
 		status = "enabled"
 	}
+	health := ""
+	if tpl.Protocol != "litellm" {
+		health = tpl.healthPath(base)
+	}
 	return store.Channel{
 		Name:         name,
 		BaseURL:      base,
 		Status:       status,
 		ExtraHeaders: map[string]string{},
-		HealthPath:   tpl.healthPath(base),
-		TimeoutMs:    0,
+		HealthPath:   health,
+		TimeoutMs:    tpl.TimeoutMs,
 		ProviderCode: tpl.Code,
+		Adapter:      tpl.Adapter,
 	}, nil
 }
 
@@ -222,6 +261,9 @@ func normalizeProviderModels(tpl Provider, in []providerModelIn) ([]providerMode
 		seen[id] = struct{}{}
 		if up == "" {
 			up = id
+		}
+		if prefix := strings.Trim(strings.TrimSpace(tpl.AliasPrefix), "/"); prefix != "" && !strings.HasPrefix(up, prefix+"/") {
+			return nil, prefixError(prefix)
 		}
 		out = append(out, providerModelIn{ID: id, Upstream: up})
 	}
@@ -324,8 +366,9 @@ func (s *Server) listChannelProviders(c *gin.Context) {
 			byCode[ch.ProviderCode] = ch
 		}
 	}
-	items := make([]gin.H, 0, len(providerCatalog))
-	for _, tpl := range providerCatalog {
+	items := make([]gin.H, 0, len(providerCatalog)+len(protocolProviders))
+	for _, raw := range allProviders() {
+		tpl, configured := s.presentProvider(raw)
 		row := gin.H{
 			"code":             tpl.Code,
 			"name":             tpl.Name,
@@ -334,6 +377,11 @@ func (s *Server) listChannelProviders(c *gin.Context) {
 			"models":           tpl.Models,
 			"manual_upstream":  tpl.ManualUpstream,
 			"address_editable": tpl.AddressEditable,
+			"configured":       configured,
+		}
+		if tpl.Protocol != "" {
+			row["protocol"] = tpl.Protocol
+			row["alias_prefix"] = tpl.AliasPrefix
 		}
 		if tpl.Models == nil {
 			row["models"] = []string{}
@@ -354,7 +402,13 @@ func (s *Server) listChannelProviders(c *gin.Context) {
 		}
 		items = append(items, row)
 	}
-	c.JSON(http.StatusOK, gin.H{"items": items})
+	base := ""
+	timeoutMs := 0
+	if s != nil {
+		base = s.LiteLLMBaseURL
+		timeoutMs = s.LiteLLMTimeoutMs
+	}
+	c.JSON(http.StatusOK, gin.H{"items": items, "litellm": litellmPublic(base, timeoutMs)})
 }
 
 type connectBody struct {
@@ -374,6 +428,11 @@ func (s *Server) connectChannel(c *gin.Context) {
 	tpl, ok := providerByCode(in.ProviderCode)
 	if !ok {
 		fail(c, http.StatusBadRequest, "未知厂商")
+		return
+	}
+	tpl, err := s.resolveProvider(tpl)
+	if err != nil {
+		fail(c, http.StatusBadRequest, err.Error())
 		return
 	}
 	if strings.TrimSpace(in.Credential) == "" {
@@ -501,6 +560,11 @@ func (s *Server) testChannelProvider(c *gin.Context) {
 	tpl, ok := providerByCode(in.ProviderCode)
 	if !ok {
 		fail(c, http.StatusBadRequest, "未知厂商")
+		return
+	}
+	tpl, err := s.resolveProvider(tpl)
+	if err != nil {
+		fail(c, http.StatusBadRequest, err.Error())
 		return
 	}
 	if strings.TrimSpace(in.Credential) == "" {

@@ -1,5 +1,5 @@
 ---
-description: 开发端与集群部署目标。优化或修改系统前必须遵守，缺环境不暂停实施。
+description: 开发端与集群部署目标。优化或修改系统前必须遵守，缺环境不暂停实施。新增配置必须由部署迭代自动注入。
 alwaysApply: true
 ---
 
@@ -31,3 +31,14 @@ alwaysApply: true
 
 - 本机没有 Kubernetes：仍实现在租户 Namespace 创建 vLLM Deployment 和 Service，并把 `GPUHolds` 改为只扣 `creating`。不能在本机创建工作负载的检查写入 `TEST-PENDING.md`。
 - 本机没有 UFM：仍实现由 UFM 管 PKey。不能打到 UFM 的检查写入 `TEST-PENDING.md`。不增加「静态 PKey」替代路径。
+
+## 配置注入
+
+后续任何系统优化，只要新增进程会读取的配置项，同一次改动必须让服务器迭代自动把该参数写入运行配置。`sudo bash deploy/install.sh` 与 `upgrade` 都走这一条。不得把「升级后再手工补行」留给运维。
+
+1. **写入生成结果。** 在 `token_system/deploy/install.sh` 的 `write_local_env` 里输出该键。升级会整文件重写 `configs/local.env`，模板里没有的键会从运行配置里消失。
+2. **取值顺序。** 用 `pick`：`deploy/server.env` 的非空值优先，否则沿用已有 `local.env` 的非空值，否则写入约定的空值或与程序内置一致的默认。空字符串视为未设置，不得用空的 `server.env` 盖掉已经填过的 `local.env`。
+3. **样例一起改。** 同一键写入 `deploy/server.env.example` 和 `configs/example.env`，并在 `服务器部署.md` 的可选设置里说明。已经存在的 `deploy/server.env` 不必改写；缺键时由 `pick` 落到 `local.env` 或默认。
+4. **默认不改变旧行为。** 未填写时，进程行为与加上这个参数之前一致。只生成一次的密钥沿用已有值，没有才生成，升级不得轮换。
+
+例子：新增 `LITELLM_BASE_URL` 时，`write_local_env` 用 `pick LITELLM_BASE_URL ""` 写入 `local.env`。`server.env` 没写时得到空行，协议转换保持关闭；已经填过的地址在下次升级保留。

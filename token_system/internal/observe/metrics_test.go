@@ -25,4 +25,13 @@ func TestRegistryP99AndPrometheus(t *testing.T) {
 	if !strings.Contains(txt, `gateway_gate_rejects_total{gate="ratelimit"} 1`) {
 		t.Fatal(txt)
 	}
+	r.ObserveForward("litellm", 40)
+	r.ObserveForward("", 10)
+	txt = PrometheusText(r.Snapshot())
+	if !strings.Contains(txt, `gateway_forward_latency_milliseconds_count{adapter="litellm"} 1`) {
+		t.Fatal(txt)
+	}
+	if !strings.Contains(txt, `gateway_forward_latency_milliseconds_count{adapter="direct"} 1`) {
+		t.Fatal(txt)
+	}
 }

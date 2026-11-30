@@ -127,6 +127,12 @@ type Conf struct {
 	// <=0 means clustertask.DefaultDeadline (15 minutes). Only used when
 	// ProvisionExecutor is agent.
 	ProvisionTaskWait time.Duration
+	// LiteLLMBaseURL is the internal protocol-conversion service. Empty
+	// leaves every channel on the direct path.
+	LiteLLMBaseURL string
+	// LiteLLMTimeoutMs is how long that service may wait on a vendor.
+	// A litellm channel's timeout must be greater. 0 means unset.
+	LiteLLMTimeoutMs int
 }
 
 func Load() Conf {
@@ -233,6 +239,8 @@ func Load() Conf {
 		ProvisionSSEInterval:       env("PROVISION_SSE_INTERVAL", ""),
 		ProvisionExecutor:          oneOf(env("PROVISION_EXECUTOR", "local"), "local", "agent"),
 		ProvisionTaskWait:          duration("PROVISION_TASK_WAIT", 0),
+		LiteLLMBaseURL:             strings.TrimRight(strings.TrimSpace(env("LITELLM_BASE_URL", "")), "/"),
+		LiteLLMTimeoutMs:           intEnv("LITELLM_TIMEOUT_MS", 0),
 	}
 }
 

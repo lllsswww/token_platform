@@ -22,7 +22,9 @@
         <span>{{ provider.name }}</span>
         <span class="badge" :class="provider.channel ? statusClass(provider.channel.status) : 'off'">{{ provider.channel ? statusLabel(provider.channel.status) : '未接入' }}</span>
       </p>
-      <p class="muted tiny">{{ provider.site }}。探活和超时由模板带上。{{ providerForm.channelId ? '密钥留空表示不修改。' : '请填写密钥。' }}</p>
+      <p v-if="provider.protocol === 'litellm'" class="muted tiny">内部协议转换。厂商密钥留在集群内的转换服务，这里只填网关访问它的内部跳转 Key。上游模型须写成 {{ provider.alias_prefix }}/模型名。价目仍挂在对外模型名上。</p>
+      <p v-else class="muted tiny">{{ provider.site }}。探活和超时由模板带上。{{ providerForm.channelId ? '密钥留空表示不修改。' : '请填写密钥。' }}</p>
+      <p v-if="provider.protocol === 'litellm' && !provider.configured" class="alert err">内部协议转换未配置，请先设置 LITELLM_BASE_URL。</p>
       <p v-if="sameHostText" class="muted">已有指向该厂商的渠道，可停用以免重复分流：{{ sameHostText }}</p>
       <div class="grid2">
         <div style="grid-column: 1 / -1;">
@@ -42,16 +44,17 @@
           </select>
         </div>
         <div>
-          <label>密钥{{ providerForm.channelId ? '（留空则不修改）' : '' }}</label>
+          <label>{{ provider.protocol === 'litellm' ? '内部跳转 Key' : '密钥' }}{{ providerForm.channelId ? '（留空则不修改）' : '' }}</label>
           <input v-model="providerForm.credential" :required="!providerForm.channelId" type="password" autocomplete="new-password" />
         </div>
       </div>
       <div style="margin-top: 12px;">
         <label>模型名称</label>
-        <p class="muted tiny">上游模型留空则与模型名称相同。保存后写成公共映射。</p>
+        <p v-if="provider.protocol === 'litellm'" class="muted tiny">对外模型名给客户和价目使用。上游模型填写转换别名，不能留空。</p>
+        <p v-else class="muted tiny">上游模型留空则与模型名称相同。保存后写成公共映射。</p>
         <div v-for="(row, i) in modelRows" :key="i" class="grid2" style="margin-top: 8px;">
           <input v-model="row.id" placeholder="模型名称" />
-          <input v-model="row.upstream" placeholder="上游模型，可空" />
+          <input v-model="row.upstream" :placeholder="provider.protocol === 'litellm' ? provider.alias_prefix + '/模型名' : '上游模型，可空'" />
         </div>
         <button class="btn link" type="button" @click="modelRows.push({ id: '', upstream: '' })">添加一行</button>
       </div>
@@ -62,7 +65,7 @@
       <div class="actions" style="margin-top: 14px;">
         <button class="btn secondary" type="button" @click="clearProvider">取消</button>
         <button v-if="providerForm.channelId" class="btn secondary" type="button" @click="removeProvider(provider)">移除</button>
-        <button class="btn" type="submit" :disabled="saving">保存</button>
+        <button class="btn" type="submit" :disabled="saving || (provider.protocol === 'litellm' && !provider.configured)">保存</button>
       </div>
     </form>
     <div v-else-if="provider" class="inset-form">
@@ -109,12 +112,13 @@
             </div>
             <div style="grid-column: 1 / -1;">
               <label>Base URL</label>
-              <input v-model="form.base_url" required placeholder="https://api.example.com/v1" />
+              <input v-model="form.base_url" required :readonly="form.adapter === 'litellm'" :placeholder="form.adapter === 'litellm' ? '由 LITELLM_BASE_URL 填入' : 'https://api.example.com/v1'" />
+              <p v-if="form.adapter === 'litellm'" class="muted tiny">只指向内部协议转换服务。厂商地址写在该服务自己的配置里。</p>
             </div>
             <div>
               <label>上游密钥{{ form.id ? '（留空则不修改）' : '' }}</label>
               <textarea v-if="form.adapter === 'volc_visual'" v-model="form.credential" rows="3" :required="!form.id" :placeholder="form.id ? '留空则不修改' : '第一行 Access Key ID\n第二行 Secret Access Key'" autocomplete="new-password"></textarea>
-              <input v-else v-model="form.credential" :required="!form.id" :placeholder="form.id ? '••••••••' : 'sk-...'" type="password" autocomplete="new-password" />
+              <input v-else v-model="form.credential" :required="!form.id" :placeholder="form.id ? '••••••••' : (form.adapter === 'litellm' ? '内部跳转 Key' : 'sk-...')" type="password" autocomplete="new-password" />
             </div>
             <div>
               <label>探活路径</label>
@@ -122,14 +126,16 @@
             </div>
             <div>
               <label>协议适配</label>
-              <select v-model="form.adapter">
+              <select v-model="form.adapter" @change="onAdapter">
                 <option value="">OpenAI 兼容透传</option>
+                <option value="litellm">内部协议转换</option>
                 <option value="volc_visual">即梦视觉 volc_visual</option>
               </select>
               <p v-if="form.adapter === 'volc_visual'" class="muted tiny">即梦走火山引擎签名，不接受单个 Bearer 密钥。密钥分两行：Access Key ID，Secret Access Key。不探测站点根路径。超时为 0 时保存为 300 秒。</p>
+              <p v-else-if="form.adapter === 'litellm'" class="muted tiny">网关仍做鉴权、冻结和计量。这里的密钥是内部跳转 Key，不是厂商密钥。转发超时必须大于转换服务访问厂商的超时。</p>
             </div>
             <div>
-              <label>转发超时（毫秒，0 用全局默认）</label>
+              <label>{{ form.adapter === 'litellm' ? '转发超时（毫秒，必填）' : '转发超时（毫秒，0 用全局默认）' }}</label>
               <input v-model.number="form.timeout_ms" type="number" min="0" max="300000" step="100" />
             </div>
             <div style="grid-column: 1 / -1;">
@@ -142,7 +148,8 @@
             </div>
             <div v-if="!form.id" style="grid-column: 1 / -1;">
               <label>模型名称</label>
-              <p class="muted tiny">上游模型留空则与模型名称相同。保存后写成公共映射，即可调用。</p>
+              <p v-if="form.adapter === 'litellm'" class="muted tiny">对外模型名给客户和价目。上游模型填写转换别名，例如 anthropic/claude-sonnet，一家渠道只用同一前缀。</p>
+              <p v-else class="muted tiny">上游模型留空则与模型名称相同。保存后写成公共映射，即可调用。</p>
               <div v-for="(row, i) in form.models" :key="i" class="grid2" style="margin-top: 8px;">
                 <input v-model="row.id" placeholder="模型名称" />
                 <input v-model="row.upstream" placeholder="上游模型，可空" />
@@ -164,6 +171,7 @@
           {{ item.name }}
         </span>
       </template>
+      <template #cell-access="{ row: item }">{{ accessText(item) }}</template>
       <template #cell-base_url="{ row: item }"><span class="mono">{{ item.base_url }}</span></template>
       <template #cell-probe="{ row: item }"><span class="mono muted">{{ probeLabel(item) }}</span></template>
       <template #cell-status="{ row: item }">
@@ -208,8 +216,10 @@ const error = ref('')
 const editing = ref(false)
 const saving = ref(false)
 const canWrite = computed(() => hasCap('channel.write'))
+const litellm = reactive({ base_url: '', configured: false, timeout_ms: 0 })
 const columns = computed(() => [
   { key: 'name', title: '渠道', sortable: true },
+  { key: 'access', title: '接入方式' },
   { key: 'base_url', title: 'Base URL', optional: true },
   { key: 'probe', title: '探活', optional: true },
   { key: 'status', title: '状态', sortable: true },
@@ -253,9 +263,23 @@ function resetForm(src) {
   Object.assign(form, emptyForm(), src || {})
 }
 
+function accessText(item) {
+  if (item.adapter === 'litellm') return '内部协议转换'
+  if (item.adapter === 'volc_visual') return '即梦视觉'
+  return '直连'
+}
+
 function probeLabel(item) {
-  if (item.provider_code) return item.health_path || `${String(item.base_url || '').replace(/\/$/, '')}/models`
+  if (item.adapter === 'litellm' || item.provider_code) return item.health_path || `${String(item.base_url || '').replace(/\/$/, '')}/models`
   return item.health_path || '/'
+}
+
+function onAdapter() {
+  if (form.adapter === 'litellm') {
+    form.base_url = litellm.base_url
+    return
+  }
+  if (litellm.base_url && form.base_url === litellm.base_url) form.base_url = ''
 }
 
 function healthText(item) {
@@ -297,9 +321,16 @@ async function load() {
 async function loadAux() {
   error.value = ''
   try {
-    providers.value = (await api.listChannelProviders()).items || []
+    const data = await api.listChannelProviders()
+    providers.value = data.items || []
+    litellm.base_url = data.litellm?.base_url || ''
+    litellm.configured = !!data.litellm?.configured
+    litellm.timeout_ms = Number(data.litellm?.timeout_ms || 0)
   } catch {
     providers.value = []
+    litellm.base_url = ''
+    litellm.configured = false
+    litellm.timeout_ms = 0
   }
   if (!hasCap('route.read')) {
     routes.value = []
@@ -361,7 +392,7 @@ function fillModels(p) {
     : []
   modelRows.value = mine.map((r) => ({
     id: r.public_model,
-    upstream: r.upstream_model === r.public_model ? '' : r.upstream_model,
+    upstream: p.protocol === 'litellm' ? r.upstream_model : (r.upstream_model === r.public_model ? '' : r.upstream_model),
   }))
   if (!modelRows.value.length) modelRows.value = [{ id: '', upstream: '' }]
 }
@@ -416,10 +447,11 @@ async function testProvider() {
 }
 
 function selectedModels() {
+  const protocol = provider.value?.protocol === 'litellm'
   return modelRows.value
     .map((r) => ({ id: String(r.id || '').trim(), upstream: String(r.upstream || '').trim() }))
     .filter((r) => r.id || r.upstream)
-    .map((r) => ({ id: r.id, upstream: r.upstream || r.id }))
+    .map((r) => ({ id: r.id, upstream: r.upstream || (protocol ? '' : r.id) }))
 }
 
 function resultNote(res, created) {
@@ -440,6 +472,10 @@ async function saveProvider() {
     const models = selectedModels()
     if (models.some((m) => !m.id)) throw new FormError('请填写模型名称')
     if (created && !models.length) throw new FormError('请填写模型名称')
+    if (provider.value?.protocol === 'litellm') {
+      if (!provider.value.configured) throw new FormError('内部协议转换未配置，请先设置 LITELLM_BASE_URL')
+      if (models.some((m) => !m.upstream)) throw new FormError('请填写转换别名，格式为厂商前缀/模型名')
+    }
     let res
     if (providerForm.channelId) {
       const payload = {
@@ -494,6 +530,12 @@ async function save() {
   saving.value = true
   error.value = ''
   try {
+    if (form.adapter === 'litellm') {
+      if (!litellm.configured) throw new FormError('内部协议转换未配置，请先设置 LITELLM_BASE_URL')
+      const timeout = Number(form.timeout_ms) || 0
+      if (timeout <= 0) throw new FormError('协议转换渠道必须填写转发超时')
+      if (litellm.timeout_ms > 0 && timeout <= litellm.timeout_ms) throw new FormError('转发超时必须大于内部协议转换访问厂商的超时')
+    }
     const body = {
       name: form.name,
       base_url: form.base_url,
@@ -513,7 +555,11 @@ async function save() {
         .map((r) => ({ id: String(r.id || '').trim(), upstream: String(r.upstream || '').trim() }))
         .filter((r) => r.id || r.upstream)
       if (!models.length || models.some((m) => !m.id)) throw new FormError('请填写模型名称')
-      for (const m of models) if (!m.upstream) m.upstream = m.id
+      if (form.adapter === 'litellm') {
+        if (models.some((m) => !m.upstream)) throw new FormError('请填写转换别名，格式为厂商前缀/模型名')
+      } else {
+        for (const m of models) if (!m.upstream) m.upstream = m.id
+      }
       const created = await api.createChannel(body)
       const made = []
       try {

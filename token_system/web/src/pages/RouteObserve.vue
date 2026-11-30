@@ -12,6 +12,7 @@
       <thead>
         <tr>
           <th>渠道</th>
+          <th>接入方式</th>
           <th>探活</th>
           <th>最近探活</th>
           <th>耗时</th>
@@ -23,7 +24,7 @@
       </thead>
       <tbody>
         <tr v-if="!rows.length">
-          <td colspan="8" class="muted">还没有渠道</td>
+          <td colspan="9" class="muted">还没有渠道</td>
         </tr>
         <tr v-for="item in rows" :key="item.channel_id">
           <td>
@@ -33,6 +34,7 @@
             </span>
             <div class="muted mono">{{ item.base_url }}</div>
           </td>
+          <td>{{ accessText(item) }}</td>
           <td>
             <div>{{ statusText(item) }}</div>
             <div class="muted mono">{{ item.health?.probe_url || item.health_path || '/' }}</div>
@@ -77,6 +79,12 @@ const hitSummary = computed(() => {
   const hits = data.value?.selector_hits || {}
   return selectorNames.map(([name, label]) => `${label} ${hits[name]?.total || 0}`).join(' · ')
 })
+
+function accessText(item) {
+  if (item.adapter === 'litellm') return '内部协议转换'
+  if (item.adapter === 'volc_visual') return '即梦视觉'
+  return '直连'
+}
 
 function hitText(item) {
   const hits = item.selector_hits || {}

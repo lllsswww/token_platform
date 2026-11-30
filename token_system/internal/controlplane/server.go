@@ -99,6 +99,12 @@ type Server struct {
 	ReauthEnforce bool
 	// ReauthTTL is how long a successful POST /auth/reauth stays valid. Default 5m.
 	ReauthTTL time.Duration
+	// LiteLLMBaseURL is the internal protocol-conversion prefix. Empty rejects
+	// adapter=litellm and leaves every other channel unchanged.
+	LiteLLMBaseURL string
+	// LiteLLMTimeoutMs is the middleware vendor timeout in milliseconds.
+	// A litellm channel timeout must be greater. 0 only requires a positive channel timeout.
+	LiteLLMTimeoutMs int
 
 	reauthSwitch reauthSwitch
 
@@ -180,6 +186,7 @@ func (s *Server) Engine() *gin.Engine {
 		priv.GET("/channel-providers", s.requireCap("channel.read"), s.listChannelProviders)
 		priv.POST("/channel-providers/test", s.requireCap("channel.write"), s.requirePlatformAudience(), s.testChannelProvider)
 		priv.GET("/channels", s.requireCap("channel.read"), s.listChannels)
+		priv.GET("/channels/litellm-manifest", s.requireCap("channel.read"), s.litellmManifest)
 		priv.POST("/channels/connect", s.requireCap("channel.write"), s.requirePlatformAudience(), s.connectChannel)
 		priv.POST("/channels", s.requireCap("channel.write"), s.requirePlatformAudience(), s.createChannel)
 		priv.GET("/channels/:id", s.requireCap("channel.read"), s.getChannel)
@@ -597,6 +604,10 @@ func (s *Server) createChannel(c *gin.Context) {
 	if adapter == "volc_visual" && timeout == 0 {
 		timeout = 300000
 	}
+	if err := validateLiteLLMChannel(adapter, s.LiteLLMBaseURL, s.LiteLLMTimeoutMs, in.BaseURL, timeout); err != nil {
+		fail(c, http.StatusBadRequest, err.Error())
+		return
+	}
 	id, err := s.Store.CreateChannel(store.Channel{
 		Name:          strings.TrimSpace(in.Name),
 		BaseURL:       strings.TrimRight(strings.TrimSpace(in.BaseURL), "/"),
@@ -648,6 +659,11 @@ func (s *Server) updateChannel(c *gin.Context) {
 			fail(c, http.StatusBadRequest, "未知厂商")
 			return
 		}
+		tpl, err = s.resolveProvider(tpl)
+		if err != nil {
+			fail(c, http.StatusBadRequest, err.Error())
+			return
+		}
 		if strings.TrimSpace(in.Name) == "" {
 			fail(c, http.StatusBadRequest, "name is required")
 			return
@@ -681,6 +697,10 @@ func (s *Server) updateChannel(c *gin.Context) {
 		timeout := in.TimeoutMs
 		if adapter == "volc_visual" && timeout == 0 {
 			timeout = 300000
+		}
+		if err := validateLiteLLMChannel(adapter, s.LiteLLMBaseURL, s.LiteLLMTimeoutMs, in.BaseURL, timeout); err != nil {
+			fail(c, http.StatusBadRequest, err.Error())
+			return
 		}
 		ch = store.Channel{
 			ID:            id,
@@ -778,8 +798,7 @@ func (s *Server) createRoute(c *gin.Context) {
 		fail(c, http.StatusBadRequest, err.Error())
 		return
 	}
-	if _, err := s.Store.GetChannel(in.ChannelID); err != nil {
-		notFoundOr500(c, err)
+	if s.rejectLiteLLMRoute(c, in.ChannelID, 0, in.UpstreamModel, normalizeModality(in.Modality, in.UpstreamModel)) {
 		return
 	}
 	if s.rejectBadTenant(c, in) {
@@ -845,8 +864,7 @@ func (s *Server) updateRoute(c *gin.Context) {
 		fail(c, http.StatusBadRequest, err.Error())
 		return
 	}
-	if _, err := s.Store.GetChannel(in.ChannelID); err != nil {
-		notFoundOr500(c, err)
+	if s.rejectLiteLLMRoute(c, in.ChannelID, id, in.UpstreamModel, normalizeModality(in.Modality, in.UpstreamModel)) {
 		return
 	}
 	if s.rejectBadTenant(c, in) {
@@ -1220,6 +1238,9 @@ func normalizeStatus(s string) string {
 
 func normalizeAdapter(adapter, base string) string {
 	adapter = strings.TrimSpace(adapter)
+	if adapter == "litellm" {
+		return "litellm"
+	}
 	if adapter == "volc_visual" || strings.Contains(strings.ToLower(base), "://visual.volcengineapi.com") {
 		return "volc_visual"
 	}

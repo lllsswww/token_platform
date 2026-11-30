@@ -89,6 +89,29 @@ func TestProbeAdapterSkipsHTTP(t *testing.T) {
 	}
 }
 
+func TestProbeLiteLLMUsesModelsAndBearer(t *testing.T) {
+	var path, auth, tenant string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path = r.URL.RequestURI()
+		auth = r.Header.Get("Authorization")
+		tenant = r.Header.Get("X-Tenant-Id")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	book := NewMemoryBook()
+	ch := snapshot.ChannelMeta{
+		ID: 11, BaseURL: srv.URL + "/v1", Adapter: "litellm", Credential: "hop-key",
+	}
+	probeOne(context.Background(), srv.Client(), book, ch, NormalizeProbe(ProbeConfig{Timeout: time.Second, FailThreshold: 3}))
+	if path != "/v1/models" || auth != "Bearer hop-key" || tenant != "" {
+		t.Fatalf("path %s auth %s tenant %s", path, auth, tenant)
+	}
+	p, ok := book.ProbeOf(context.Background(), 11)
+	if !ok || !p.OK || !strings.Contains(p.URL, "/v1/models") {
+		t.Fatalf("%+v", p)
+	}
+}
+
 func TestProbeDecryptFailureIsUnhealthy(t *testing.T) {
 	book := NewMemoryBook()
 	ch := snapshot.ChannelMeta{

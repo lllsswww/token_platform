@@ -13,8 +13,8 @@ import (
 	"token_system/internal/gateway/configloader"
 	"token_system/internal/gateway/forward"
 	"token_system/internal/gateway/gwctx"
-	"token_system/internal/gateway/media"
 	"token_system/internal/gateway/holder"
+	"token_system/internal/gateway/media"
 	"token_system/internal/gateway/middleware"
 	"token_system/internal/gateway/routepicker"
 	"token_system/internal/observe"
@@ -106,6 +106,7 @@ func New(d Deps) *gin.Engine {
 		d.Media = &media.Handler{}
 	}
 	if d.Forward != nil {
+		d.Forward.Metrics = d.Metrics
 		d.Media.OnComplete = d.Forward.OnComplete
 		if d.Media.HTTP == nil {
 			d.Media.HTTP = d.Forward.Client

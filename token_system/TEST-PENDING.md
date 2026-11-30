@@ -43,3 +43,20 @@
    - 未测：上报写入真实 MySQL 后，`cluster_storage.accounting` / `cluster_network.accounting` 变为 `quota`，`overcommit_ratio` 保持原来的值。
    - 原因：本批没有对运营库跑 `go test -tags live`。夹具只检查报文里带 `accounting=quota` 且不带 `overcommit_ratio`。
    - 建议：先把目标改成 quota 以外的比例（例如 1.5），再跑一轮采集，确认比例仍是 1.5、模式是 quota。可售量公式仍是批次 1C 的实现，本批没有改。
+
+## 内部协议转换（LiteLLM）
+
+开发机没有 LiteLLM-Proxy，也没有 Claude、Gemini 或 DashScope 原生账号。下列项用 httptest 夹具验证过转发头、探活路径和拒绝规则，**没有**向真实转换服务或厂商发过请求。
+
+1. **对话与流式 usage**
+   - 未测：网关把 `adapter=litellm` 的请求转到 `LITELLM_BASE_URL`，响应里的 usage 与厂商控制台一致，流式最后一帧带 usage。
+   - 原因：本机没有 LiteLLM，也没有对应厂商密钥。
+   - 建议：在集群内部署 LiteLLM，只开放给网关。配置 `LITELLM_BASE_URL` 和 `LITELLM_TIMEOUT_MS`，建一行 Claude 渠道，别名形如 `anthropic/claude-sonnet`。用客户 `sk-` 各打一次非流式和流式，对照厂商控制台的 token。确认 LiteLLM 的 fallback、重试和预算是关闭的。
+2. **超时与熔断**
+   - 未测：渠道超时大于转换服务超时；一家厂商熔断时另一家渠道仍可用。
+   - 原因：本机没有该服务。
+   - 建议：把厂商超时调得很短，确认客户请求结束后上游不再继续生成。再让 Claude 连续失败，确认 Gemini 渠道的熔断状态仍是关闭。
+3. **探活**
+   - 未测：网关对 `{LITELLM_BASE_URL}/models` 带内部跳转 Key 的 GET 在现场返回 2xx。
+   - 原因：本机没有该服务。
+   - 建议：在路由观测里看该渠道探活地址含 `/v1/models`，状态为健康。不要把探活打到厂商根路径。

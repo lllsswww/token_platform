@@ -14,6 +14,7 @@ import (
 
 	"token_system/internal/gateway/gwctx"
 	"token_system/internal/httperr"
+	"token_system/internal/observe"
 	"token_system/internal/snapshot"
 	"token_system/internal/tokenstore"
 	"token_system/internal/usage"
@@ -35,6 +36,7 @@ type Forwarder struct {
 	OnComplete      func(usage.CompleteInfo)
 	ActivatePending tokenstore.Activator
 	Stats           ChannelStats
+	Metrics         *observe.Registry
 }
 
 func New(timeout time.Duration) *Forwarder {
@@ -103,7 +105,9 @@ func (f *Forwarder) Handle(c *gin.Context) {
 	}
 	upReq.Header.Set("X-Request-Id", rid)
 	upReq.Header.Set("X-Target-Channel", strconv.FormatInt(target.ChannelID, 10))
-	if tid := gwctx.TenantID(c); tid > 0 {
+	if target.Adapter == "litellm" {
+		upReq.Header.Del("X-Tenant-Id")
+	} else if tid := gwctx.TenantID(c); tid > 0 {
 		upReq.Header.Set("X-Tenant-Id", strconv.FormatInt(tid, 10))
 	}
 	for k, v := range target.ExtraHeaders {
@@ -178,12 +182,15 @@ func (f *Forwarder) emitComplete(c *gin.Context, target snapshot.RouteTarget, st
 			}()
 		}
 	}
-	if f.OnComplete == nil {
-		return
-	}
 	latency := int64(0)
 	if start := gwctx.StartAt(c); !start.IsZero() {
 		latency = time.Since(start).Milliseconds()
+	}
+	if f.Metrics != nil {
+		f.Metrics.ObserveForward(target.Adapter, latency)
+	}
+	if f.OnComplete == nil {
+		return
 	}
 	f.OnComplete(usage.CompleteInfo{
 		RequestID:       gwctx.RequestID(c),

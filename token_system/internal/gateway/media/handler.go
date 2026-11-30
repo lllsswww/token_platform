@@ -51,6 +51,10 @@ func (h *Handler) Images(c *gin.Context) {
 		httperr.ModelNotFound(c, rid)
 		return
 	}
+	if target.Adapter == "litellm" {
+		httperr.InvalidRequest(c, rid, "协议转换渠道只支持对话、补全和向量")
+		return
+	}
 	var req imageBody
 	if err := json.Unmarshal(gwctx.RawBody(c), &req); err != nil {
 		httperr.InvalidRequest(c, rid, "invalid json")
@@ -198,6 +202,10 @@ func (h *Handler) Videos(c *gin.Context) {
 		httperr.ModelNotFound(c, rid)
 		return
 	}
+	if target.Adapter == "litellm" {
+		httperr.InvalidRequest(c, rid, "协议转换渠道只支持对话、补全和向量")
+		return
+	}
 	if target.Modality != "video" {
 		httperr.InvalidRequest(c, rid, "该模型不是视频生成")
 		return
@@ -256,6 +264,10 @@ func (h *Handler) GetVideo(c *gin.Context) {
 }
 
 func (h *Handler) Speech(c *gin.Context) {
+	if target, ok := gwctx.Target(c); ok && target.Adapter == "litellm" {
+		httperr.InvalidRequest(c, gwctx.RequestID(c), "协议转换渠道只支持对话、补全和向量")
+		return
+	}
 	httperr.Write(c, http.StatusNotImplemented, "SPEECH_ADAPTER_UNAVAILABLE", "语音合成还没有厂商适配，本次不会转发到对话接口。", gwctx.RequestID(c))
 }
 

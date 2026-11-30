@@ -146,7 +146,7 @@
                 <span :style="{ width: tokenPct(item.prompt_tokens, item.total_tokens) + '%' }"></span>
               </div>
               <div class="muted tiny">{{ item.prompt_tokens }} + {{ item.completion_tokens }}</div>
-              <span v-if="item.usage_incomplete" class="badge warn">不完整</span>
+              <span v-if="item.usage_incomplete" class="badge warn">用量未回传</span>
               <span v-if="hasCompute(item)" class="badge tone-available">GPU 时长</span>
               <span v-if="hasSteps(item)" class="badge tone-available">{{ stepLabel(item) }}</span>
             </td>

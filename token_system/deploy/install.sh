@@ -197,6 +197,9 @@ write_local_env() {
   PROVISION_TASK_WAIT=$(pick PROVISION_TASK_WAIT "")
   PROVISION_SSE_INTERVAL=$(pick PROVISION_SSE_INTERVAL "")
   VITE_IDLE_TIMEOUT_MIN=$(pick VITE_IDLE_TIMEOUT_MIN 0)
+  # 新增项：server.env 有值用 server.env，否则沿用 local.env，两边都没有则留空（关闭）。
+  LITELLM_BASE_URL=$(pick LITELLM_BASE_URL "")
+  LITELLM_TIMEOUT_MS=$(pick LITELLM_TIMEOUT_MS "")
   # 来源跟随本次对外地址。要固定成别的列表，写在 server.env，不要只改 local.env（下次部署会按地址重写）。
   if [[ -z "${CP_ALLOWED_ORIGINS:-}" ]]; then
     CP_ALLOWED_ORIGINS=$CONSOLE_ORIGIN
@@ -222,6 +225,14 @@ write_local_env() {
   esac
   if [[ ! "$VITE_IDLE_TIMEOUT_MIN" =~ ^[0-9]+$ ]]; then
     die "VITE_IDLE_TIMEOUT_MIN 必须是整数分钟，0 表示关闭"
+  fi
+  if [[ -n "$LITELLM_BASE_URL" && ! "$LITELLM_BASE_URL" =~ ^https?:// ]]; then
+    die "LITELLM_BASE_URL 须以 http:// 或 https:// 开头，留空则关闭内部协议转换"
+  fi
+  if [[ -n "$LITELLM_TIMEOUT_MS" ]]; then
+    if [[ ! "$LITELLM_TIMEOUT_MS" =~ ^[0-9]+$ || "$LITELLM_TIMEOUT_MS" -ge 300000 ]]; then
+      die "LITELLM_TIMEOUT_MS 须是小于 300000 的整数毫秒，留空表示未声明"
+    fi
   fi
   if [[ "$INVENTORY_ALLOW_UNAUTH" == true ]]; then
     echo "提示: INVENTORY_ALLOW_UNAUTH=true，任何人都能向 /v1/inventory 上报。生产请保持 false。"
@@ -281,6 +292,9 @@ INFERENCE_MODELS=${INFERENCE_MODELS}
 AI_HTTP_ADDR=127.0.0.1:8085
 AI_GATEWAY_URL=http://127.0.0.1:8080
 AI_CHAT_MODEL=${AI_CHAT_MODEL}
+# 内部协议转换。留空则关闭，已有渠道继续直连。
+LITELLM_BASE_URL=${LITELLM_BASE_URL}
+LITELLM_TIMEOUT_MS=${LITELLM_TIMEOUT_MS}
 EOF
   echo "已写入 $LOCAL_ENV"
 }

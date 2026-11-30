@@ -28,6 +28,9 @@ const marks = {
   deepseek: { glyph: 'D', color: '#4D6BFE', title: 'DeepSeek' },
   kimi: { glyph: 'K', color: '#111111', title: 'Kimi' },
   siliconflow: { glyph: '硅', color: '#0F766E', title: '硅基流动' },
+  anthropic: { glyph: 'C', color: '#C96442', title: 'Claude · 内部协议转换' },
+  gemini: { glyph: 'G', color: '#1A73E8', title: 'Gemini · 内部协议转换' },
+  dashscope_native: { glyph: '原', color: '#FF6A00', title: '通义原生 · 内部协议转换' },
 }
 
 const props = defineProps({

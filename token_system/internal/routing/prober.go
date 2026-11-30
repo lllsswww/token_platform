@@ -161,7 +161,8 @@ func probeOne(ctx context.Context, client *http.Client, book Book, ch snapshot.C
 	id := ch.ID
 	target := ProbeURL(ch.BaseURL, ch.HealthPath)
 	provider := strings.TrimSpace(ch.ProviderCode) != ""
-	if provider {
+	adapter := strings.TrimSpace(ch.Adapter)
+	if provider || adapter == "litellm" {
 		target = ProviderProbeURL(ch.BaseURL, ch.HealthPath)
 	}
 	prev, _ := book.ProbeOf(ctx, id)
@@ -182,8 +183,8 @@ func probeOne(ctx context.Context, client *http.Client, book Book, ch snapshot.C
 		log.Printf("health probe down channel=%d url=%s err=%s", id, target, p.Error)
 		return
 	}
-	if strings.TrimSpace(ch.Adapter) != "" {
-		p.URL = "adapter:" + strings.TrimSpace(ch.Adapter)
+	if adapter != "" && adapter != "litellm" {
+		p.URL = "adapter:" + adapter
 		p.OK = true
 		p.ConsecutiveFails = 0
 		_ = book.SetProbe(ctx, p)
@@ -199,7 +200,7 @@ func probeOne(ctx context.Context, client *http.Client, book Book, ch snapshot.C
 		_ = book.SetProbe(ctx, p)
 		return
 	}
-	if provider && ch.Credential != "" {
+	if (provider || adapter == "litellm") && ch.Credential != "" {
 		req.Header.Set("Authorization", "Bearer "+ch.Credential)
 	}
 	t0 := time.Now()
