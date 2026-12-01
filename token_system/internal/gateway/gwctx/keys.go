@@ -1,6 +1,7 @@
 package gwctx
 
 import (
+	"context"
 	"time"
 
 	"token_system/internal/snapshot"
@@ -28,7 +29,41 @@ const (
 	TokenPendingKey    = "gw_token_pending"
 	GateKey            = "gw_gate"
 	MarksKey           = "gw_marks"
+	// Response cache. A hit carries the replay; a miss carries only the fill key.
+	ResponseCacheReplayKey  = "gw_resp_cache_replay"
+	ResponseCacheFillKey    = "gw_resp_cache_fill"
+	ResponseCacheRoleKey    = "gw_resp_cache_role"
+	ResponseCacheDeleterKey = "gw_resp_cache_deleter"
 )
+
+const (
+	RoleHit      = "hit"
+	RoleMiss     = "miss"
+	RoleCoalesce = "coalesce"
+)
+
+// Replay is one cached successful response. Key is the Redis key, used only to delete it.
+type Replay struct {
+	Key              string
+	Status           int
+	ContentType      string
+	Stream           bool
+	Body             []byte
+	PromptTokens     int64
+	CompletionTokens int64
+	TotalTokens      int64
+	CacheReadTokens  int64
+	CacheWriteTokens int64
+	ReasoningTokens  int64
+	ChannelID        int64
+}
+
+// ResponseCacheDeleter removes a key after output safety blocks a replay.
+type ResponseCacheDeleter interface {
+	Delete(ctx context.Context, key string) error
+	NoteBlocked()
+	NoteDeleteError()
+}
 
 func RequestID(c *gin.Context) string {
 	v, _ := c.Get(RequestIDKey)
@@ -129,6 +164,72 @@ func Gate(c *gin.Context) string {
 
 func SetGate(c *gin.Context, name string) {
 	c.Set(GateKey, name)
+}
+
+func SetReplay(c *gin.Context, hit Replay) {
+	if c == nil {
+		return
+	}
+	c.Set(ResponseCacheReplayKey, hit)
+}
+
+func ReplayOf(c *gin.Context) (Replay, bool) {
+	if c == nil {
+		return Replay{}, false
+	}
+	v, ok := c.Get(ResponseCacheReplayKey)
+	if !ok {
+		return Replay{}, false
+	}
+	hit, ok := v.(Replay)
+	return hit, ok
+}
+
+func SetFillKey(c *gin.Context, key string) {
+	if c == nil {
+		return
+	}
+	c.Set(ResponseCacheFillKey, key)
+}
+
+func FillKey(c *gin.Context) string {
+	if c == nil {
+		return ""
+	}
+	return c.GetString(ResponseCacheFillKey)
+}
+
+func SetResponseCacheRole(c *gin.Context, role string) {
+	if c == nil {
+		return
+	}
+	c.Set(ResponseCacheRoleKey, role)
+}
+
+func ResponseCacheRole(c *gin.Context) string {
+	if c == nil {
+		return ""
+	}
+	return c.GetString(ResponseCacheRoleKey)
+}
+
+func SetResponseCacheDeleter(c *gin.Context, d ResponseCacheDeleter) {
+	if c == nil || d == nil {
+		return
+	}
+	c.Set(ResponseCacheDeleterKey, d)
+}
+
+func ResponseCacheDeleterOf(c *gin.Context) ResponseCacheDeleter {
+	if c == nil {
+		return nil
+	}
+	v, ok := c.Get(ResponseCacheDeleterKey)
+	if !ok {
+		return nil
+	}
+	d, _ := v.(ResponseCacheDeleter)
+	return d
 }
 
 func Mark(c *gin.Context, name string) {

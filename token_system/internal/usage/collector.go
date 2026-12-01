@@ -13,27 +13,35 @@ import (
 // CompleteInfo is filled by Forward after the client has the response.
 // Collector owns JSON/SSE parsing — Forward must not extract usage itself.
 type CompleteInfo struct {
-	RequestID       string
-	TenantID        int64
-	TokenID         int64
-	Model           string
-	ChannelID       int64
-	StatusCode      int
-	LatencyMs       int64
-	IsRetry         bool
-	SourceIP        string
-	Body            []byte
-	ContentType     string
-	Stream          bool
-	EstimatedTokens int64
-	RateWindow      string
-	DegradedTo      string
-	UserID          int64
-	API             string
-	CreatedAt       time.Time
-	InternalStep    bool
-	ParentRequestID string
-	Media           *MediaUsage
+	RequestID        string
+	TenantID         int64
+	TokenID          int64
+	Model            string
+	ChannelID        int64
+	StatusCode       int
+	LatencyMs        int64
+	IsRetry          bool
+	SourceIP         string
+	Body             []byte
+	ContentType      string
+	Stream           bool
+	EstimatedTokens  int64
+	RateWindow       string
+	DegradedTo       string
+	UserID           int64
+	API              string
+	CreatedAt        time.Time
+	InternalStep     bool
+	ParentRequestID  string
+	Media            *MediaUsage
+	ResponseCache    string
+	UseStoredUsage   bool
+	StoredPrompt     int64
+	StoredCompletion int64
+	StoredTotal      int64
+	StoredCacheRead  int64
+	StoredCacheWrite int64
+	StoredReasoning  *int64
 }
 
 type Collector struct {
@@ -66,6 +74,17 @@ func (c *Collector) OnComplete(info CompleteInfo) {
 
 	stream := info.Stream || looksLikeStream(info.ContentType, info.Body)
 	got := parseUsage(info.Body, stream)
+	if info.UseStoredUsage {
+		got = extracted{
+			PromptTokens:     info.StoredPrompt,
+			CompletionTokens: info.StoredCompletion,
+			TotalTokens:      info.StoredTotal,
+			CacheReadTokens:  info.StoredCacheRead,
+			CacheWriteTokens: info.StoredCacheWrite,
+			ReasoningTokens:  info.StoredReasoning,
+			Found:            true,
+		}
+	}
 
 	if info.InternalStep {
 		parent := strings.TrimSpace(info.ParentRequestID)
@@ -131,6 +150,11 @@ func (c *Collector) OnComplete(info CompleteInfo) {
 	extra := ExtraUsage{ReasoningTokens: got.ReasoningTokens, Steps: steps, Media: info.Media}
 	if degraded := strings.TrimSpace(info.DegradedTo); degraded != "" {
 		extra.DegradedTo = &degraded
+	}
+	switch info.ResponseCache {
+	case ResponseCacheHit, ResponseCacheCoalesce:
+		v := info.ResponseCache
+		extra.ResponseCache = &v
 	}
 	if got.CacheReadTokens > 0 {
 		v := got.CacheReadTokens

@@ -78,6 +78,9 @@ func ContentOutput(h *holder.Holder, guard *safety.Guard) gin.HandlerFunc {
 		c.Next()
 		c.Writer = orig
 		if wrap.stream {
+			if wrap.blocked {
+				discardCachedAfterBlock(c)
+			}
 			if wrap.blocked && !wrap.flushed {
 				orig.Header().Del("Content-Length")
 				httperr.OutputBlocked(c, gwctx.RequestID(c), "response blocked by content safety")
@@ -105,6 +108,7 @@ func ContentOutput(h *holder.Holder, guard *safety.Guard) gin.HandlerFunc {
 			})
 			if !res.OK() {
 				orig.Header().Del("Content-Length")
+				discardCachedAfterBlock(c)
 				httperr.OutputBlocked(c, gwctx.RequestID(c), res.Msg)
 				return
 			}

@@ -22,6 +22,20 @@ type Snapshot struct {
 	RedisFail int64                    `json:"redis_fail"`
 	WindowSec int64                    `json:"window_sec"`
 	Forward   map[string]ForwardSample `json:"forward,omitempty"`
+	Cache     CacheSnapshot            `json:"response_cache,omitempty"`
+}
+
+// CacheSnapshot is the response-cache counters. Labels stay path and reason.
+type CacheSnapshot struct {
+	Lookup       map[string]int64 `json:"lookup,omitempty"`
+	Hit          map[string]int64 `json:"hit,omitempty"`
+	Miss         map[string]int64 `json:"miss,omitempty"`
+	Store        map[string]int64 `json:"store,omitempty"`
+	Coalesce     map[string]int64 `json:"coalesce,omitempty"`
+	Bypass       map[string]int64 `json:"bypass,omitempty"`
+	Errors       int64            `json:"errors"`
+	Blocked      int64            `json:"blocked"`
+	DeleteErrors int64            `json:"delete_errors"`
 }
 
 // ForwardSample is forwarded-request count and latency for one adapter.
@@ -46,6 +60,16 @@ type Registry struct {
 	latPos   int
 	winStart time.Time
 	winCount int64
+
+	cacheLookup   map[string]int64
+	cacheHit      map[string]int64
+	cacheMiss     map[string]int64
+	cacheStore    map[string]int64
+	cacheCoalesce map[string]int64
+	cacheBypass   map[string]int64
+	cacheErr      atomic.Int64
+	cacheBlocked  atomic.Int64
+	cacheDelErr   atomic.Int64
 }
 
 func NewRegistry(instance string) *Registry {
@@ -134,6 +158,90 @@ func (r *Registry) RedisFail() {
 	}
 }
 
+func (r *Registry) addCache(dst *map[string]int64, key string) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if *dst == nil {
+		*dst = map[string]int64{}
+	}
+	(*dst)[key]++
+}
+
+func (r *Registry) ResponseCacheLookup(path string) {
+	r.addCache(&r.cacheLookup, cachePath(path))
+}
+
+func (r *Registry) ResponseCacheHit(path string) {
+	r.addCache(&r.cacheHit, cachePath(path))
+}
+
+func (r *Registry) ResponseCacheMiss(path string) {
+	r.addCache(&r.cacheMiss, cachePath(path))
+}
+
+func (r *Registry) ResponseCacheStore(path string) {
+	r.addCache(&r.cacheStore, cachePath(path))
+}
+
+func (r *Registry) ResponseCacheCoalesce(path string) {
+	r.addCache(&r.cacheCoalesce, cachePath(path))
+}
+
+func (r *Registry) ResponseCacheBypass(path, reason string) {
+	if reason == "" {
+		return
+	}
+	r.addCache(&r.cacheBypass, cachePath(path)+"\x00"+reason)
+}
+
+func (r *Registry) ResponseCacheError() {
+	if r != nil {
+		r.cacheErr.Add(1)
+	}
+}
+
+func (r *Registry) ResponseCacheErrors() int64 {
+	if r == nil {
+		return 0
+	}
+	return r.cacheErr.Load()
+}
+
+func (r *Registry) ResponseCacheBlocked() {
+	if r != nil {
+		r.cacheBlocked.Add(1)
+	}
+}
+
+func (r *Registry) ResponseCacheDeleteError() {
+	if r != nil {
+		r.cacheDelErr.Add(1)
+	}
+}
+
+func cachePath(path string) string {
+	switch path {
+	case "/v1/embeddings", "/v1/chat/completions", "/v1/completions":
+		return path
+	default:
+		return "-"
+	}
+}
+
+func copyCounter(src map[string]int64) map[string]int64 {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make(map[string]int64, len(src))
+	for k, v := range src {
+		out[k] = v
+	}
+	return out
+}
+
 func (r *Registry) Snapshot() Snapshot {
 	if r == nil {
 		return Snapshot{}
@@ -156,6 +264,17 @@ func (r *Registry) Snapshot() Snapshot {
 		Instance:  r.Instance,
 		UpdatedAt: time.Now().UTC().Format(time.RFC3339),
 		Rejects:   map[string]int64{},
+		Cache: CacheSnapshot{
+			Lookup:       copyCounter(r.cacheLookup),
+			Hit:          copyCounter(r.cacheHit),
+			Miss:         copyCounter(r.cacheMiss),
+			Store:        copyCounter(r.cacheStore),
+			Coalesce:     copyCounter(r.cacheCoalesce),
+			Bypass:       copyCounter(r.cacheBypass),
+			Errors:       r.cacheErr.Load(),
+			Blocked:      r.cacheBlocked.Load(),
+			DeleteErrors: r.cacheDelErr.Load(),
+		},
 	}
 	for k, v := range r.rejects {
 		out.Rejects[k] = v
@@ -254,5 +373,79 @@ func PrometheusText(s Snapshot) string {
 			b.WriteByte('\n')
 		}
 	}
+	writeCacheCounters(&b, s.Cache)
 	return b.String()
+}
+
+func writeCacheCounters(b *strings.Builder, c CacheSnapshot) {
+	writePathCounter(b, "gateway_response_cache_lookup_total", "Response cache GET attempts.", c.Lookup)
+	writePathCounter(b, "gateway_response_cache_hit_total", "Response cache hits that started a replay.", c.Hit)
+	writePathCounter(b, "gateway_response_cache_miss_total", "Response cache GET misses.", c.Miss)
+	writePathCounter(b, "gateway_response_cache_store_total", "Response cache successful SET.", c.Store)
+	writePathCounter(b, "gateway_response_cache_coalesce_total", "Requests that shared an in-process upstream call.", c.Coalesce)
+	b.WriteString("# HELP gateway_response_cache_bypass_total Requests that did not read or write the response cache.\n")
+	b.WriteString("# TYPE gateway_response_cache_bypass_total counter\n")
+	bypassKeys := make([]string, 0, len(c.Bypass))
+	for k := range c.Bypass {
+		bypassKeys = append(bypassKeys, k)
+	}
+	sort.Strings(bypassKeys)
+	for _, k := range bypassKeys {
+		path, reason, _ := strings.Cut(k, "\x00")
+		b.WriteString("gateway_response_cache_bypass_total{path=\"")
+		b.WriteString(promEscape(path))
+		b.WriteString("\",reason=\"")
+		b.WriteString(promEscape(reason))
+		b.WriteString("\"} ")
+		b.WriteString(strconv.FormatInt(c.Bypass[k], 10))
+		b.WriteByte('\n')
+	}
+	writePlainCounter(b, "gateway_response_cache_error_total", "Redis GET or SET failures for the response cache.", c.Errors)
+	writePlainCounter(b, "gateway_response_cache_blocked_total", "Cache hits blocked by output safety.", c.Blocked)
+	writePlainCounter(b, "gateway_response_cache_delete_error_total", "Failed deletes after an output-safety block.", c.DeleteErrors)
+}
+
+func writePathCounter(b *strings.Builder, name, help string, series map[string]int64) {
+	b.WriteString("# HELP ")
+	b.WriteString(name)
+	b.WriteByte(' ')
+	b.WriteString(help)
+	b.WriteByte('\n')
+	b.WriteString("# TYPE ")
+	b.WriteString(name)
+	b.WriteString(" counter\n")
+	keys := make([]string, 0, len(series))
+	for k := range series {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		b.WriteString(name)
+		b.WriteString("{path=\"")
+		b.WriteString(promEscape(k))
+		b.WriteString("\"} ")
+		b.WriteString(strconv.FormatInt(series[k], 10))
+		b.WriteByte('\n')
+	}
+}
+
+func writePlainCounter(b *strings.Builder, name, help string, n int64) {
+	b.WriteString("# HELP ")
+	b.WriteString(name)
+	b.WriteByte(' ')
+	b.WriteString(help)
+	b.WriteByte('\n')
+	b.WriteString("# TYPE ")
+	b.WriteString(name)
+	b.WriteString(" counter\n")
+	b.WriteString(name)
+	b.WriteByte(' ')
+	b.WriteString(strconv.FormatInt(n, 10))
+	b.WriteByte('\n')
+}
+
+func promEscape(s string) string {
+	s = strings.ReplaceAll(s, `\`, `\\`)
+	s = strings.ReplaceAll(s, "\n", "")
+	return strings.ReplaceAll(s, `"`, `\"`)
 }

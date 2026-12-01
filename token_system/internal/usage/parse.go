@@ -88,6 +88,34 @@ func metaFromJSON(body []byte) aiMeta {
 	return out
 }
 
+// ParsedUsage is the usage block the gateway stores with a cached response.
+type ParsedUsage struct {
+	PromptTokens     int64
+	CompletionTokens int64
+	TotalTokens      int64
+	CacheReadTokens  int64
+	CacheWriteTokens int64
+	ReasoningTokens  int64
+	Found            bool
+}
+
+// Parse extracts usage from a JSON body or a completed SSE stream.
+func Parse(body []byte, stream bool) ParsedUsage {
+	got := parseUsage(body, stream)
+	out := ParsedUsage{
+		PromptTokens:     got.PromptTokens,
+		CompletionTokens: got.CompletionTokens,
+		TotalTokens:      got.TotalTokens,
+		CacheReadTokens:  got.CacheReadTokens,
+		CacheWriteTokens: got.CacheWriteTokens,
+		Found:            got.Found,
+	}
+	if got.ReasoningTokens != nil {
+		out.ReasoningTokens = *got.ReasoningTokens
+	}
+	return out
+}
+
 func parseUsage(body []byte, stream bool) extracted {
 	if len(bytes.TrimSpace(body)) == 0 {
 		return extracted{}

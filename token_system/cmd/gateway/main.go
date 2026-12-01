@@ -18,6 +18,7 @@ import (
 	"token_system/internal/gateway/forward"
 	"token_system/internal/gateway/holder"
 	"token_system/internal/gateway/media"
+	"token_system/internal/gateway/respcache"
 	"token_system/internal/ha"
 	"token_system/internal/objectstore"
 	"token_system/internal/observe"
@@ -35,6 +36,9 @@ import (
 func main() {
 	gin.SetMode(gin.ReleaseMode)
 	cfg := appconf.Load()
+	if cfg.ResponseCacheErr != nil {
+		log.Fatalf("response cache: %v", cfg.ResponseCacheErr)
+	}
 	resolver, err := secret.NewLocalAES(cfg.LocalSecretKey)
 	if err != nil {
 		log.Fatalf("secret: %v", err)
@@ -147,6 +151,15 @@ func main() {
 		defer db.Close()
 		log.Printf("media tasks: mysql ready")
 	}
+	var cacheKV respcache.KV
+	if rdb != nil {
+		cacheKV = respcache.RedisKV{RDB: rdb}
+	} else {
+		cacheKV = respcache.UnavailableKV{}
+	}
+	respCache := respcache.New(cacheKV, cfg.ResponseCacheMode, cfg.ResponseCacheTTL, cfg.ResponseCacheEpoch, metrics)
+	log.Printf("response cache: mode=%s ttl=%s epoch=%d", respCache.Mode, respCache.TTL, respCache.Epoch)
+
 	mediaHandler := &media.Handler{HTTP: fwd.Client, Objects: openGatewayObjects(cfg)}
 	if tasks != nil {
 		mediaHandler.Tasks = tasks
@@ -174,11 +187,13 @@ func main() {
 		IPBlacklist:    auth.NewHTTPIPBlacklist(cfg.CPInternalURL),
 		ClientIPSource: cfg.TokenClientIPSource,
 		DenyPending:    !cfg.TokenPendingAllowed,
+		ResponseCache:  respCache,
 	})
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	go publishQuotaNotices(ctx, warns, rdb, alerts)
+	go observe.WatchResponseCacheAlert(ctx, metrics, alerts)
 	go gateway.WatchSnapshot(ctx, loader, h, bus, cfg.SnapshotPoll)
 	go flushMetrics(ctx, bus, metrics)
 	go routing.RunProber(ctx, h, book, routing.ProbeConfig{

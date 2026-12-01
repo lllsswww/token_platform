@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"token_system/internal/gateway/gwctx"
+	"token_system/internal/gateway/respcache"
 	"token_system/internal/httperr"
 	"token_system/internal/observe"
 	"token_system/internal/snapshot"
@@ -37,6 +38,8 @@ type Forwarder struct {
 	ActivatePending tokenstore.Activator
 	Stats           ChannelStats
 	Metrics         *observe.Registry
+	ResponseCache   *respcache.Cache
+	flights         flightGroup
 }
 
 func New(timeout time.Duration) *Forwarder {
@@ -57,13 +60,30 @@ func New(timeout time.Duration) *Forwarder {
 }
 
 func (f *Forwarder) Handle(c *gin.Context) {
-	rid := gwctx.RequestID(c)
 	gwctx.SetGate(c, "forward")
 	gwctx.Mark(c, "forward")
+	if hit, ok := gwctx.ReplayOf(c); ok {
+		f.replayCached(c, hit)
+		return
+	}
+	if key := gwctx.FillKey(c); key != "" && f != nil && f.ResponseCache != nil && f.ResponseCache.Exact() {
+		f.forwardShared(c, key)
+		return
+	}
+	f.forwardUpstream(c, forwardOpts{})
+}
+
+func (f *Forwarder) forwardUpstream(c *gin.Context, opts forwardOpts) *sharedResponse {
+	rid := gwctx.RequestID(c)
+	if opts.lookup {
+		gwctx.SetResponseCacheRole(c, gwctx.RoleMiss)
+		c.Header("X-Response-Cache", gwctx.RoleMiss)
+	}
 	target, ok := gwctx.Target(c)
 	if !ok {
 		httperr.ModelNotFound(c, rid)
-		return
+		f.storeLookup(c, opts, 0, http.StatusNotFound, "", nil, false, false, usage.ParsedUsage{})
+		return localResult(0, http.StatusNotFound, httperr.CodeModelNotFound, "model not found or has no enabled mapping")
 	}
 
 	if f != nil && f.Stats != nil && target.ChannelID > 0 {
@@ -85,14 +105,20 @@ func (f *Forwarder) Handle(c *gin.Context) {
 		timeout = time.Duration(target.TimeoutMs) * time.Millisecond
 	}
 	url := joinUpstream(target.BaseURL, c.Request.URL.Path)
-	ctx, cancel := context.WithTimeout(c.Request.Context(), timeout)
+	parent := c.Request.Context()
+	if opts.lookup {
+		// One client's disconnect must not cancel the shared upstream call.
+		parent = context.WithoutCancel(parent)
+	}
+	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 
 	upReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
 		httperr.Write(c, http.StatusBadGateway, httperr.CodeBadGateway, "failed to build upstream request", rid)
 		f.emitComplete(c, target, http.StatusBadGateway, nil, "", false)
-		return
+		f.storeLookup(c, opts, target.ChannelID, http.StatusBadGateway, "", nil, false, false, usage.ParsedUsage{})
+		return localResult(target.ChannelID, http.StatusBadGateway, httperr.CodeBadGateway, "failed to build upstream request")
 	}
 	copyHeaders(c.Request.Header, upReq.Header)
 	upReq.Header.Set("Content-Type", "application/json")
@@ -129,7 +155,8 @@ func (f *Forwarder) Handle(c *gin.Context) {
 		}
 		httperr.Write(c, status, code, msg, rid)
 		f.emitComplete(c, target, status, nil, "", false)
-		return
+		f.storeLookup(c, opts, target.ChannelID, status, "", nil, false, false, usage.ParsedUsage{})
+		return localResult(target.ChannelID, status, code, msg)
 	}
 	defer resp.Body.Close()
 
@@ -143,19 +170,32 @@ func (f *Forwarder) Handle(c *gin.Context) {
 	}
 	c.Header("X-Request-Id", rid)
 	c.Header("X-Target-Channel", strconv.FormatInt(target.ChannelID, 10))
+	if opts.lookup {
+		c.Header("X-Response-Cache", gwctx.RoleMiss)
+	}
 	c.Status(resp.StatusCode)
 
 	capture := &limitedBuffer{limit: captureLimit}
+	var full bytes.Buffer
 	src := io.TeeReader(resp.Body, capture)
 	buf := make([]byte, 32*1024)
+	clientGone := false
 	for {
 		n, readErr := src.Read(buf)
 		if n > 0 {
-			if _, werr := c.Writer.Write(buf[:n]); werr != nil {
-				break
+			chunk := buf[:n]
+			if opts.lookup {
+				_, _ = full.Write(chunk)
 			}
-			if flusher, ok := c.Writer.(http.Flusher); ok {
-				flusher.Flush()
+			if !clientGone {
+				if _, werr := c.Writer.Write(chunk); werr != nil {
+					if !opts.lookup {
+						break
+					}
+					clientGone = true
+				} else if flusher, ok := c.Writer.(http.Flusher); ok {
+					flusher.Flush()
+				}
 			}
 		}
 		if readErr != nil {
@@ -163,7 +203,22 @@ func (f *Forwarder) Handle(c *gin.Context) {
 		}
 	}
 	stream := strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream")
-	f.emitComplete(c, target, resp.StatusCode, capture.bytes(), resp.Header.Get("Content-Type"), stream)
+	usageBody := capture.bytes()
+	parsed := usage.Parse(usageBody, stream)
+	var replay []byte
+	if opts.lookup {
+		replay = append([]byte(nil), full.Bytes()...)
+		f.storeLookup(c, opts, target.ChannelID, resp.StatusCode, resp.Header.Get("Content-Type"), replay, stream, capture.truncated || len(replay) > respcache.MaxBodyBytes, parsed)
+	}
+	f.emitComplete(c, target, resp.StatusCode, usageBody, resp.Header.Get("Content-Type"), stream)
+	return &sharedResponse{
+		status:      resp.StatusCode,
+		contentType: resp.Header.Get("Content-Type"),
+		body:        replay,
+		usageBody:   usageBody,
+		stream:      stream,
+		channelID:   target.ChannelID,
+	}
 }
 
 func (f *Forwarder) emitComplete(c *gin.Context, target snapshot.RouteTarget, status int, body []byte, contentType string, stream bool) {
@@ -186,13 +241,14 @@ func (f *Forwarder) emitComplete(c *gin.Context, target snapshot.RouteTarget, st
 	if start := gwctx.StartAt(c); !start.IsZero() {
 		latency = time.Since(start).Milliseconds()
 	}
-	if f.Metrics != nil {
+	role := gwctx.ResponseCacheRole(c)
+	if f.Metrics != nil && role != gwctx.RoleHit && role != gwctx.RoleCoalesce {
 		f.Metrics.ObserveForward(target.Adapter, latency)
 	}
 	if f.OnComplete == nil {
 		return
 	}
-	f.OnComplete(usage.CompleteInfo{
+	info := usage.CompleteInfo{
 		RequestID:       gwctx.RequestID(c),
 		TenantID:        gwctx.TenantID(c),
 		TokenID:         gwctx.TokenID(c),
@@ -213,7 +269,26 @@ func (f *Forwarder) emitComplete(c *gin.Context, target snapshot.RouteTarget, st
 		CreatedAt:       time.Now().UTC(),
 		InternalStep:    gwctx.InternalStep(c),
 		ParentRequestID: gwctx.ParentRequestID(c),
-	})
+	}
+	switch role {
+	case gwctx.RoleHit:
+		info.ResponseCache = usage.ResponseCacheHit
+		if hit, ok := gwctx.ReplayOf(c); ok {
+			info.UseStoredUsage = true
+			info.StoredPrompt = hit.PromptTokens
+			info.StoredCompletion = hit.CompletionTokens
+			info.StoredTotal = hit.TotalTokens
+			info.StoredCacheRead = hit.CacheReadTokens
+			info.StoredCacheWrite = hit.CacheWriteTokens
+			if hit.ReasoningTokens > 0 {
+				v := hit.ReasoningTokens
+				info.StoredReasoning = &v
+			}
+		}
+	case gwctx.RoleCoalesce:
+		info.ResponseCache = usage.ResponseCacheCoalesce
+	}
+	f.OnComplete(info)
 }
 
 // joinUpstream appends the client path relative to /v1 onto base_url.

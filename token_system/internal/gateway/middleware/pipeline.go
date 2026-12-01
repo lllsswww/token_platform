@@ -528,6 +528,12 @@ func degradeTargetOK(snap *snapshot.Snapshot, model string, tenantID, tokenID in
 func Route(h *holder.Holder, picker routepicker.Picker) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		gwctx.SetGate(c, "route")
+		// A cache hit replays a stored body. It does not pick a channel or take an in-flight slot.
+		if _, ok := gwctx.ReplayOf(c); ok {
+			gwctx.Mark(c, "route")
+			c.Next()
+			return
+		}
 		// Degrade picks another public model here. The picker only reads that model's mapping.
 		model := gwctx.PublicModel(c)
 		if alt := strings.TrimSpace(gwctx.DegradedTo(c)); alt != "" {
@@ -557,6 +563,10 @@ func Route(h *holder.Holder, picker routepicker.Picker) gin.HandlerFunc {
 		c.Header("X-Target-Channel", strconv.FormatInt(target.ChannelID, 10))
 		gwctx.Mark(c, "route")
 		c.Next()
+		// Coalesced waiters replay another request's upstream call and must not move this channel's breaker.
+		if gwctx.ResponseCacheRole(c) == gwctx.RoleCoalesce {
+			return
+		}
 		if obs, ok := picker.(routepicker.Observer); ok {
 			obs.Observe(context.Background(), target, c.Writer.Status())
 		}
@@ -568,7 +578,7 @@ func CORS() gin.HandlerFunc {
 		c.Header("Access-Control-Allow-Origin", "*")
 		c.Header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Request-Id, X-Parent-Request-Id, X-Internal-Key, X-Tenant-Id")
 		c.Header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-		c.Header("Access-Control-Expose-Headers", "X-Request-Id, X-Target-Channel, Retry-After, X-Gateway-Latency")
+		c.Header("Access-Control-Expose-Headers", "X-Request-Id, X-Target-Channel, Retry-After, X-Gateway-Latency, X-Response-Cache")
 		if c.Request.Method == http.MethodOptions {
 			c.AbortWithStatus(http.StatusNoContent)
 			return

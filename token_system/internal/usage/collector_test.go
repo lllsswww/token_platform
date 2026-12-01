@@ -194,6 +194,50 @@ func TestCollectorKeepsCacheSubset(t *testing.T) {
 	}
 }
 
+func TestCollectorReplaysStoredUsage(t *testing.T) {
+	mem := NewMemoryEmitter()
+	col := NewCollector(mem)
+	reasoning := int64(2)
+	col.OnComplete(CompleteInfo{
+		RequestID:        "hit-1",
+		StatusCode:       200,
+		UseStoredUsage:   true,
+		StoredPrompt:     4,
+		StoredCompletion: 6,
+		StoredTotal:      10,
+		StoredCacheRead:  1,
+		StoredReasoning:  &reasoning,
+		ResponseCache:    ResponseCacheHit,
+		Body:             []byte(`{"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`),
+	})
+	ev, ok := mem.Last()
+	if !ok || ev.PromptTokens != 4 || ev.CompletionTokens != 6 || ev.TotalTokens != 10 {
+		t.Fatalf("%+v ok=%v", ev, ok)
+	}
+	if !strings.Contains(string(ev.ExtraUsage), `"response_cache":"hit"`) || !strings.Contains(string(ev.ExtraUsage), `"cache_read_tokens":1`) {
+		t.Fatalf("extra=%s", ev.ExtraUsage)
+	}
+	col.OnComplete(CompleteInfo{
+		RequestID:     "co-1",
+		StatusCode:    200,
+		ResponseCache: ResponseCacheCoalesce,
+		Body:          []byte(`{"usage":{"prompt_tokens":4,"completion_tokens":6,"total_tokens":10}}`),
+	})
+	ev, _ = mem.Last()
+	if ev.PromptTokens != 4 || !strings.Contains(string(ev.ExtraUsage), `"response_cache":"coalesce"`) {
+		t.Fatalf("%+v extra=%s", ev, ev.ExtraUsage)
+	}
+	col.OnComplete(CompleteInfo{
+		RequestID:  "miss-1",
+		StatusCode: 200,
+		Body:       []byte(`{"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`),
+	})
+	ev, _ = mem.Last()
+	if strings.Contains(string(ev.ExtraUsage), "response_cache") {
+		t.Fatalf("miss wrote response_cache: %s", ev.ExtraUsage)
+	}
+}
+
 func TestCollectorRecordsDegradedModel(t *testing.T) {
 	mem := NewMemoryEmitter()
 	col := NewCollector(mem)

@@ -200,6 +200,10 @@ write_local_env() {
   # 新增项：server.env 有值用 server.env，否则沿用 local.env，两边都没有则留空（关闭）。
   LITELLM_BASE_URL=$(pick LITELLM_BASE_URL "")
   LITELLM_TIMEOUT_MS=$(pick LITELLM_TIMEOUT_MS "")
+  # 响应缓存默认关闭。server.env 优先，否则沿用 local.env，都没有则 off / 10m / 1。
+  RESPONSE_CACHE=$(pick RESPONSE_CACHE off)
+  RESPONSE_CACHE_TTL=$(pick RESPONSE_CACHE_TTL 10m)
+  RESPONSE_CACHE_EPOCH=$(pick RESPONSE_CACHE_EPOCH 1)
   # 来源跟随本次对外地址。要固定成别的列表，写在 server.env，不要只改 local.env（下次部署会按地址重写）。
   if [[ -z "${CP_ALLOWED_ORIGINS:-}" ]]; then
     CP_ALLOWED_ORIGINS=$CONSOLE_ORIGIN
@@ -233,6 +237,13 @@ write_local_env() {
     if [[ ! "$LITELLM_TIMEOUT_MS" =~ ^[0-9]+$ || "$LITELLM_TIMEOUT_MS" -ge 300000 ]]; then
       die "LITELLM_TIMEOUT_MS 须是小于 300000 的整数毫秒，留空表示未声明"
     fi
+  fi
+  case "$RESPONSE_CACHE" in
+    off|exact) ;;
+    *) die "RESPONSE_CACHE 只能是 off 或 exact" ;;
+  esac
+  if [[ ! "$RESPONSE_CACHE_EPOCH" =~ ^[1-9][0-9]*$ ]]; then
+    die "RESPONSE_CACHE_EPOCH 必须是大于等于 1 的整数"
   fi
   if [[ "$INVENTORY_ALLOW_UNAUTH" == true ]]; then
     echo "提示: INVENTORY_ALLOW_UNAUTH=true，任何人都能向 /v1/inventory 上报。生产请保持 false。"
@@ -295,6 +306,10 @@ AI_CHAT_MODEL=${AI_CHAT_MODEL}
 # 内部协议转换。留空则关闭，已有渠道继续直连。
 LITELLM_BASE_URL=${LITELLM_BASE_URL}
 LITELLM_TIMEOUT_MS=${LITELLM_TIMEOUT_MS}
+# 精确响应缓存。off 与改动前相同。exact 才读写 Redis。
+RESPONSE_CACHE=${RESPONSE_CACHE}
+RESPONSE_CACHE_TTL=${RESPONSE_CACHE_TTL}
+RESPONSE_CACHE_EPOCH=${RESPONSE_CACHE_EPOCH}
 EOF
   echo "已写入 $LOCAL_ENV"
 }

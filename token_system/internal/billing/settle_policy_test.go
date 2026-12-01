@@ -1,6 +1,7 @@
 package billing
 
 import (
+	"context"
 	"testing"
 
 	"github.com/shopspring/decimal"
@@ -76,6 +77,27 @@ func TestCollectableAmountUsesWalletThenRoom(t *testing.T) {
 	if !CollectableAmount(gap, decimal.Zero, decimal.Zero).IsZero() {
 		t.Fatal("nothing to collect")
 	}
+}
+
+func TestResponseCacheSkipsUpstreamCost(t *testing.T) {
+	if !skipsUpstreamCost([]byte(`{"response_cache":"hit"}`)) || !skipsUpstreamCost([]byte(`{"response_cache":"coalesce"}`)) {
+		t.Fatal("hit and coalesce must skip upstream cost")
+	}
+	if skipsUpstreamCost(nil) || skipsUpstreamCost([]byte(`{}`)) || skipsUpstreamCost([]byte(`{"response_cache":"miss"}`)) {
+		t.Fatal("only hit and coalesce skip")
+	}
+	// A nil DB would panic if the cost row were inserted.
+	s := &Service{Store: &Store{}}
+	s.recordUpstreamCost(context.Background(), UsageFact{
+		RequestID: "r-hit", ChannelID: 3, TenantID: 1, Model: "m",
+		PromptTokens: 10, CompletionTokens: 2,
+		Extra: []byte(`{"response_cache":"hit","cache_read_tokens":1}`),
+	})
+	s.recordUpstreamCost(context.Background(), UsageFact{
+		RequestID: "r-coalesce", ChannelID: 3, TenantID: 1, Model: "m",
+		PromptTokens: 10, CompletionTokens: 2,
+		Extra: []byte(`{"response_cache":"coalesce"}`),
+	})
 }
 
 func TestUpstreamTokenCostPerThousand(t *testing.T) {

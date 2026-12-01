@@ -246,7 +246,7 @@ HTTPS 时把 `AUTH_PUBLIC_BASE` 设成 `https://` 公网地址，会话 Cookie �
 |------|----------|------|
 | 基础 | `MYSQL_DSN`、`LOCAL_SECRET_KEY`、`WEB_DIST` | 库名 `token_gw`。密钥用于会话和上游凭据 |
 | 控制面 | `CP_HTTP_ADDR`、`ADMIN_BOOTSTRAP_PASSWORD`、`SESSION_TTL`、`CP_ALLOWED_ORIGINS`、`AUTH_PUBLIC_BASE` | 引导密码只在库中无用户时创建 admin。`CP_ALLOWED_ORIGINS` 是跨域白名单 |
-| 网关 | `GW_HTTP_ADDR`、`SNAPSHOT_URL`、`SNAPSHOT_POLL`、`REDIS_ADDR`、`CP_INTERNAL_URL`、`LITELLM_BASE_URL` | 只指向配置源，不写上游 URL。`LITELLM_BASE_URL` 为空时不启用内部协议转换 |
+| 网关 | `GW_HTTP_ADDR`、`SNAPSHOT_URL`、`SNAPSHOT_POLL`、`REDIS_ADDR`、`CP_INTERNAL_URL`、`LITELLM_BASE_URL`、`RESPONSE_CACHE`、`RESPONSE_CACHE_TTL`、`RESPONSE_CACHE_EPOCH` | 只指向配置源，不写上游 URL。`LITELLM_BASE_URL` 为空时不启用内部协议转换。`RESPONSE_CACHE` 为空或 `off` 时不缓存响应；只有 `exact` 启用。TTL 默认 `10m`，epoch 默认 `1` |
 | 限流与路由 | `REDIS_FAIL_POLICY`、`ROUTE_SELECTOR`、`BREAKER_*` | 默认 `allow`：Redis 故障时放行并告警；`deny` 为拒绝 |
 | Kafka | `KAFKA_BROKERS`、`KAFKA_TOPIC`、`KAFKA_SETTLED_TOPIC` | 计量必填。`off` 表示网关不投递用量 |
 | 计费 | `BILLING_HTTP_ADDR`、`HOLD_TTL`、`BILL_JOB_INTERVAL`、`PSP_*`、`GRACE_DAYS` | `PSP_NOTIFY_BASE` 必须是支付方能回调到的公网地址。`PSP_SANDBOX=true` 会立即标成已付，只用于联调 |

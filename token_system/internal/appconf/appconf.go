@@ -2,6 +2,7 @@ package appconf
 
 import (
 	"bufio"
+	"fmt"
 	"os"
 	"strconv"
 	"strings"
@@ -133,11 +134,18 @@ type Conf struct {
 	// LiteLLMTimeoutMs is how long that service may wait on a vendor.
 	// A litellm channel's timeout must be greater. 0 means unset.
 	LiteLLMTimeoutMs int
+	// Response cache. Empty mode and "off" leave the gateway on the original path.
+	// ResponseCacheErr is set when a value is illegal; the gateway must refuse to start.
+	ResponseCacheMode  string
+	ResponseCacheTTL   time.Duration
+	ResponseCacheEpoch int64
+	ResponseCacheErr   error
 }
 
 func Load() Conf {
 	loadDotEnv()
 	snap := env("SNAPSHOT_URL", "http://127.0.0.1:8081/internal/v1/config/snapshot")
+	cacheMode, cacheTTL, cacheEpoch, cacheErr := parseResponseCache()
 	return Conf{
 		MySQLDSN:                   env("MYSQL_DSN", "root:token@tcp(127.0.0.1:3306)/token_gw?parseTime=true&charset=utf8mb4&loc=Local&multiStatements=true"),
 		ControlPlaneAddr:           env("CP_HTTP_ADDR", "127.0.0.1:8081"),
@@ -241,7 +249,49 @@ func Load() Conf {
 		ProvisionTaskWait:          duration("PROVISION_TASK_WAIT", 0),
 		LiteLLMBaseURL:             strings.TrimRight(strings.TrimSpace(env("LITELLM_BASE_URL", "")), "/"),
 		LiteLLMTimeoutMs:           intEnv("LITELLM_TIMEOUT_MS", 0),
+		ResponseCacheMode:          cacheMode,
+		ResponseCacheTTL:           cacheTTL,
+		ResponseCacheEpoch:         cacheEpoch,
+		ResponseCacheErr:           cacheErr,
 	}
+}
+
+// parseResponseCache reads RESPONSE_CACHE, RESPONSE_CACHE_TTL and RESPONSE_CACHE_EPOCH.
+// Empty and "off" disable the cache. Only "exact" enables it. Other spellings are errors.
+// An unparsable TTL or an epoch below 1 is an error. A parsed TTL is clamped to 1s..24h.
+func parseResponseCache() (mode string, ttl time.Duration, epoch int64, err error) {
+	modeRaw := strings.TrimSpace(os.Getenv("RESPONSE_CACHE"))
+	switch modeRaw {
+	case "", "off":
+		mode = "off"
+	case "exact":
+		mode = "exact"
+	default:
+		return "", 0, 0, fmt.Errorf("RESPONSE_CACHE 只能是 off 或 exact，当前是 %q", modeRaw)
+	}
+	ttl = 10 * time.Minute
+	if raw := strings.TrimSpace(os.Getenv("RESPONSE_CACHE_TTL")); raw != "" {
+		d, perr := time.ParseDuration(raw)
+		if perr != nil {
+			return "", 0, 0, fmt.Errorf("RESPONSE_CACHE_TTL 无法解析 %q，请使用 Go 时长，例如 10m", raw)
+		}
+		if d < time.Second {
+			d = time.Second
+		}
+		if d > 24*time.Hour {
+			d = 24 * time.Hour
+		}
+		ttl = d
+	}
+	epoch = 1
+	if raw := strings.TrimSpace(os.Getenv("RESPONSE_CACHE_EPOCH")); raw != "" {
+		n, perr := strconv.ParseInt(raw, 10, 64)
+		if perr != nil || n < 1 {
+			return "", 0, 0, fmt.Errorf("RESPONSE_CACHE_EPOCH 必须是大于等于 1 的整数，当前是 %q", raw)
+		}
+		epoch = n
+	}
+	return mode, ttl, epoch, nil
 }
 
 func oneOf(v string, allowed ...string) string {

@@ -16,6 +16,7 @@ import (
 	"token_system/internal/gateway/holder"
 	"token_system/internal/gateway/media"
 	"token_system/internal/gateway/middleware"
+	"token_system/internal/gateway/respcache"
 	"token_system/internal/gateway/routepicker"
 	"token_system/internal/observe"
 	"token_system/internal/safety"
@@ -49,6 +50,7 @@ type Deps struct {
 	ClientIPSource string
 	DenyPending    bool
 	Media          *media.Handler
+	ResponseCache  *respcache.Cache
 }
 
 func NewEngine(h *holder.Holder, picker routepicker.Picker, fwd *forward.Forwarder, tokens tokenstore.Store, touch tokenstore.Toucher, stack *admission.Stack) *gin.Engine {
@@ -107,6 +109,7 @@ func New(d Deps) *gin.Engine {
 	}
 	if d.Forward != nil {
 		d.Forward.Metrics = d.Metrics
+		d.Forward.ResponseCache = d.ResponseCache
 		d.Media.OnComplete = d.Forward.OnComplete
 		if d.Media.HTTP == nil {
 			d.Media.HTTP = d.Forward.Client
@@ -128,6 +131,7 @@ func New(d Deps) *gin.Engine {
 			middleware.Quota(d.Holder, d.Stack),
 			middleware.Validate(d.Holder),
 			middleware.ContentInput(d.Holder, guard),
+			middleware.ResponseCache(d.Holder, d.ResponseCache),
 			middleware.Route(d.Holder, d.Picker),
 			middleware.Freeze(d.Billing, d.Redis, d.HoldTTL, d.Heartbeat),
 			middleware.ContentOutput(d.Holder, guard),

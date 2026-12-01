@@ -60,3 +60,12 @@
    - 未测：网关对 `{LITELLM_BASE_URL}/models` 带内部跳转 Key 的 GET 在现场返回 2xx。
    - 原因：本机没有该服务。
    - 建议：在路由观测里看该渠道探活地址含 `/v1/models`，状态为健康。不要把探活打到厂商根路径。
+
+## 网关响应缓存
+
+开发机用内存夹具验证了键、命中、同进程合并、计费跳过和 Redis 故障放行。**没有**连接真实 Redis，也没有起两个网关进程。
+
+1. **多实例命中与重复回源**
+   - 未测：两个网关进程共享同一 Redis 时，进程 A 写入的 `resp:v1:*` 能被进程 B 以 `X-Response-Cache: hit` 回放；两个进程同时未命中时各打一次上游，互不相等。
+   - 原因：本机夹具不连接真实 Redis，也没有第二个网关进程。
+   - 建议：核对备份覆盖 `resp:v1:*`、落盘加密，以及 ACL 只允许网关读写该前缀。再把 `RESPONSE_CACHE=exact` 写入 `deploy/server.env` 并升级。确认 `configs/local.env` 出现 `RESPONSE_CACHE`、`RESPONSE_CACHE_TTL`、`RESPONSE_CACHE_EPOCH`，且已有密钥未被轮换。滚动重启两份网关。同一租户对同一向量请求先打到实例 A，再打到实例 B，第二次响应头为 `hit`，网关到渠道的请求只有第一次。用量表有两条不同 `request_id`，第二条 `response_cache` 为 `hit`，token 与第一条一致，成本账单只有第一条。同时打到两个实例的相同未命中请求允许各打一次上游。把 epoch 加 1 并重启后，下一次为 `miss`。把开关改回 `off` 并重启后，相同请求再次打到上游，且不再写入。

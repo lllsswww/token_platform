@@ -57,17 +57,21 @@ type ComputeInstanceQuery struct {
 	Status string
 }
 
+// SeedCompute removes the old empty-database sample pool. It used to insert
+// local-gpu / sim-A100 when the table was empty; that row is not a real pool.
+// Instances on it go first because of fk_compute_instance_pool. A pool the
+// operator renamed or retyped is left alone.
 func (s *Store) SeedCompute() error {
-	var n int
-	if err := s.DB.QueryRow(`SELECT COUNT(*) FROM compute_pool`).Scan(&n); err != nil {
+	_, err := s.DB.Exec(`
+		DELETE i FROM compute_instance i
+		JOIN compute_pool p ON p.id = i.pool_id
+		WHERE p.name = 'local-gpu' AND p.cluster_ref = 'local' AND p.gpu_type = 'sim-A100'`)
+	if err != nil {
 		return err
 	}
-	if n > 0 {
-		return nil
-	}
-	_, err := s.DB.Exec(`
-		INSERT INTO compute_pool (name, cluster_ref, gpu_type, capacity, idle_ttl_sec, status)
-		VALUES ('local-gpu', 'local', 'sim-A100', 4, 0, 'active')`)
+	_, err = s.DB.Exec(`
+		DELETE FROM compute_pool
+		WHERE name = 'local-gpu' AND cluster_ref = 'local' AND gpu_type = 'sim-A100'`)
 	return err
 }
 

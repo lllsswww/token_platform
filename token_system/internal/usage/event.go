@@ -48,7 +48,14 @@ type ExtraUsage struct {
 	Media            *MediaUsage `json:"media,omitempty"`
 	Steps            []UsageStep `json:"steps,omitempty"`
 	DegradedTo       *string     `json:"degraded_to,omitempty"`
+	// ResponseCache is "hit" or "coalesce". A real upstream call leaves it unset.
+	ResponseCache *string `json:"response_cache,omitempty"`
 }
+
+const (
+	ResponseCacheHit      = "hit"
+	ResponseCacheCoalesce = "coalesce"
+)
 
 // UsageStep is one internal AI-layer model call attached to the parent request.
 type UsageStep struct {

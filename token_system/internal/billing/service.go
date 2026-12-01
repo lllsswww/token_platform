@@ -1,6 +1,7 @@
 package billing
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -763,8 +764,25 @@ func (s *Service) ChargeFromUsage(ctx context.Context, requestID string) error {
 	return nil
 }
 
+func skipsUpstreamCost(extra []byte) bool {
+	if len(bytes.TrimSpace(extra)) == 0 {
+		return false
+	}
+	var wrap struct {
+		ResponseCache string `json:"response_cache"`
+	}
+	if err := json.Unmarshal(extra, &wrap); err != nil {
+		return false
+	}
+	return wrap.ResponseCache == usage.ResponseCacheHit || wrap.ResponseCache == usage.ResponseCacheCoalesce
+}
+
 func (s *Service) recordUpstreamCost(ctx context.Context, fact UsageFact) {
 	if s == nil || s.Store == nil || fact.ChannelID <= 0 || strings.TrimSpace(fact.RequestID) == "" {
+		return
+	}
+	// A hit or a coalesced replay did not call upstream. Customer charge still uses the tokens.
+	if skipsUpstreamCost(fact.Extra) {
 		return
 	}
 	if media, mok := usage.ParseMedia(fact.Extra); mok {
