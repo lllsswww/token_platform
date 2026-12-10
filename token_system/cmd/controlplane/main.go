@@ -30,6 +30,9 @@ import (
 
 func main() {
 	cfg := appconf.Load()
+	if cfg.GatewayRouteErr != nil {
+		log.Fatalf("gateway route: %v", cfg.GatewayRouteErr)
+	}
 	st, err := store.Open(cfg.MySQLDSN)
 	if err != nil {
 		log.Fatalf("mysql: %v", err)
@@ -121,7 +124,7 @@ func main() {
 	states := auth.StateStore(auth.NewMemoryStateStore(10 * time.Minute))
 	var cache tokenstore.Cache
 	var rdb *redis.Client
-	rdb, err = tokenstore.TryRedis(cfg.RedisAddr)
+	rdb, err = tokenstore.TryRedisAuth(cfg.RedisAddr, cfg.RedisPassword)
 	if err != nil {
 		log.Printf("token cache: redis unavailable (%v); revoke still hits DB on next lookup", err)
 		log.Printf("admin session: in-memory store")
@@ -191,6 +194,8 @@ func main() {
 		Auth:           authSvc,
 		Sessions:       sessions,
 		PublicBase:     cfg.AuthPublicBase,
+		PortalHost:     cfg.PortalHost,
+		ConsoleHost:    cfg.ConsoleHost,
 		AllowedOrigins: controlplane.ParseAllowedOrigins(cfg.CPAllowedOrigins),
 		TestIdP:        testIdP,
 		Redis:          rdb,
@@ -237,6 +242,10 @@ func main() {
 		ReauthEnforce:        cfg.ReauthEnforce,
 		LiteLLMBaseURL:       cfg.LiteLLMBaseURL,
 		LiteLLMTimeoutMs:     cfg.LiteLLMTimeoutMs,
+		FailoverMaxAttempts:  cfg.FailoverMaxAttempts,
+		StickyRoute:          cfg.StickyRoute,
+		ResponseCacheMode:    cfg.ResponseCacheMode,
+		KeyRotation:          cfg.ChannelKeyRotation == "on",
 		ProvisionSSEInterval: controlplane.ParseProvisionSSEInterval(cfg.ProvisionSSEInterval),
 	}
 	ctx, stop := context.WithCancel(context.Background())

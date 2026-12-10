@@ -88,5 +88,21 @@ func (l *HTTPLoader) LoadSnapshot() (snapshot.Snapshot, error) {
 		}
 		wire.Channels[i].Credential = cred
 	}
+	for i := range wire.Channels {
+		for j := range wire.Channels[i].Slots {
+			ref := wire.Channels[i].Slots[j].CredentialRef
+			if ref == "" {
+				continue
+			}
+			cred, err := l.Resolver.Resolve(ref)
+			if err != nil {
+				log.Printf("channel credential decrypt failed id=%d slot=%d", wire.Channels[i].ID, wire.Channels[i].Slots[j].Slot)
+				wire.Channels[i].Slots[j].Credential = ""
+				wire.Channels[i].Slots[j].CredentialError = "解密失败"
+				continue
+			}
+			wire.Channels[i].Slots[j].Credential = cred
+		}
+	}
 	return wire, nil
 }

@@ -165,14 +165,19 @@ func (s *Server) updateKnowledgeBase(c *gin.Context) {
 	if in.Status == "disabled" || in.Status == "active" {
 		status = in.Status
 	}
+	column, action := store.DecidePromptSave(kb.StoredSystemPrompt, kb.SystemPrompt, in.SystemPrompt)
 	if err := s.Store.UpdateKnowledgeBase(store.KnowledgeBase{
 		ID: id, Name: name, PublicModel: model, EmbeddingModel: emb,
-		SystemPrompt: strings.TrimSpace(in.SystemPrompt), Status: status,
+		SystemPrompt: column, Status: status,
 	}); err != nil {
 		if isDup(err) {
 			fail(c, http.StatusConflict, "public_model already exists")
 			return
 		}
+		fail(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if err := s.commitPromptChange(action, store.PromptObjectKB, id, kb.TenantID, actorUserID(c), in.SystemPrompt); err != nil {
 		fail(c, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -326,7 +331,7 @@ func (s *Server) presignKBDocument(c *gin.Context) {
 		failCode(c, http.StatusServiceUnavailable, "download signer not configured", "SIGNER_NOT_CONFIGURED")
 		return
 	}
-	url := s.Signer.URL(publicOrigin(c), doc.ObjectKey, 15*time.Minute)
+	url := s.Signer.URL(s.downloadOrigin(c), doc.ObjectKey, 15*time.Minute)
 	c.JSON(http.StatusOK, gin.H{"url": url, "object_key": doc.ObjectKey, "filename": doc.Filename})
 }
 
@@ -529,11 +534,17 @@ func (s *Server) updateAgent(c *gin.Context) {
 		return
 	}
 	a.ID = id
+	column, action := store.DecidePromptSave(existing.StoredSystemPrompt, existing.SystemPrompt, in.SystemPrompt)
+	a.WorkflowJSON = store.WorkflowWithStoredPrompt(a.WorkflowJSON, column)
 	if err := s.Store.UpdateAgentDef(a); err != nil {
 		if isDup(err) {
 			fail(c, http.StatusConflict, "public_model already exists")
 			return
 		}
+		fail(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if err := s.commitPromptChange(action, store.PromptObjectAgent, id, existing.TenantID, actorUserID(c), in.SystemPrompt); err != nil {
 		fail(c, http.StatusInternalServerError, err.Error())
 		return
 	}

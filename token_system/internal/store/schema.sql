@@ -37,6 +37,34 @@ CREATE TABLE IF NOT EXISTS model_route (
   CONSTRAINT fk_model_route_channel FOREIGN KEY (channel_id) REFERENCES channel (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
+CREATE TABLE IF NOT EXISTS gateway_route_policy (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  scope VARCHAR(32) NOT NULL,
+  tenant_id BIGINT NULL,
+  public_model VARCHAR(128) NULL,
+  failover_attempts INT NULL,
+  sticky VARCHAR(16) NULL,
+  cache VARCHAR(16) NULL,
+  status VARCHAR(16) NOT NULL DEFAULT 'enabled',
+  tenant_key BIGINT AS (IFNULL(tenant_id, 0)) STORED,
+  model_key VARCHAR(128) AS (IFNULL(public_model, '')) STORED,
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  UNIQUE KEY uk_gateway_route_policy (scope, tenant_key, model_key)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS channel_credential (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  channel_id BIGINT NOT NULL,
+  slot INT NOT NULL,
+  credential_ref VARCHAR(2048) NOT NULL,
+  status VARCHAR(16) NOT NULL DEFAULT 'enabled',
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  UNIQUE KEY uk_channel_credential_slot (channel_id, slot),
+  CONSTRAINT fk_channel_credential_channel FOREIGN KEY (channel_id) REFERENCES channel (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
 CREATE TABLE IF NOT EXISTS media_task (
   id VARCHAR(64) PRIMARY KEY,
   request_id VARCHAR(64) NOT NULL,
@@ -1378,6 +1406,44 @@ CREATE TABLE IF NOT EXISTS purchase_anchor (
   created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   INDEX idx_purchase_anchor_instance (anchor_instance_id),
   INDEX idx_purchase_anchor_tenant (tenant_id, status)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- Prompt versions are operator text, not customer transcripts. One production
+-- label per object. The legacy column stays the fallback when no version row exists.
+CREATE TABLE IF NOT EXISTS prompt_version (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  object_type VARCHAR(32) NOT NULL,
+  object_id BIGINT NOT NULL,
+  tenant_id BIGINT NOT NULL,
+  body MEDIUMTEXT NOT NULL,
+  created_by BIGINT NOT NULL DEFAULT 0,
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  INDEX idx_prompt_version_object (object_type, object_id, id),
+  INDEX idx_prompt_version_tenant (tenant_id),
+  CONSTRAINT fk_prompt_version_tenant FOREIGN KEY (tenant_id) REFERENCES tenant (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS prompt_label (
+  object_type VARCHAR(32) NOT NULL,
+  object_id BIGINT NOT NULL,
+  label VARCHAR(32) NOT NULL,
+  version_id BIGINT NOT NULL,
+  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (object_type, object_id, label)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- Quality scores hang off a request id after the call. They are not usage and not money.
+CREATE TABLE IF NOT EXISTS quality_score (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  request_id VARCHAR(128) NOT NULL,
+  tenant_id BIGINT NOT NULL DEFAULT 0,
+  name VARCHAR(64) NOT NULL,
+  value DECIMAL(20,8) NOT NULL,
+  source VARCHAR(16) NOT NULL,
+  writer VARCHAR(128) NOT NULL,
+  note VARCHAR(240) NOT NULL DEFAULT '',
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  INDEX idx_quality_score_req (request_id, name, id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- Batch 6A: one row per Saga step. seq grows across retries, so an earlier

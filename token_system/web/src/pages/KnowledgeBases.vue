@@ -53,7 +53,9 @@
             v-model="form.system_prompt"
             placeholder="你是知识库问答助手。只根据给定片段回答，并在句末用 [c1] 这种编号引用。不要编造片段里没有的事实。"
           ></textarea>
-          <p class="muted tiny">问答时作为系统提示发给模型。留空则用上面这段默认话术。</p>
+          <p class="muted tiny">问答时作为系统提示发给模型。留空则删掉已发布版本并回到默认话术。改文字会追加一个新版本，库里的旧文案仍留着。</p>
+          <p class="muted tiny" v-if="form.prompt_version_id">当前发布版本 #{{ form.prompt_version_id }}</p>
+          <button v-if="form.id && form.prompt_version_id" class="btn link" type="button" @click="clearPromptVersions">取消发布，改回库内原文</button>
         </div>
       </div>
       <div class="actions" style="margin-top: 14px;">
@@ -95,6 +97,7 @@
     <p class="muted tiny">只接受文本。PDF / Word 请先另存为 Markdown。下载走 15 分钟签名 URL，不会把二进制写进数据库。</p>
     <p class="muted tiny" v-if="detail.knowledge_base.system_prompt" style="margin-top:6px;">
       提示词：{{ detail.knowledge_base.system_prompt }}
+      <template v-if="detail.knowledge_base.prompt_version_id"> · 发布版本 #{{ detail.knowledge_base.prompt_version_id }}</template>
     </p>
 
     <div class="table-wrap" style="margin-top:12px;">
@@ -164,7 +167,7 @@ const docCount = computed(() => items.value.reduce((n, x) => n + (x.doc_count ||
 const chunkCount = computed(() => items.value.reduce((n, x) => n + (x.chunk_count || 0), 0))
 
 function emptyForm() {
-  return { id: 0, tenant_id: '', name: '', status: 'active', system_prompt: '' }
+  return { id: 0, tenant_id: '', name: '', status: 'active', system_prompt: '', prompt_version_id: 0 }
 }
 
 async function load() {
@@ -193,6 +196,7 @@ function startEdit(item) {
     name: item.name,
     status: item.status || 'active',
     system_prompt: item.system_prompt || '',
+    prompt_version_id: item.prompt_version_id || 0,
   })
   editing.value = true
 }
@@ -221,6 +225,22 @@ async function save() {
     toast.error(e)
   } finally {
     saving.value = false
+  }
+}
+
+async function clearPromptVersions() {
+  if (!form.id) return
+  const id = form.id
+  const ok = await askConfirm('取消发布后，问答改回库里保存的原文。已发布过的版本会被删掉。')
+  if (!ok) return
+  try {
+    await api.deleteKnowledgePromptVersions(id)
+    toast.success('已改回库内原文。')
+    await load()
+    const next = items.value.find((item) => item.id === id)
+    if (next) startEdit(next)
+  } catch (e) {
+    toast.error(e)
   }
 }
 

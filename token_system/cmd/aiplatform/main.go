@@ -13,7 +13,9 @@ import (
 	"token_system/internal/ai"
 	"token_system/internal/appconf"
 	"token_system/internal/objectstore"
+	"token_system/internal/observe"
 	"token_system/internal/store"
+	"token_system/internal/tokenstore"
 )
 
 func main() {
@@ -31,6 +33,14 @@ func main() {
 	}
 
 	objects := openObjects(cfg)
+	var tracer *observe.Tracer
+	if rdb, err := tokenstore.TryRedisAuth(cfg.RedisAddr, cfg.RedisPassword); err != nil {
+		log.Printf("trace steps: redis unavailable (%v); answers still return", err)
+	} else {
+		defer rdb.Close()
+		tracer = &observe.Tracer{RDB: rdb, TTL: observe.TraceTTL}
+		log.Printf("trace steps: redis %s", cfg.RedisAddr)
+	}
 	svc := &ai.Service{
 		Store:           st,
 		Objects:         objects,
@@ -39,6 +49,7 @@ func main() {
 		Gateway:         ai.NewGateway(cfg.AIGatewayURL, cfg.AIInternalKey),
 		ChatModel:       cfg.AIChatModel,
 		DefaultMaxSteps: cfg.AIDefaultMaxSteps,
+		Tracer:          tracer,
 	}
 	svc.Tools = &ai.Registry{Store: st}
 

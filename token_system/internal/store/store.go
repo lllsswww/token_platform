@@ -80,6 +80,7 @@ type SnapshotRow struct {
 	CostCoef      *float64
 	Adapter       string
 	Modality      string
+	Priority      int
 }
 
 func Open(dsn string) (*Store, error) {
@@ -430,7 +431,7 @@ func (s *Store) DeleteRoute(id int64) error {
 func (s *Store) LoadEnabledRoutes() ([]SnapshotRow, string, error) {
 	rows, err := s.DB.Query(`
 		SELECT r.public_model, r.channel_id, c.name, r.upstream_model, c.base_url, c.credential_ref, c.extra_headers,
-		       r.weight, IFNULL(c.timeout_ms, 0), IFNULL(c.health_path, ''), c.breaker_policy,
+		       r.weight, IFNULL(r.priority, 0), IFNULL(c.timeout_ms, 0), IFNULL(c.health_path, ''), c.breaker_policy,
 		       IFNULL(r.tenant_id, 0), r.cost_coef, IFNULL(c.adapter, ''), IFNULL(r.modality, 'chat')
 		FROM model_route r
 		JOIN channel c ON c.id = r.channel_id
@@ -448,7 +449,7 @@ func (s *Store) LoadEnabledRoutes() ([]SnapshotRow, string, error) {
 		var coef sql.NullFloat64
 		if err := rows.Scan(
 			&row.PublicModel, &row.ChannelID, &row.ChannelName, &row.UpstreamModel, &row.BaseURL, &row.CredentialRef, &headers,
-			&row.Weight, &row.TimeoutMs, &row.HealthPath, &breaker, &row.TenantID, &coef, &row.Adapter, &row.Modality,
+			&row.Weight, &row.Priority, &row.TimeoutMs, &row.HealthPath, &breaker, &row.TenantID, &coef, &row.Adapter, &row.Modality,
 		); err != nil {
 			return nil, "", err
 		}

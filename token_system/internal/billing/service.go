@@ -556,6 +556,24 @@ func (s *Service) collectGapTx(ctx context.Context, tx *sql.Tx, hold Hold, gap d
 	return plan.Total(), nil
 }
 
+// freezeCapAnomaly is the billing_anomaly row written when a settlement is capped
+// at the freeze. cost_real on that row is the uncapped amount; gap is what the
+// customer was not charged. collected later may shrink the remaining gap.
+func freezeCapAnomaly(opt finishOpts, charged, costEst decimal.Decimal) (raw, gap decimal.Decimal, write bool) {
+	if !opt.Capped {
+		return zero, zero, false
+	}
+	raw = opt.RawCost
+	if raw.IsZero() {
+		raw = charged.Add(opt.Gap)
+	}
+	gap = opt.Gap
+	if gap.IsZero() && raw.GreaterThan(costEst) {
+		gap = raw.Sub(costEst)
+	}
+	return raw, gap, true
+}
+
 type finishOpts struct {
 	Status       string
 	CostReal     decimal.Decimal
@@ -660,15 +678,7 @@ func (s *Service) finishHoldTx(ctx context.Context, tx *sql.Tx, hold Hold, opt f
 		return err
 	}
 
-	if opt.Capped {
-		raw := opt.RawCost
-		if raw.IsZero() {
-			raw = costReal.Add(opt.Gap)
-		}
-		gap := opt.Gap
-		if gap.IsZero() && raw.GreaterThan(hold.CostEst) {
-			gap = raw.Sub(hold.CostEst)
-		}
+	if raw, gap, write := freezeCapAnomaly(opt, costReal, hold.CostEst); write {
 		_, _ = tx.ExecContext(ctx, `
 			INSERT IGNORE INTO billing_anomaly (request_id, hold_id, tenant_id, cost_est, cost_real, gap, status)
 			VALUES (?, ?, ?, ?, ?, ?, ?)`,

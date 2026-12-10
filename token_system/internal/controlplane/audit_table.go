@@ -1,6 +1,7 @@
 package controlplane
 
 import (
+	"sort"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -16,12 +17,16 @@ import (
 // Existing action names are kept as they were so audit filters keep working.
 const auditSpec = `
 DELETE /agents/:id agent.delete agent
+DELETE /agents/:id/prompt-versions prompt.versions.delete agent
 DELETE /channels/:id channel.delete channel
+DELETE /channels/:id/credentials/:slot channel.credential.delete channel
+DELETE /route-policies/:id route.policy.delete route_policy
 DELETE /iam/idps/:id iam.delete iam
 DELETE /iam/roles/:id iam.delete iam
 DELETE /ip-blacklist/:id ip.blacklist.delete ip_blacklist
 DELETE /kb-documents/:docId kb.document.delete kb_document
 DELETE /knowledge-bases/:id kb.delete knowledge_base
+DELETE /knowledge-bases/:id/prompt-versions prompt.versions.delete knowledge_base
 DELETE /members/sub-accounts/:id member.sub_account.delete user
 DELETE /price-plans/:id price.delete price_plan
 DELETE /quotas/:id quota.delete quota
@@ -38,6 +43,8 @@ DELETE /validate-policies/:id validate.delete validate_policy
 
 POST /accounts/:id/test-topup account.test_topup account
 POST /agents agent.create agent
+POST /agents/:id/prompt-versions prompt.publish agent
+POST /agents/:id/prompt-versions/:version_id/production prompt.rollback agent
 POST /alerts/silence alert.silence alert
 POST /auth/reauth auth.reauth user
 POST /bills bill.generate bill
@@ -50,6 +57,7 @@ POST /bundle-scenarios bundle.scenario.create bundle_scenario
 POST /bundles bundle.create bundle
 POST /channel-providers/test channel.provider.test channel_provider
 POST /channels channel.create channel
+POST /channels/:id/credentials channel.credential.create channel
 POST /channels/connect channel.create channel
 POST /compute/instances compute.instance.allocate compute_instance
 POST /compute/instances/:id/release compute.instance.release compute_instance
@@ -71,6 +79,8 @@ POST /invoices/:no/issue invoice.issue invoice
 POST /ip-blacklist ip.blacklist.create ip_blacklist
 POST /kb-documents/:docId/reindex kb.document.reindex kb_document
 POST /knowledge-bases kb.create knowledge_base
+POST /knowledge-bases/:id/prompt-versions prompt.publish knowledge_base
+POST /knowledge-bases/:id/prompt-versions/:version_id/production prompt.rollback knowledge_base
 POST /knowledge-bases/:id/documents kb.document.upload knowledge_base
 POST /kyc kyc.submit kyc
 POST /kyc/:id/face/start kyc.face.start kyc
@@ -107,6 +117,7 @@ POST /recharges/:no/confirm payment.settle recharge
 POST /recon-tickets/:no/close recon.ticket.close recon_ticket
 POST /resources/:id/force-release resource.force_release resource_instance
 POST /resources/:id/release provisioning.release resource_instance
+POST /route-policies route.policy.create route_policy
 POST /routes route.create route
 POST /safety/rules safety.create safety
 POST /safety/wordlists safety.create safety
@@ -115,6 +126,7 @@ POST /sku-mappings sku.mapping.create sku_mapping
 POST /skus sku.create resource_sku
 POST /spend-budgets budget.create spend_budget
 POST /tenants tenant.create tenant
+POST /traces/:request_id/scores quality_score.create quality_score
 POST /tenants/:id/account tenant.account.ensure tenant
 POST /tenants/:id/owner tenant.owner.attach tenant
 POST /tenants/:id/suspend tenant.suspend tenant
@@ -134,6 +146,7 @@ PUT /agents/:id agent.update agent
 PUT /bundle-scenarios/:code bundle.scenario.update bundle_scenario
 PUT /bundles/:id bundle.update bundle
 PUT /channels/:id channel.update channel
+PUT /channels/:id/credentials/:slot channel.credential.update channel
 PUT /compute/pools/:id compute.pool.update compute_pool
 PUT /iam/idps/:id iam.update iam
 PUT /iam/roles/:id/capabilities iam.capability.map role
@@ -146,6 +159,7 @@ PUT /price-plans/:id price.update price_plan
 PUT /settings/security settings.security.update system_setting
 PUT /quotas/:id quota.update quota
 PUT /rate-limits/:id ratelimit.update rate_limit
+PUT /route-policies/:id route.policy.update route_policy
 PUT /routes/:id route.update route
 PUT /safety/rules/:id safety.update safety
 PUT /safety/wordlists/:id safety.update safety
@@ -249,6 +263,27 @@ func parseAuditExempt() map[string]string {
 		}
 		out[key] = strings.TrimSpace(reason)
 	}
+	return out
+}
+
+// auditActionOptions is the deduped action names the audit table can emit.
+// The list is the source of the audit page filter, not a scan of admin_audit.
+func auditActionOptions() []string {
+	seen := map[string]struct{}{}
+	out := make([]string, 0)
+	for _, line := range strings.Split(auditSpec, "\n") {
+		f := strings.Fields(line)
+		if len(f) != 4 {
+			continue
+		}
+		action := f[2]
+		if _, ok := seen[action]; ok {
+			continue
+		}
+		seen[action] = struct{}{}
+		out = append(out, action)
+	}
+	sort.Strings(out)
 	return out
 }
 

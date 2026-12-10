@@ -338,15 +338,18 @@ type DeliveryFilter struct {
 	HasFrom  bool
 	HasTo    bool
 	Limit    int
+	// BeforeID, when set, returns rows with a smaller id (the next older page).
+	BeforeID int64
 }
 
-func (s *Service) ListDeliveries(ctx context.Context, f DeliveryFilter) ([]DeliveryItem, error) {
-	if f.Limit <= 0 || f.Limit > 200 {
-		f.Limit = 200
+func (s *Service) ListDeliveries(ctx context.Context, f DeliveryFilter) ([]DeliveryItem, bool, error) {
+	pageSize := f.Limit
+	if pageSize <= 0 || pageSize > 200 {
+		pageSize = 200
 	}
 	out := []DeliveryItem{}
 	if s == nil || s.DB == nil {
-		return out, nil
+		return out, false, nil
 	}
 	parts := []string{"(? = 0 OR d.tenant_id = ?)", "(? = '' OR d.status = ?)"}
 	args := []any{f.TenantID, f.TenantID, f.Status, f.Status}
@@ -366,7 +369,11 @@ func (s *Service) ListDeliveries(ctx context.Context, f DeliveryFilter) ([]Deliv
 		parts = append(parts, "d.created_at <= ?")
 		args = append(args, f.To)
 	}
-	args = append(args, f.Limit)
+	if f.BeforeID > 0 {
+		parts = append(parts, "d.id < ?")
+		args = append(args, f.BeforeID)
+	}
+	args = append(args, pageSize+1)
 	q := `
 		SELECT d.id, d.event_id, d.tenant_id, IFNULL(d.user_id, 0), e.type, d.channel, d.status, d.attempt,
 		       d.last_error, d.created_at
@@ -377,14 +384,14 @@ func (s *Service) ListDeliveries(ctx context.Context, f DeliveryFilter) ([]Deliv
 		LIMIT ?`
 	rows, err := s.DB.QueryContext(ctx, q, args...)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var item DeliveryItem
 		var created time.Time
 		if err := rows.Scan(&item.ID, &item.EventID, &item.TenantID, &item.UserID, &item.Type, &item.Channel, &item.Status, &item.Attempt, &item.LastError, &created); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		item.CreatedAt = created.Format(time.RFC3339)
 		item.TypeLabel = TypeLabel(item.Type)
@@ -392,5 +399,19 @@ func (s *Service) ListDeliveries(ctx context.Context, f DeliveryFilter) ([]Deliv
 		item.StatusLabel = StatusLabel(item.Status)
 		out = append(out, item)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, false, err
+	}
+	out, more := trimDeliveryPage(out, pageSize)
+	return out, more, nil
+}
+
+func trimDeliveryPage(items []DeliveryItem, pageSize int) ([]DeliveryItem, bool) {
+	if pageSize <= 0 || pageSize > 200 {
+		pageSize = 200
+	}
+	if len(items) > pageSize {
+		return items[:pageSize], true
+	}
+	return items, false
 }

@@ -16,6 +16,7 @@ import (
 	"token_system/internal/gateway/respcache"
 	"token_system/internal/httperr"
 	"token_system/internal/observe"
+	"token_system/internal/routing"
 	"token_system/internal/snapshot"
 	"token_system/internal/tokenstore"
 	"token_system/internal/usage"
@@ -39,7 +40,10 @@ type Forwarder struct {
 	Stats           ChannelStats
 	Metrics         *observe.Registry
 	ResponseCache   *respcache.Cache
-	flights         flightGroup
+	// Loop is nil unless failover, sticky routing, or key rotation is configured.
+	// A nil loop leaves the single-attempt path unchanged.
+	Loop    *Loop
+	flights flightGroup
 }
 
 func New(timeout time.Duration) *Forwarder {
@@ -74,6 +78,15 @@ func (f *Forwarder) Handle(c *gin.Context) {
 }
 
 func (f *Forwarder) forwardUpstream(c *gin.Context, opts forwardOpts) *sharedResponse {
+	if gwctx.FailoverLoop(c) {
+		return f.forwardLoop(c, opts)
+	}
+	if f.shouldRotate(c) {
+		return f.forwardSlots(c, opts)
+	}
+	if f != nil && f.Metrics != nil && routing.FailoverPath(c.Request.URL.Path) {
+		defer f.Metrics.ObserveRouteAttempts(1)
+	}
 	rid := gwctx.RequestID(c)
 	if opts.lookup {
 		gwctx.SetResponseCacheRole(c, gwctx.RoleMiss)

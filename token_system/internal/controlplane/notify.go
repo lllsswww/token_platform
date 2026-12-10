@@ -294,7 +294,11 @@ func (s *Server) listNotificationDeliveries(c *gin.Context) {
 			return
 		}
 	}
-	items, err := s.Notes.ListDeliveries(c.Request.Context(), notify.DeliveryFilter{
+	beforeID, ok := optionalBeforeID(c)
+	if !ok {
+		return
+	}
+	items, hasMore, err := s.Notes.ListDeliveries(c.Request.Context(), notify.DeliveryFilter{
 		TenantID: tenantID,
 		Status:   status,
 		Channel:  channel,
@@ -304,12 +308,26 @@ func (s *Server) listNotificationDeliveries(c *gin.Context) {
 		HasFrom:  !from.IsZero(),
 		HasTo:    !to.IsZero(),
 		Limit:    200,
+		BeforeID: beforeID,
 	})
 	if err != nil {
 		fail(c, http.StatusInternalServerError, "notifications unavailable")
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"items": items})
+	c.JSON(http.StatusOK, gin.H{"items": items, "has_more": hasMore})
+}
+
+func optionalBeforeID(c *gin.Context) (int64, bool) {
+	raw := strings.TrimSpace(c.Query("before_id"))
+	if raw == "" {
+		return 0, true
+	}
+	id, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || id <= 0 {
+		fail(c, http.StatusBadRequest, "invalid before_id")
+		return 0, false
+	}
+	return id, true
 }
 
 func (s *Server) subscriptionTenant(c *gin.Context, bodyTenant int64) (int64, bool) {

@@ -25,6 +25,11 @@ func (s *reserveSlot) ChannelID() int64 {
 	return s.channelID
 }
 
+// NoteReserved records a channel whose in-flight slot the route middleware must Leave.
+func NoteReserved(ctx context.Context, channelID int64) {
+	markReserved(ctx, channelID)
+}
+
 func markReserved(ctx context.Context, channelID int64) {
 	if ctx == nil || channelID <= 0 {
 		return

@@ -298,20 +298,27 @@ const kpis = computed(() => {
   }
   if (canHealth.value) {
     const errorRate = kpi(health, '错误率', (h) => {
+      if (h?.metrics_ok === false || h?.window_ok === false) {
+        return { label: '错误率', value: '无数据', hint: '近 5 分钟口径未齐', tone: 'tone-warn' }
+      }
       const rate = Number(h?.error_rate) || 0
+      const hint = h?.window_idle ? '近 5 分钟没有请求' : `近 5 分钟 ${intFmt(h?.requests || 0)} 次`
       return {
         label: '错误率',
         value: `${(rate * 100).toFixed(2)}%`,
-        hint: `${intFmt(h?.requests || 0)} 次窗口请求`,
+        hint,
         tone: rate >= 0.05 ? 'tone-danger' : rate >= 0.01 ? 'tone-warn' : '',
       }
     })
-    const p99 = kpi(health, 'P99', (h) => {
+    const p99 = kpi(health, '慢请求耗时', (h) => {
+      if (h?.metrics_ok === false) {
+        return { label: '慢请求耗时', value: '无数据', hint: '网关指标取不到', tone: 'tone-warn' }
+      }
       const ms = Number(h?.p99_ms) || 0
       return {
-        label: 'P99',
+        label: '慢请求耗时',
         value: intFmt(ms),
-        unit: 'ms',
+        unit: '毫秒',
         hint: `QPS ${Number(h?.qps || 0).toFixed(1)}`,
         tone: ms >= 2000 ? 'tone-danger' : ms >= 800 ? 'tone-warn' : '',
       }

@@ -3,13 +3,14 @@ package observe
 import "time"
 
 const (
-	KeySnapshotVersion = "config:snapshot_version"
-	ChanSnapshot       = "config:snapshot"
-	KeyAlerts          = "alerts:firing"
-	KeyRedisFail       = "observe:redis_fail"
-	KeyMetricsPrefix   = "metrics:gw:"
-	KeyTracePrefix     = "trace:"
-	KeyQuotaWarnPrefix = "alert:quota:"
+	KeySnapshotVersion  = "config:snapshot_version"
+	ChanSnapshot        = "config:snapshot"
+	KeyAlerts           = "alerts:firing"
+	KeyRedisFail        = "observe:redis_fail"
+	KeyMetricsPrefix    = "metrics:gw:"
+	KeyTracePrefix      = "trace:"
+	KeyTraceStepsPrefix = "trace:steps:"
+	KeyQuotaWarnPrefix  = "alert:quota:"
 )
 
 const (

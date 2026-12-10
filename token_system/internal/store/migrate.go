@@ -776,7 +776,47 @@ func (s *Store) ensureIdentityTables() error {
 			return fmt.Errorf("migrate identity table: %w", err)
 		}
 	}
+	if err := s.ensureGatewayRouteTables(); err != nil {
+		return err
+	}
 	return s.migrateKYCColumns()
+}
+
+func (s *Store) ensureGatewayRouteTables() error {
+	stmts := []string{
+		`CREATE TABLE IF NOT EXISTS gateway_route_policy (
+		  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+		  scope VARCHAR(32) NOT NULL,
+		  tenant_id BIGINT NULL,
+		  public_model VARCHAR(128) NULL,
+		  failover_attempts INT NULL,
+		  sticky VARCHAR(16) NULL,
+		  cache VARCHAR(16) NULL,
+		  status VARCHAR(16) NOT NULL DEFAULT 'enabled',
+		  tenant_key BIGINT AS (IFNULL(tenant_id, 0)) STORED,
+		  model_key VARCHAR(128) AS (IFNULL(public_model, '')) STORED,
+		  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+		  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+		  UNIQUE KEY uk_gateway_route_policy (scope, tenant_key, model_key)
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+		`CREATE TABLE IF NOT EXISTS channel_credential (
+		  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+		  channel_id BIGINT NOT NULL,
+		  slot INT NOT NULL,
+		  credential_ref VARCHAR(2048) NOT NULL,
+		  status VARCHAR(16) NOT NULL DEFAULT 'enabled',
+		  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+		  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+		  UNIQUE KEY uk_channel_credential_slot (channel_id, slot),
+		  CONSTRAINT fk_channel_credential_channel FOREIGN KEY (channel_id) REFERENCES channel (id)
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+	}
+	for _, stmt := range stmts {
+		if _, err := s.DB.Exec(stmt); err != nil {
+			return fmt.Errorf("migrate gateway route table: %w", err)
+		}
+	}
+	return nil
 }
 
 func (s *Store) migrateKYCColumns() error {

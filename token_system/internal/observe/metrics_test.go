@@ -35,6 +35,32 @@ func TestResponseCacheMetricsAndAlertWindow(t *testing.T) {
 	}
 }
 
+func TestRateWindowIsFiveMinutesAndCountersStayCumulative(t *testing.T) {
+	r := NewRegistry("gw-1")
+	r.Observe(500, 10, "")
+	r.RedisFail()
+	start := time.Now().Add(-6 * time.Minute)
+	first := r.snapshotAt(start)
+	if first.RateWindowSec != 300 || first.WindowErrors != 0 || first.WindowRedisFail != 0 {
+		t.Fatalf("first sample is only the baseline: %+v", first)
+	}
+	if first.Errors != 1 || first.RedisFail != 1 {
+		t.Fatalf("cumulative counters changed: %+v", first)
+	}
+	r.Observe(429, 8, "ratelimit")
+	second := r.snapshotAt(start.Add(6 * time.Minute))
+	if second.WindowRequests != 1 || second.WindowErrors != 1 || second.Window429 != 1 || second.WindowRedisFail != 0 {
+		t.Fatalf("window delta: %+v", second)
+	}
+	if second.Requests != 2 || second.Errors != 2 || second.Status429 != 1 || second.RedisFail != 1 {
+		t.Fatalf("cumulative counters must keep growing: %+v", second)
+	}
+	txt := PrometheusText(second)
+	if !strings.Contains(txt, "gateway_errors_total 2") || !strings.Contains(txt, "gateway_http_429_total 1") {
+		t.Fatal(txt)
+	}
+}
+
 func TestRegistryP99AndPrometheus(t *testing.T) {
 	r := NewRegistry("gw-1")
 	for i := 1; i <= 100; i++ {

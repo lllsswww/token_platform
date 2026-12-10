@@ -34,6 +34,12 @@ const (
 	ResponseCacheFillKey    = "gw_resp_cache_fill"
 	ResponseCacheRoleKey    = "gw_resp_cache_role"
 	ResponseCacheDeleterKey = "gw_resp_cache_deleter"
+	// FailoverLoopKey is set when this request may try more than one channel before writing.
+	FailoverLoopKey  = "gw_failover_loop"
+	ExecModelKey     = "gw_exec_model"
+	CacheBypassKey   = "gw_cache_bypass"
+	RouteSpansKey    = "gw_route_spans"
+	RouteAttemptsKey = "gw_route_attempts"
 )
 
 const (
@@ -230,6 +236,108 @@ func ResponseCacheDeleterOf(c *gin.Context) ResponseCacheDeleter {
 	}
 	d, _ := v.(ResponseCacheDeleter)
 	return d
+}
+
+// RouteSpan is one route_attempt record. Attributes stay limited to these fields.
+type RouteSpan struct {
+	Attempt     int
+	ChannelID   int64
+	Priority    int
+	Status      int
+	Result      string
+	CacheBypass string
+	At          time.Time
+	Duration    time.Duration
+}
+
+func SetFailoverLoop(c *gin.Context, on bool) {
+	if c == nil {
+		return
+	}
+	c.Set(FailoverLoopKey, on)
+}
+
+func FailoverLoop(c *gin.Context) bool {
+	if c == nil {
+		return false
+	}
+	v, _ := c.Get(FailoverLoopKey)
+	on, _ := v.(bool)
+	return on
+}
+
+func SetExecModel(c *gin.Context, model string) {
+	if c == nil {
+		return
+	}
+	c.Set(ExecModelKey, model)
+}
+
+func ExecModel(c *gin.Context) string {
+	if c == nil {
+		return ""
+	}
+	if s := c.GetString(ExecModelKey); s != "" {
+		return s
+	}
+	if alt := DegradedTo(c); alt != "" {
+		return alt
+	}
+	return PublicModel(c)
+}
+
+func SetCacheBypass(c *gin.Context, reason string) {
+	if c == nil || reason == "" {
+		return
+	}
+	c.Set(CacheBypassKey, reason)
+}
+
+func CacheBypass(c *gin.Context) string {
+	if c == nil {
+		return ""
+	}
+	return c.GetString(CacheBypassKey)
+}
+
+func AddRouteSpan(c *gin.Context, sp RouteSpan) {
+	if c == nil {
+		return
+	}
+	cur := RouteSpans(c)
+	cur = append(cur, sp)
+	c.Set(RouteSpansKey, cur)
+}
+
+func RouteSpans(c *gin.Context) []RouteSpan {
+	if c == nil {
+		return nil
+	}
+	v, ok := c.Get(RouteSpansKey)
+	if !ok {
+		return nil
+	}
+	spans, _ := v.([]RouteSpan)
+	return spans
+}
+
+func SetRouteAttempts(c *gin.Context, n int) {
+	if c == nil {
+		return
+	}
+	c.Set(RouteAttemptsKey, n)
+}
+
+func RouteAttempts(c *gin.Context) (int, bool) {
+	if c == nil {
+		return 0, false
+	}
+	v, ok := c.Get(RouteAttemptsKey)
+	if !ok {
+		return 0, false
+	}
+	n, ok := v.(int)
+	return n, ok
 }
 
 func Mark(c *gin.Context, name string) {

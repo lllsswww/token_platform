@@ -120,6 +120,19 @@
               <textarea v-if="form.adapter === 'volc_visual'" v-model="form.credential" rows="3" :required="!form.id" :placeholder="form.id ? '留空则不修改' : '第一行 Access Key ID\n第二行 Secret Access Key'" autocomplete="new-password"></textarea>
               <input v-else v-model="form.credential" :required="!form.id" :placeholder="form.id ? '••••••••' : (form.adapter === 'litellm' ? '内部跳转 Key' : 'sk-...')" type="password" autocomplete="new-password" />
             </div>
+            <div v-if="form.id && !portal" style="grid-column: 1 / -1;">
+              <label>附加密钥</label>
+              <p class="muted tiny">最多 8 把。保存后只显示掩码。进程未打开轮换时，网关仍只用主密钥。</p>
+              <ul v-if="extraKeys.length">
+                <li v-for="row in extraKeys" :key="row.slot">槽 {{ row.slot }} {{ row.credential_mask || '••••••••' }}
+                  <button class="btn link" type="button" @click="removeExtraKey(row)">删除</button>
+                </li>
+              </ul>
+              <div class="grid2">
+                <input v-model="extraKey" type="password" autocomplete="new-password" placeholder="新的附加密钥，只在提交时发送" />
+                <button class="btn secondary" type="button" :disabled="extraSaving || !extraKey.trim()" @click="addExtraKey">保存附加密钥</button>
+              </div>
+            </div>
             <div>
               <label>探活路径</label>
               <input v-model="form.health_path" placeholder="/healthz ，留空则探活站点根路径" />
@@ -194,7 +207,7 @@
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue'
 import { api } from '../api'
-import { hasCap } from '../auth'
+import { hasCap, isTenantScope } from '../auth'
 import Can from '../components/Can.vue'
 import SearchSelect from '../components/SearchSelect.vue'
 import VendorMark from '../components/VendorMark.vue'
@@ -227,6 +240,10 @@ const columns = computed(() => [
   ...(canWrite.value ? [{ key: 'actions', title: '操作' }] : []),
 ])
 const form = reactive(emptyForm())
+const portal = computed(() => isTenantScope())
+const extraKeys = ref([])
+const extraKey = ref('')
+const extraSaving = ref(false)
 const provider = ref(null)
 const selectedCode = ref('')
 const testing = ref(false)
@@ -384,6 +401,11 @@ function startEdit(item) {
     breaker_text: item.breaker_policy ? JSON.stringify(item.breaker_policy) : '',
   })
   editing.value = true
+  extraKey.value = ''
+  extraKeys.value = []
+  if (!portal.value && hasCap('channel.read')) {
+    api.listChannelCredentials(item.id).then((data) => { extraKeys.value = data.items || [] }).catch(() => { extraKeys.value = [] })
+  }
 }
 
 function fillModels(p) {
@@ -524,6 +546,35 @@ function parseBreaker(text) {
     throw new FormError('熔断策略必须是 JSON 对象')
   }
   return obj
+}
+
+async function addExtraKey() {
+  const secret = extraKey.value.trim()
+  if (!form.id || !secret) return
+  extraSaving.value = true
+  error.value = ''
+  try {
+    const saved = await api.createChannelCredential(form.id, { credential: secret })
+    extraKey.value = ''
+    extraKeys.value = [...extraKeys.value.filter((row) => row.slot !== saved.slot), saved].sort((a, b) => a.slot - b.slot)
+    toast.success('附加密钥已保存，页面只保留掩码')
+  } catch (e) {
+    if (isInputProblem(e)) error.value = e.message
+    else toast.error(e)
+  } finally {
+    extraSaving.value = false
+  }
+}
+
+async function removeExtraKey(row) {
+  if (!form.id) return
+  try {
+    await api.deleteChannelCredential(form.id, row.slot)
+    extraKeys.value = extraKeys.value.filter((item) => item.slot !== row.slot)
+    toast.success('已删除附加密钥，主密钥未改')
+  } catch (e) {
+    toast.error(e)
+  }
 }
 
 async function save() {

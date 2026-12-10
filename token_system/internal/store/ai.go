@@ -26,20 +26,23 @@ const (
 )
 
 type KnowledgeBase struct {
-	ID             int64     `json:"id"`
-	TenantID       int64     `json:"tenant_id"`
-	TenantName     string    `json:"tenant_name,omitempty"`
-	Name           string    `json:"name"`
-	PublicModel    string    `json:"public_model"`
-	EmbeddingModel string    `json:"embedding_model"`
-	SystemPrompt   string    `json:"system_prompt,omitempty"`
-	Status         string    `json:"status"`
-	IndexStatus    string    `json:"index_status"`
-	CollectionRef  string    `json:"collection_ref"`
-	DocCount       int       `json:"doc_count"`
-	ChunkCount     int       `json:"chunk_count"`
-	CreatedAt      time.Time `json:"created_at"`
-	UpdatedAt      time.Time `json:"updated_at"`
+	ID             int64  `json:"id"`
+	TenantID       int64  `json:"tenant_id"`
+	TenantName     string `json:"tenant_name,omitempty"`
+	Name           string `json:"name"`
+	PublicModel    string `json:"public_model"`
+	EmbeddingModel string `json:"embedding_model"`
+	SystemPrompt   string `json:"system_prompt,omitempty"`
+	// StoredSystemPrompt is the legacy column, used when no production version exists.
+	StoredSystemPrompt string    `json:"-"`
+	PromptVersionID    int64     `json:"prompt_version_id,omitempty"`
+	Status             string    `json:"status"`
+	IndexStatus        string    `json:"index_status"`
+	CollectionRef      string    `json:"collection_ref"`
+	DocCount           int       `json:"doc_count"`
+	ChunkCount         int       `json:"chunk_count"`
+	CreatedAt          time.Time `json:"created_at"`
+	UpdatedAt          time.Time `json:"updated_at"`
 }
 
 type KBDocument struct {
@@ -88,9 +91,12 @@ type AgentDef struct {
 	ToolNames    []string        `json:"tool_names"`
 	WorkflowJSON json.RawMessage `json:"workflow_json,omitempty"`
 	SystemPrompt string          `json:"system_prompt,omitempty"`
-	Status       string          `json:"status"`
-	CreatedAt    time.Time       `json:"created_at"`
-	UpdatedAt    time.Time       `json:"updated_at"`
+	// StoredSystemPrompt is the system_prompt still sitting in workflow_json.
+	StoredSystemPrompt string    `json:"-"`
+	PromptVersionID    int64     `json:"prompt_version_id,omitempty"`
+	Status             string    `json:"status"`
+	CreatedAt          time.Time `json:"created_at"`
+	UpdatedAt          time.Time `json:"updated_at"`
 }
 
 func (s *Store) SeedAI() error {
@@ -117,12 +123,16 @@ func CollectionRef(tenantID, kbID int64) string {
 const kbSelect = `
 		k.id, k.tenant_id, IFNULL(t.name,''), k.name, IFNULL(k.public_model,''), k.embedding_model,
 		IFNULL(k.system_prompt,''), k.status, k.index_status, k.collection_ref, k.doc_count, k.chunk_count,
-		k.created_at, k.updated_at`
+		k.created_at, k.updated_at, IFNULL(pv.id, 0), IFNULL(pv.body, '')`
+
+const kbFrom = `
+		FROM knowledge_base k
+		LEFT JOIN tenant t ON t.id = k.tenant_id
+		LEFT JOIN prompt_label pl ON pl.object_type = 'knowledge_base' AND pl.object_id = k.id AND pl.label = 'production'
+		LEFT JOIN prompt_version pv ON pv.id = pl.version_id`
 
 func (s *Store) ListKnowledgeBases(tenantID int64) ([]KnowledgeBase, error) {
-	q := `SELECT ` + kbSelect + `
-		FROM knowledge_base k
-		LEFT JOIN tenant t ON t.id = k.tenant_id`
+	q := `SELECT ` + kbSelect + kbFrom
 	args := []any{}
 	if tenantID > 0 {
 		q += ` WHERE k.tenant_id = ?`
@@ -146,9 +156,7 @@ func (s *Store) ListKnowledgeBases(tenantID int64) ([]KnowledgeBase, error) {
 }
 
 func (s *Store) GetKnowledgeBase(id int64) (KnowledgeBase, error) {
-	row := s.DB.QueryRow(`SELECT `+kbSelect+`
-		FROM knowledge_base k
-		LEFT JOIN tenant t ON t.id = k.tenant_id
+	row := s.DB.QueryRow(`SELECT `+kbSelect+kbFrom+`
 		WHERE k.id = ?`, id)
 	return scanKB(row)
 }
@@ -158,9 +166,7 @@ func (s *Store) GetKnowledgeBaseByModel(tenantID int64, publicModel string) (Kno
 	if publicModel == "" {
 		return KnowledgeBase{}, sql.ErrNoRows
 	}
-	row := s.DB.QueryRow(`SELECT `+kbSelect+`
-		FROM knowledge_base k
-		LEFT JOIN tenant t ON t.id = k.tenant_id
+	row := s.DB.QueryRow(`SELECT `+kbSelect+kbFrom+`
 		WHERE k.public_model = ? AND k.tenant_id = ? AND k.status = 'active'`, publicModel, tenantID)
 	return scanKB(row)
 }
@@ -203,20 +209,22 @@ func (s *Store) CreateKnowledgeBase(k KnowledgeBase) (int64, error) {
 func (s *Store) UpdateKnowledgeBase(k KnowledgeBase) error {
 	res, err := s.DB.Exec(`
 		UPDATE knowledge_base
-		SET name = ?, public_model = ?, embedding_model = ?, system_prompt = ?, status = ?
+		SET name = ?, public_model = ?, embedding_model = ?, system_prompt = ?, status = ?,
+		    updated_at = CURRENT_TIMESTAMP(3)
 		WHERE id = ?`,
 		k.Name, nullIfEmpty(k.PublicModel), k.EmbeddingModel, nullIfEmpty(k.SystemPrompt), k.Status, k.ID)
 	if err != nil {
 		return err
 	}
-	n, _ := res.RowsAffected()
-	if n == 0 {
-		return sql.ErrNoRows
-	}
-	return nil
+	// A prompt publish keeps the legacy column, so MySQL can report zero
+	// changed rows for a row that is still there. Only a missing id is an error.
+	return unchangedRow(s, res, `SELECT 1 FROM knowledge_base WHERE id = ?`, k.ID)
 }
 
 func (s *Store) DeleteKnowledgeBase(id int64) error {
+	if err := s.DeletePromptVersions(PromptObjectKB, id); err != nil {
+		return err
+	}
 	if _, err := s.DB.Exec(`DELETE FROM kb_chunk WHERE kb_id = ?`, id); err != nil {
 		return err
 	}
@@ -443,12 +451,19 @@ func (s *Store) ToolEnabledForTenant(tenantID int64, name string) (Tool, bool, e
 	return t, true, nil
 }
 
-func (s *Store) ListAgentDefs(tenantID int64) ([]AgentDef, error) {
-	q := `
-		SELECT a.id, a.tenant_id, IFNULL(t.name,''), a.name, a.public_model, a.max_steps,
-		       a.tool_names, a.workflow_json, a.status, a.created_at, a.updated_at
+const agentSelect = `
+		a.id, a.tenant_id, IFNULL(t.name,''), a.name, a.public_model, a.max_steps,
+		a.tool_names, a.workflow_json, a.status, a.created_at, a.updated_at,
+		IFNULL(pv.id, 0), IFNULL(pv.body, '')`
+
+const agentFrom = `
 		FROM agent_def a
-		LEFT JOIN tenant t ON t.id = a.tenant_id`
+		LEFT JOIN tenant t ON t.id = a.tenant_id
+		LEFT JOIN prompt_label pl ON pl.object_type = 'agent' AND pl.object_id = a.id AND pl.label = 'production'
+		LEFT JOIN prompt_version pv ON pv.id = pl.version_id`
+
+func (s *Store) ListAgentDefs(tenantID int64) ([]AgentDef, error) {
+	q := `SELECT ` + agentSelect + agentFrom
 	args := []any{}
 	if tenantID > 0 {
 		q += ` WHERE a.tenant_id = ?`
@@ -472,21 +487,13 @@ func (s *Store) ListAgentDefs(tenantID int64) ([]AgentDef, error) {
 }
 
 func (s *Store) GetAgentDef(id int64) (AgentDef, error) {
-	row := s.DB.QueryRow(`
-		SELECT a.id, a.tenant_id, IFNULL(t.name,''), a.name, a.public_model, a.max_steps,
-		       a.tool_names, a.workflow_json, a.status, a.created_at, a.updated_at
-		FROM agent_def a
-		LEFT JOIN tenant t ON t.id = a.tenant_id
+	row := s.DB.QueryRow(`SELECT `+agentSelect+agentFrom+`
 		WHERE a.id = ?`, id)
 	return scanAgent(row)
 }
 
 func (s *Store) GetAgentDefByModel(tenantID int64, publicModel string) (AgentDef, error) {
-	row := s.DB.QueryRow(`
-		SELECT a.id, a.tenant_id, IFNULL(t.name,''), a.name, a.public_model, a.max_steps,
-		       a.tool_names, a.workflow_json, a.status, a.created_at, a.updated_at
-		FROM agent_def a
-		LEFT JOIN tenant t ON t.id = a.tenant_id
+	row := s.DB.QueryRow(`SELECT `+agentSelect+agentFrom+`
 		WHERE a.public_model = ? AND a.tenant_id = ? AND a.status = 'active'`, strings.TrimSpace(publicModel), tenantID)
 	return scanAgent(row)
 }
@@ -514,20 +521,19 @@ func (s *Store) UpdateAgentDef(a AgentDef) error {
 	res, err := s.DB.Exec(`
 		UPDATE agent_def
 		SET name = ?, public_model = ?, max_steps = ?, tool_names = CAST(? AS JSON),
-		    workflow_json = CAST(? AS JSON), status = ?
+		    workflow_json = CAST(? AS JSON), status = ?, updated_at = CURRENT_TIMESTAMP(3)
 		WHERE id = ?`,
 		a.Name, a.PublicModel, a.MaxSteps, string(tools), jsonOrNull(a.WorkflowJSON), a.Status, a.ID)
 	if err != nil {
 		return err
 	}
-	n, _ := res.RowsAffected()
-	if n == 0 {
-		return sql.ErrNoRows
-	}
-	return nil
+	return unchangedRow(s, res, `SELECT 1 FROM agent_def WHERE id = ?`, a.ID)
 }
 
 func (s *Store) DeleteAgentDef(id int64) error {
+	if err := s.DeletePromptVersions(PromptObjectAgent, id); err != nil {
+		return err
+	}
 	res, err := s.DB.Exec(`DELETE FROM agent_def WHERE id = ?`, id)
 	if err != nil {
 		return err
@@ -546,7 +552,9 @@ type agentScanner interface {
 func scanAgent(sc agentScanner) (AgentDef, error) {
 	var a AgentDef
 	var tools, wf []byte
-	err := sc.Scan(&a.ID, &a.TenantID, &a.TenantName, &a.Name, &a.PublicModel, &a.MaxSteps, &tools, &wf, &a.Status, &a.CreatedAt, &a.UpdatedAt)
+	var versionID int64
+	var versionBody string
+	err := sc.Scan(&a.ID, &a.TenantID, &a.TenantName, &a.Name, &a.PublicModel, &a.MaxSteps, &tools, &wf, &a.Status, &a.CreatedAt, &a.UpdatedAt, &versionID, &versionBody)
 	if err != nil {
 		return AgentDef{}, err
 	}
@@ -560,10 +568,10 @@ func scanAgent(sc agentScanner) (AgentDef, error) {
 			SystemPrompt string `json:"system_prompt"`
 		}
 		if json.Unmarshal(wf, &obj) == nil {
-			a.SystemPrompt = strings.TrimSpace(obj.SystemPrompt)
+			a.StoredSystemPrompt = strings.TrimSpace(obj.SystemPrompt)
 		}
 	}
-	return a, nil
+	return applyAgentPrompt(a, versionID, versionBody), nil
 }
 
 type kbScanner interface {
@@ -572,9 +580,50 @@ type kbScanner interface {
 
 func scanKB(sc kbScanner) (KnowledgeBase, error) {
 	var k KnowledgeBase
-	err := sc.Scan(&k.ID, &k.TenantID, &k.TenantName, &k.Name, &k.PublicModel, &k.EmbeddingModel, &k.SystemPrompt,
-		&k.Status, &k.IndexStatus, &k.CollectionRef, &k.DocCount, &k.ChunkCount, &k.CreatedAt, &k.UpdatedAt)
-	return k, err
+	var stored string
+	var versionID int64
+	var versionBody string
+	err := sc.Scan(&k.ID, &k.TenantID, &k.TenantName, &k.Name, &k.PublicModel, &k.EmbeddingModel, &stored,
+		&k.Status, &k.IndexStatus, &k.CollectionRef, &k.DocCount, &k.ChunkCount, &k.CreatedAt, &k.UpdatedAt,
+		&versionID, &versionBody)
+	if err != nil {
+		return KnowledgeBase{}, err
+	}
+	k.StoredSystemPrompt = strings.TrimSpace(stored)
+	body := strings.TrimSpace(versionBody)
+	if versionID > 0 && body != "" {
+		k.SystemPrompt = body
+		k.PromptVersionID = versionID
+	} else {
+		k.SystemPrompt = k.StoredSystemPrompt
+	}
+	return k, nil
+}
+
+func applyAgentPrompt(a AgentDef, versionID int64, versionBody string) AgentDef {
+	body := strings.TrimSpace(versionBody)
+	if versionID > 0 && body != "" {
+		a.SystemPrompt = body
+		a.PromptVersionID = versionID
+		return a
+	}
+	a.SystemPrompt = a.StoredSystemPrompt
+	return a
+}
+
+// unchangedRow accepts an update that matched a row but changed nothing.
+// MySQL counts changed rows. Publishing a prompt keeps the legacy column,
+// so a save that only adds a version would otherwise look like a missing id.
+func unchangedRow(s *Store, res sql.Result, existsSQL string, id int64) error {
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n > 0 {
+		return nil
+	}
+	var one int
+	return s.DB.QueryRow(existsSQL, id).Scan(&one)
 }
 
 func jsonOrNull(raw json.RawMessage) any {

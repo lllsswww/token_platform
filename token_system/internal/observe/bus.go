@@ -3,6 +3,7 @@ package observe
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -48,15 +49,20 @@ func (b Bus) PutMetrics(ctx context.Context, snap Snapshot) {
 	_ = b.RDB.Set(c, KeyMetricsPrefix+snap.Instance, raw, MetricsTTL).Err()
 }
 
-func (b Bus) ListMetrics(ctx context.Context) []Snapshot {
+// ListMetrics returns the live gateway snapshots. A Redis error is not an
+// empty fleet: callers must not draw that as zero traffic.
+func (b Bus) ListMetrics(ctx context.Context) ([]Snapshot, error) {
 	if b.RDB == nil {
-		return nil
+		return nil, errors.New("redis unavailable")
 	}
 	c, cancel := context.WithTimeout(ctx, 800*time.Millisecond)
 	defer cancel()
 	keys, err := b.RDB.Keys(c, KeyMetricsPrefix+"*").Result()
-	if err != nil || len(keys) == 0 {
-		return nil
+	if err != nil {
+		return nil, err
+	}
+	if len(keys) == 0 {
+		return []Snapshot{}, nil
 	}
 	out := make([]Snapshot, 0, len(keys))
 	for _, k := range keys {
@@ -70,5 +76,5 @@ func (b Bus) ListMetrics(ctx context.Context) []Snapshot {
 		}
 		out = append(out, s)
 	}
-	return out
+	return out, nil
 }

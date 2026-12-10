@@ -39,7 +39,9 @@
             v-model="form.system_prompt"
             placeholder="你是有限步数的助手。需要事实时调用工具。工具都是只读的。不要捏造工具结果。"
           ></textarea>
-          <p class="muted tiny">作为系统提示发给模型。留空则用上面这段默认话术。</p>
+          <p class="muted tiny">作为系统提示发给模型。留空则删掉已发布版本并回到默认话术。改文字只追加提示词版本，不回退工具配置。</p>
+          <p class="muted tiny" v-if="form.prompt_version_id">当前发布版本 #{{ form.prompt_version_id }}</p>
+          <button v-if="form.id && form.prompt_version_id" class="btn link" type="button" @click="clearPromptVersions">取消发布，改回库内原文</button>
         </div>
         <div style="grid-column: 1 / -1;">
           <label>启用的工具</label>
@@ -111,7 +113,7 @@ const canPickTenant = computed(() => hasCap('tenant.read') && session.data_scope
 const enabledTools = computed(() => (tools.value || []).filter((t) => t.enabled && t.status === 'enabled'))
 
 function emptyForm() {
-  return { id: 0, tenant_id: '', name: '', public_model: '', max_steps: 20, status: 'active', tool_names: [], system_prompt: '', workflow_json: null }
+  return { id: 0, tenant_id: '', name: '', public_model: '', max_steps: 20, status: 'active', tool_names: [], system_prompt: '', workflow_json: null, prompt_version_id: 0 }
 }
 
 async function load() {
@@ -152,8 +154,25 @@ function startEdit(item) {
     tool_names: [...(item.tool_names || [])],
     system_prompt: item.system_prompt || '',
     workflow_json: item.workflow_json || null,
+    prompt_version_id: item.prompt_version_id || 0,
   })
   editing.value = true
+}
+
+async function clearPromptVersions() {
+  if (!form.id) return
+  const id = form.id
+  const ok = await askConfirm('取消发布后，智能体改回库里保存的提示词。工具配置不动。已发布过的版本会被删掉。')
+  if (!ok) return
+  try {
+    await api.deleteAgentPromptVersions(id)
+    toast.success('已改回库内原文。')
+    await load()
+    const next = items.value.find((item) => item.id === id)
+    if (next) startEdit(next)
+  } catch (e) {
+    toast.error(e)
+  }
 }
 
 async function save() {

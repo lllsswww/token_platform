@@ -3,6 +3,7 @@ package observe
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -43,13 +44,26 @@ func (a *Alerts) Put(ctx context.Context, item Alert) {
 	if item.Until == "" {
 		item.Until = time.Now().UTC().Add(AlertTTL).Format(time.RFC3339)
 	}
+	c, cancel := context.WithTimeout(ctx, 400*time.Millisecond)
+	defer cancel()
+	if raw, err := a.RDB.HGet(c, KeyAlerts, item.ID).Result(); err == nil {
+		item.Since = keepAlertSince(raw, item.Since)
+	}
 	raw, err := json.Marshal(item)
 	if err != nil {
 		return
 	}
-	c, cancel := context.WithTimeout(ctx, 400*time.Millisecond)
-	defer cancel()
 	_ = a.RDB.HSet(c, KeyAlerts, item.ID, raw).Err()
+}
+
+// keepAlertSince retains the first time an alert id was stored. A later Put
+// refreshes the body and the deadline, not the start.
+func keepAlertSince(existing, proposed string) string {
+	var prev Alert
+	if json.Unmarshal([]byte(existing), &prev) == nil && strings.TrimSpace(prev.Since) != "" {
+		return prev.Since
+	}
+	return proposed
 }
 
 func (a *Alerts) Drop(ctx context.Context, id string) {

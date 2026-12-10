@@ -10,19 +10,27 @@ import (
 )
 
 type Snapshot struct {
-	Requests  int64                    `json:"requests"`
-	Errors    int64                    `json:"errors"`
-	Status429 int64                    `json:"status_429"`
-	Rejects   map[string]int64         `json:"rejects,omitempty"`
-	QPS       float64                  `json:"qps"`
-	ErrorRate float64                  `json:"error_rate"`
-	P99MS     int64                    `json:"p99_ms"`
-	UpdatedAt string                   `json:"updated_at"`
-	Instance  string                   `json:"instance,omitempty"`
-	RedisFail int64                    `json:"redis_fail"`
-	WindowSec int64                    `json:"window_sec"`
-	Forward   map[string]ForwardSample `json:"forward,omitempty"`
-	Cache     CacheSnapshot            `json:"response_cache,omitempty"`
+	Requests  int64            `json:"requests"`
+	Errors    int64            `json:"errors"`
+	Status429 int64            `json:"status_429"`
+	Rejects   map[string]int64 `json:"rejects,omitempty"`
+	QPS       float64          `json:"qps"`
+	ErrorRate float64          `json:"error_rate"`
+	P99MS     int64            `json:"p99_ms"`
+	UpdatedAt string           `json:"updated_at"`
+	Instance  string           `json:"instance,omitempty"`
+	RedisFail int64            `json:"redis_fail"`
+	WindowSec int64            `json:"window_sec"`
+	// RateWindowSec is 300 when this process computed a 5-minute delta.
+	// Older gateways omit it; the control plane then treats the window as unknown.
+	RateWindowSec   int64                    `json:"rate_window_sec,omitempty"`
+	WindowRequests  int64                    `json:"window_requests,omitempty"`
+	WindowErrors    int64                    `json:"window_errors,omitempty"`
+	Window429       int64                    `json:"window_429,omitempty"`
+	WindowRedisFail int64                    `json:"window_redis_fail,omitempty"`
+	Forward         map[string]ForwardSample `json:"forward,omitempty"`
+	Cache           CacheSnapshot            `json:"response_cache,omitempty"`
+	Route           RouteSnapshot            `json:"route,omitempty"`
 }
 
 // CacheSnapshot is the response-cache counters. Labels stay path and reason.
@@ -36,6 +44,18 @@ type CacheSnapshot struct {
 	Errors       int64            `json:"errors"`
 	Blocked      int64            `json:"blocked"`
 	DeleteErrors int64            `json:"delete_errors"`
+}
+
+// RouteSnapshot is failover, sticky, and attempt-count telemetry.
+type RouteSnapshot struct {
+	Failover       map[string]int64 `json:"failover,omitempty"`
+	Sticky         map[string]int64 `json:"sticky,omitempty"`
+	AttemptCount   int64            `json:"attempt_count,omitempty"`
+	AttemptSum     float64          `json:"attempt_sum,omitempty"`
+	AttemptBucket1 int64            `json:"attempt_bucket_1,omitempty"`
+	AttemptBucket2 int64            `json:"attempt_bucket_2,omitempty"`
+	AttemptBucket3 int64            `json:"attempt_bucket_3,omitempty"`
+	AttemptBucket4 int64            `json:"attempt_bucket_inf,omitempty"`
 }
 
 // ForwardSample is forwarded-request count and latency for one adapter.
@@ -70,6 +90,31 @@ type Registry struct {
 	cacheErr      atomic.Int64
 	cacheBlocked  atomic.Int64
 	cacheDelErr   atomic.Int64
+
+	failover map[string]int64
+	sticky   map[string]int64
+	// routeAttempts is a histogram of upstream channel attempts. Buckets are 1, 2, 3, +Inf.
+	routeAttemptSum   float64
+	routeAttemptCount int64
+	routeAttempt1     int64
+	routeAttempt2     int64
+	routeAttempt3     int64
+	routeAttemptInf   int64
+
+	// rateSamples is the cumulative counter at each Snapshot, kept for RateWindow.
+	rateSamples []ratePoint
+}
+
+// RateWindow is the interval the health page treats as "now" for error rate,
+// 429 and Redis-fail counts. Prometheus counters stay cumulative.
+const RateWindow = 5 * time.Minute
+
+type ratePoint struct {
+	at        time.Time
+	reqs      int64
+	errs      int64
+	r429      int64
+	redisFail int64
 }
 
 func NewRegistry(instance string) *Registry {
@@ -222,6 +267,51 @@ func (r *Registry) ResponseCacheDeleteError() {
 	}
 }
 
+func (r *Registry) AddFailover(result string) {
+	if r == nil || result == "" {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.failover == nil {
+		r.failover = map[string]int64{}
+	}
+	r.failover[result]++
+}
+
+func (r *Registry) AddSticky(result string) {
+	if r == nil || result == "" {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.sticky == nil {
+		r.sticky = map[string]int64{}
+	}
+	r.sticky[result]++
+}
+
+// ObserveRouteAttempts records how many channels a request actually called.
+func (r *Registry) ObserveRouteAttempts(n int) {
+	if r == nil || n < 0 {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.routeAttemptCount++
+	r.routeAttemptSum += float64(n)
+	switch {
+	case n <= 1:
+		r.routeAttempt1++
+	case n == 2:
+		r.routeAttempt2++
+	case n == 3:
+		r.routeAttempt3++
+	default:
+		r.routeAttemptInf++
+	}
+}
+
 func cachePath(path string) string {
 	switch path {
 	case "/v1/embeddings", "/v1/chat/completions", "/v1/completions":
@@ -243,6 +333,10 @@ func copyCounter(src map[string]int64) map[string]int64 {
 }
 
 func (r *Registry) Snapshot() Snapshot {
+	return r.snapshotAt(time.Now())
+}
+
+func (r *Registry) snapshotAt(now time.Time) Snapshot {
 	if r == nil {
 		return Snapshot{}
 	}
@@ -275,6 +369,16 @@ func (r *Registry) Snapshot() Snapshot {
 			Blocked:      r.cacheBlocked.Load(),
 			DeleteErrors: r.cacheDelErr.Load(),
 		},
+		Route: RouteSnapshot{
+			Failover:       copyCounter(r.failover),
+			Sticky:         copyCounter(r.sticky),
+			AttemptCount:   r.routeAttemptCount,
+			AttemptSum:     r.routeAttemptSum,
+			AttemptBucket1: r.routeAttempt1,
+			AttemptBucket2: r.routeAttempt2,
+			AttemptBucket3: r.routeAttempt3,
+			AttemptBucket4: r.routeAttemptInf,
+		},
 	}
 	for k, v := range r.rejects {
 		out.Rejects[k] = v
@@ -289,7 +393,31 @@ func (r *Registry) Snapshot() Snapshot {
 		out.ErrorRate = float64(out.Errors) / float64(out.Requests)
 	}
 	out.P99MS = percentile(r.lat, 99)
+	cur := ratePoint{at: now, reqs: out.Requests, errs: out.Errors, r429: out.Status429, redisFail: out.RedisFail}
+	r.rateSamples = append(r.rateSamples, cur)
+	cutoff := now.Add(-RateWindow)
+	base := 0
+	for i := 0; i < len(r.rateSamples); i++ {
+		if !r.rateSamples[i].at.Before(cutoff) {
+			break
+		}
+		base = i
+	}
+	r.rateSamples = r.rateSamples[base:]
+	oldest := r.rateSamples[0]
+	out.RateWindowSec = int64(RateWindow / time.Second)
+	out.WindowRequests = nonNeg(cur.reqs - oldest.reqs)
+	out.WindowErrors = nonNeg(cur.errs - oldest.errs)
+	out.Window429 = nonNeg(cur.r429 - oldest.r429)
+	out.WindowRedisFail = nonNeg(cur.redisFail - oldest.redisFail)
 	return out
+}
+
+func nonNeg(n int64) int64 {
+	if n < 0 {
+		return 0
+	}
+	return n
 }
 
 func percentile(vals []int64, p int) int64 {
@@ -374,7 +502,64 @@ func PrometheusText(s Snapshot) string {
 		}
 	}
 	writeCacheCounters(&b, s.Cache)
+	writeRouteCounters(&b, s.Route)
 	return b.String()
+}
+
+func writeRouteCounters(b *strings.Builder, s RouteSnapshot) {
+	writeLabeled(b, "gateway_failover_total", "Channel failovers inside one client request.", "result", s.Failover)
+	writeLabeled(b, "gateway_sticky_total", "Sticky route lookups.", "result", s.Sticky)
+	b.WriteString("# HELP gateway_route_attempts Upstream channel attempts per request.\n")
+	b.WriteString("# TYPE gateway_route_attempts histogram\n")
+	cum := int64(0)
+	for _, pair := range []struct {
+		le string
+		n  int64
+	}{
+		{"1", s.AttemptBucket1},
+		{"2", s.AttemptBucket2},
+		{"3", s.AttemptBucket3},
+		{"+Inf", s.AttemptBucket4},
+	} {
+		cum += pair.n
+		b.WriteString("gateway_route_attempts_bucket{le=\"")
+		b.WriteString(pair.le)
+		b.WriteString("\"} ")
+		b.WriteString(strconv.FormatInt(cum, 10))
+		b.WriteByte('\n')
+	}
+	b.WriteString("gateway_route_attempts_sum ")
+	b.WriteString(strconv.FormatFloat(s.AttemptSum, 'f', 0, 64))
+	b.WriteByte('\n')
+	b.WriteString("gateway_route_attempts_count ")
+	b.WriteString(strconv.FormatInt(s.AttemptCount, 10))
+	b.WriteByte('\n')
+}
+
+func writeLabeled(b *strings.Builder, name, help, label string, series map[string]int64) {
+	b.WriteString("# HELP ")
+	b.WriteString(name)
+	b.WriteByte(' ')
+	b.WriteString(help)
+	b.WriteByte('\n')
+	b.WriteString("# TYPE ")
+	b.WriteString(name)
+	b.WriteString(" counter\n")
+	keys := make([]string, 0, len(series))
+	for k := range series {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		b.WriteString(name)
+		b.WriteString("{")
+		b.WriteString(label)
+		b.WriteString("=\"")
+		b.WriteString(promEscape(k))
+		b.WriteString("\"} ")
+		b.WriteString(strconv.FormatInt(series[k], 10))
+		b.WriteByte('\n')
+	}
 }
 
 func writeCacheCounters(b *strings.Builder, c CacheSnapshot) {

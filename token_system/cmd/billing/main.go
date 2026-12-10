@@ -120,7 +120,7 @@ func main() {
 	}
 
 	var rdb *redis.Client
-	if client, err := tokenstore.TryRedis(cfg.RedisAddr); err != nil {
+	if client, err := tokenstore.TryRedisAuth(cfg.RedisAddr, cfg.RedisPassword); err != nil {
 		log.Printf("billing redis unavailable (%v); sweeper will recycle by expire_at only", err)
 	} else {
 		rdb = client

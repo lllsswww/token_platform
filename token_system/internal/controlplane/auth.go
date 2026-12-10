@@ -48,6 +48,15 @@ func (s *Server) publicOrigin(c *gin.Context) string {
 	return scheme + "://" + host
 }
 
+// logoutOrigin is where the browser returns after a federated logout: the host
+// it signed out on when that is the portal or the console, otherwise PublicBase.
+func (s *Server) logoutOrigin(c *gin.Context) string {
+	if origin, ok := s.hostOrigin(c); ok {
+		return origin
+	}
+	return s.publicOrigin(c)
+}
+
 func (s *Server) authMethods(c *gin.Context) {
 	out := auth.Methods{LocalEnabled: true, Items: []auth.IdPPublic{}}
 	if sso := s.asSSO(); sso != nil {
@@ -143,7 +152,8 @@ func (s *Server) ssoCallback(c *gin.Context) {
 		c.Redirect(http.StatusFound, auth.WithLoginError(failTo, "sso"))
 		return
 	}
-	if !auth.AllowsEntry(entryFromLoginFail(failTo), ident) {
+	ssoEntry := entryFromLoginFail(failTo)
+	if !s.entryAllowedForHost(c, ssoEntry) || !auth.AllowsEntry(ssoEntry, ident) {
 		c.Redirect(http.StatusFound, auth.WithLoginError(failTo, "wrong_entry"))
 		return
 	}
@@ -171,6 +181,12 @@ func (s *Server) login(c *gin.Context) {
 	var in loginBody
 	if err := c.ShouldBindJSON(&in); err != nil {
 		fail(c, http.StatusBadRequest, "invalid json")
+		return
+	}
+	// The host check runs before any credential is looked at, so a platform
+	// password typed into the portal never reaches the account check.
+	if entry := strings.ToLower(strings.TrimSpace(in.Entry)); (entry == "console" || entry == "portal") && !s.entryAllowedForHost(c, entry) {
+		failCode(c, http.StatusForbidden, "wrong entry", "WRONG_ENTRY")
 		return
 	}
 	method := strings.ToLower(strings.TrimSpace(in.Method))
@@ -252,7 +268,7 @@ func (s *Server) logout(c *gin.Context) {
 	s.clearSessionCookie(c)
 	if userID > 0 {
 		if sso := s.asSSO(); sso != nil {
-			dest := s.publicOrigin(c) + "/login"
+			dest := s.logoutOrigin(c) + s.loginLandingPath(c)
 			if url, err := sso.LogoutURL(c.Request.Context(), userID, dest); err == nil && url != "" {
 				c.JSON(http.StatusOK, gin.H{"idp_logout_url": url})
 				return

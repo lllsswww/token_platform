@@ -19,6 +19,9 @@ type Snapshot struct {
 	ValidatePolicies []ValidatePolicy         `json:"validate_policies,omitempty"`
 	SafetyRules      []SafetyRule             `json:"safety_rules,omitempty"`
 	SafetyWords      []SafetyWord             `json:"safety_words,omitempty"`
+	// RoutePolicies tighten failover, sticky routing, and the exact response cache.
+	// Empty means the process environment variables still apply.
+	RoutePolicies []RoutePolicy `json:"route_policies,omitempty"`
 }
 
 // TenantScope is written after provisioning. Empty Models means no extra restriction.
@@ -106,6 +109,17 @@ type ChannelMeta struct {
 	CredentialRef   string          `json:"credential_ref,omitempty"`
 	Credential      string          `json:"-"`
 	CredentialError string          `json:"-"`
+	// Slots are extra sealed credentials. Slot 0 is CredentialRef and is not repeated here.
+	// The list is empty unless channel key rotation is on.
+	Slots []CredentialSlot `json:"slots,omitempty"`
+}
+
+// CredentialSlot is one extra sealed key on a channel. Plaintext stays in gateway memory.
+type CredentialSlot struct {
+	Slot            int    `json:"slot"`
+	CredentialRef   string `json:"credential_ref,omitempty"`
+	Credential      string `json:"-"`
+	CredentialError string `json:"-"`
 }
 
 // RouteTarget is one enabled mapping row joined with its channel.
@@ -125,6 +139,20 @@ type RouteTarget struct {
 	BreakerPolicy json.RawMessage   `json:"breaker_policy,omitempty"`
 	TenantID      int64             `json:"tenant_id,omitempty"`
 	CostCoef      *float64          `json:"cost_coef,omitempty"`
+	// Priority is the failover group. Empty is 0. Higher numbers are tried first,
+	// and only when the process allows more than one attempt. It is not the rate-limit priority.
+	Priority int `json:"priority,omitempty"`
+}
+
+// RoutePolicy is one enabled row that can only tighten gateway behavior.
+// A nil attempt count or an empty sticky/cache string means that field is inherited.
+type RoutePolicy struct {
+	Scope            string `json:"scope"`
+	TenantID         int64  `json:"tenant_id,omitempty"`
+	PublicModel      string `json:"public_model,omitempty"`
+	FailoverAttempts *int   `json:"failover_attempts,omitempty"`
+	Sticky           string `json:"sticky,omitempty"`
+	Cache            string `json:"cache,omitempty"`
 }
 
 func (s *Snapshot) Enabled(publicModel string) []RouteTarget {
@@ -301,5 +329,6 @@ func Empty() Snapshot {
 		ValidatePolicies: []ValidatePolicy{},
 		SafetyRules:      []SafetyRule{},
 		SafetyWords:      []SafetyWord{},
+		RoutePolicies:    []RoutePolicy{},
 	}
 }

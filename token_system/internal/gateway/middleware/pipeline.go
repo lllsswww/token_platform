@@ -161,6 +161,38 @@ func buildSpans(c *gin.Context, status int, latency int64, gate, channel string)
 	add("route", "route", 0)
 	add("freeze", "freeze", 0)
 	add("forward", "forward", 0)
+	for _, sp := range gwctx.RouteSpans(c) {
+		attr := map[string]string{
+			"attempt":    strconv.Itoa(sp.Attempt),
+			"channel_id": strconv.FormatInt(sp.ChannelID, 10),
+			"priority":   strconv.Itoa(sp.Priority),
+			"status":     strconv.Itoa(sp.Status),
+			"result":     sp.Result,
+		}
+		if sp.CacheBypass != "" {
+			attr["cache_bypass"] = sp.CacheBypass
+		}
+		sst := "ok"
+		if sp.Status >= 400 || sp.Status == 0 && sp.Result != "sticky_hit" && sp.Result != "sticky_miss" && sp.Result != "selected" {
+			if sp.Result == "failed_over" || sp.Result == "skipped_unhealthy" || sp.Result == "skipped_open" || sp.Result == "skipped_credential" || sp.Result == "sticky_break" || sp.Status >= 400 {
+				sst = "error"
+			}
+		}
+		if sp.Result == "committed" && sp.Status >= 400 {
+			sst = "error"
+		}
+		at := sp.At
+		if at.IsZero() {
+			at = start
+		}
+		spans = append(spans, observe.Span{
+			Name:       "route_attempt",
+			At:         at.UTC().Format(time.RFC3339Nano),
+			DurationMS: sp.Duration.Milliseconds(),
+			Status:     sst,
+			Attrs:      attr,
+		})
+	}
 	return spans
 }
 
@@ -526,15 +558,27 @@ func degradeTargetOK(snap *snapshot.Snapshot, model string, tenantID, tokenID in
 }
 
 func Route(h *holder.Holder, picker routepicker.Picker) gin.HandlerFunc {
+	return RouteWith(h, picker, RouteOptions{})
+}
+
+// RouteOptions is the process-level gateway route policy. Zero values keep one attempt and no sticky route.
+type RouteOptions struct {
+	MaxAttempts int
+	Budget      time.Duration
+	Sticky      string
+	StickyTTL   time.Duration
+	KV          routing.StringKV
+	Cache       string
+}
+
+func RouteWith(h *holder.Holder, picker routepicker.Picker, opt RouteOptions) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		gwctx.SetGate(c, "route")
-		// A cache hit replays a stored body. It does not pick a channel or take an in-flight slot.
 		if _, ok := gwctx.ReplayOf(c); ok {
 			gwctx.Mark(c, "route")
 			c.Next()
 			return
 		}
-		// Degrade picks another public model here. The picker only reads that model's mapping.
 		model := gwctx.PublicModel(c)
 		if alt := strings.TrimSpace(gwctx.DegradedTo(c)); alt != "" {
 			model = alt
@@ -543,14 +587,64 @@ func Route(h *holder.Holder, picker routepicker.Picker) gin.HandlerFunc {
 				return
 			}
 		}
+		gwctx.SetExecModel(c, model)
+		attempts := opt.MaxAttempts
+		if attempts < 1 {
+			attempts = 1
+		}
+		if attempts > 3 {
+			attempts = 3
+		}
+		snap := (*snapshot.Snapshot)(nil)
+		if h != nil {
+			snap = h.Get()
+		}
+		proc := routing.ProcessPolicy{Attempts: attempts, Sticky: opt.Sticky, Cache: opt.Cache}
+		eff := routing.ResolvePolicy(nil, gwctx.TenantID(c), model, proc)
+		if snap != nil {
+			eff = routing.ResolvePolicy(snap.RoutePolicies, gwctx.TenantID(c), model, proc)
+		}
+		loop := eff.Attempts > 1 && routing.FailoverPath(c.Request.URL.Path) && gwctx.ResponseCacheRole(c) != gwctx.RoleCoalesce
+		if loop {
+			if rp, ok := picker.(*routing.Picker); ok && rp != nil && snap != nil {
+				visible := snap.Visible(model, gwctx.TenantID(c))
+				if len(visible) == 0 {
+					httperr.ModelNotFound(c, gwctx.RequestID(c))
+					return
+				}
+				healthy := 0
+				for _, t := range visible {
+					reason := rp.Classify(c.Request.Context(), t)
+					if reason == "" {
+						healthy++
+						continue
+					}
+					gwctx.AddRouteSpan(c, gwctx.RouteSpan{
+						Attempt: 0, ChannelID: t.ChannelID, Priority: t.Priority, Result: reason,
+						CacheBypass: gwctx.CacheBypass(c), At: time.Now(),
+					})
+				}
+				if healthy == 0 {
+					httperr.ServiceUnavailable(c, gwctx.RequestID(c))
+					return
+				}
+			}
+			gwctx.SetFailoverLoop(c, true)
+			gwctx.Mark(c, "route")
+			c.Next()
+			return
+		}
 		ctx, reserved := routing.WithReserve(routing.WithTenantID(c.Request.Context(), gwctx.TenantID(c)))
-		target, err := picker.Pick(ctx, h.Get(), model)
-		if err != nil {
+		target, stickyKey, stickyOn := pickWithSticky(c, ctx, picker, snap, model, opt, eff)
+		var err error
+		if target.ChannelID == 0 && target.BaseURL == "" {
+			target, err = picker.Pick(ctx, snap, model)
+		}
+		if err != nil || (target.ChannelID == 0 && target.BaseURL == "") {
 			if routing.IsNoHealthy(err) {
 				httperr.ServiceUnavailable(c, gwctx.RequestID(c))
 				return
 			}
-			// Mapping absence is Validate's job (404). Do not emit 503 here.
 			httperr.ModelNotFound(c, gwctx.RequestID(c))
 			return
 		}
@@ -563,22 +657,83 @@ func Route(h *holder.Holder, picker routepicker.Picker) gin.HandlerFunc {
 		c.Header("X-Target-Channel", strconv.FormatInt(target.ChannelID, 10))
 		gwctx.Mark(c, "route")
 		c.Next()
-		// Coalesced waiters replay another request's upstream call and must not move this channel's breaker.
+		gwctx.AddRouteSpan(c, gwctx.RouteSpan{
+			Attempt: 1, ChannelID: target.ChannelID, Priority: target.Priority,
+			Status: c.Writer.Status(), Result: "committed",
+			CacheBypass: gwctx.CacheBypass(c), At: time.Now(),
+		})
 		if gwctx.ResponseCacheRole(c) == gwctx.RoleCoalesce {
 			return
 		}
 		if obs, ok := picker.(routepicker.Observer); ok {
 			obs.Observe(context.Background(), target, c.Writer.Status())
 		}
+		if stickyOn && stickyKey != "" && c.Writer.Status() >= 200 && c.Writer.Status() < 300 && opt.KV != nil {
+			ttl := opt.StickyTTL
+			if ttl <= 0 {
+				ttl = 10 * time.Minute
+			}
+			_ = opt.KV.Set(context.Background(), stickyKey, strconv.FormatInt(target.ChannelID, 10), ttl)
+		}
 	}
+}
+
+// pickWithSticky returns a sticky channel when it is still healthy.
+// A zero target means the caller should use the ordinary picker.
+func pickWithSticky(c *gin.Context, ctx context.Context, picker routepicker.Picker, snap *snapshot.Snapshot, model string, opt RouteOptions, eff routing.EffectivePolicy) (snapshot.RouteTarget, string, bool) {
+	if eff.Sticky != "user" || !routing.FailoverPath(c.Request.URL.Path) || opt.KV == nil || snap == nil {
+		return snapshot.RouteTarget{}, "", false
+	}
+	user, ok := routing.StickyUser(c.GetHeader("Content-Type"), gwctx.RawBody(c))
+	if !ok {
+		return snapshot.RouteTarget{}, "", false
+	}
+	key := routing.StickyKey(gwctx.TenantID(c), gwctx.TokenID(c), model, user)
+	rp, isPicker := picker.(*routing.Picker)
+	val, err := opt.KV.Get(c.Request.Context(), key)
+	if err != nil {
+		if errors.Is(err, routing.ErrNotFound) {
+			gwctx.AddRouteSpan(c, gwctx.RouteSpan{Result: "sticky_miss", CacheBypass: gwctx.CacheBypass(c), At: time.Now()})
+		}
+		return snapshot.RouteTarget{}, key, true
+	}
+	id, conv := strconv.ParseInt(strings.TrimSpace(val), 10, 64)
+	if conv != nil || id <= 0 {
+		_ = opt.KV.Del(c.Request.Context(), key)
+		gwctx.AddRouteSpan(c, gwctx.RouteSpan{Result: "sticky_break", CacheBypass: gwctx.CacheBypass(c), At: time.Now()})
+		return snapshot.RouteTarget{}, key, true
+	}
+	var found snapshot.RouteTarget
+	seen := false
+	for _, t := range snap.Visible(model, gwctx.TenantID(c)) {
+		if t.ChannelID == id {
+			found = t
+			seen = true
+			break
+		}
+	}
+	if !seen || (isPicker && rp.Classify(ctx, found) != "") {
+		_ = opt.KV.Del(c.Request.Context(), key)
+		gwctx.AddRouteSpan(c, gwctx.RouteSpan{ChannelID: id, Result: "sticky_break", CacheBypass: gwctx.CacheBypass(c), At: time.Now()})
+		return snapshot.RouteTarget{}, key, true
+	}
+	if isPicker && rp.Book != nil {
+		rp.Book.Enter(ctx, found.ChannelID)
+		routing.NoteReserved(ctx, found.ChannelID)
+	}
+	gwctx.AddRouteSpan(c, gwctx.RouteSpan{
+		Attempt: 1, ChannelID: found.ChannelID, Priority: found.Priority, Result: "sticky_hit",
+		CacheBypass: gwctx.CacheBypass(c), At: time.Now(),
+	})
+	return found, key, true
 }
 
 func CORS() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		c.Header("Access-Control-Allow-Origin", "*")
-		c.Header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Request-Id, X-Parent-Request-Id, X-Internal-Key, X-Tenant-Id")
+		c.Header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Request-Id, X-Tenant-Id")
 		c.Header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-		c.Header("Access-Control-Expose-Headers", "X-Request-Id, X-Target-Channel, Retry-After, X-Gateway-Latency, X-Response-Cache")
+		c.Header("Access-Control-Expose-Headers", "X-Request-Id, X-Target-Channel, X-Route-Attempts, Retry-After, X-Gateway-Latency, X-Response-Cache")
 		if c.Request.Method == http.MethodOptions {
 			c.AbortWithStatus(http.StatusNoContent)
 			return

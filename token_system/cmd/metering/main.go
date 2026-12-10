@@ -44,7 +44,7 @@ func main() {
 	}
 
 	var rdb *redis.Client
-	if client, err := tokenstore.TryRedis(cfg.RedisAddr); err != nil {
+	if client, err := tokenstore.TryRedisAuth(cfg.RedisAddr, cfg.RedisPassword); err != nil {
 		log.Printf("metering redis unavailable (%v); DB unique key still dedups", err)
 	} else {
 		rdb = client

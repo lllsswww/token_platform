@@ -172,7 +172,9 @@ func (s *Store) SnapshotVersion() (string, error) {
 				IFNULL((SELECT ROUND(UNIX_TIMESTAMP(MAX(updated_at))*1000) FROM safety_rule), 0),
 				IFNULL((SELECT ROUND(UNIX_TIMESTAMP(MAX(updated_at))*1000) FROM token), 0),
 				IFNULL((SELECT ROUND(UNIX_TIMESTAMP(MAX(updated_at))*1000) FROM resource_instance), 0),
-				IFNULL((SELECT ROUND(UNIX_TIMESTAMP(MAX(updated_at))*1000) FROM provisioning_job), 0)
+				IFNULL((SELECT ROUND(UNIX_TIMESTAMP(MAX(updated_at))*1000) FROM provisioning_job), 0),
+				IFNULL((SELECT ROUND(UNIX_TIMESTAMP(MAX(updated_at))*1000) FROM gateway_route_policy), 0),
+				IFNULL((SELECT ROUND(UNIX_TIMESTAMP(MAX(updated_at))*1000) FROM channel_credential), 0)
 			) AS CHAR),
 			':',
 			(SELECT COUNT(*) FROM channel),
@@ -195,7 +197,11 @@ func (s *Store) SnapshotVersion() (string, error) {
 			':',
 			(SELECT COUNT(*) FROM resource_instance),
 			':',
-			(SELECT COUNT(*) FROM provisioning_job)
+			(SELECT COUNT(*) FROM provisioning_job),
+			':',
+			(SELECT COUNT(*) FROM gateway_route_policy),
+			':',
+			(SELECT COUNT(*) FROM channel_credential)
 		)`).Scan(&ver)
 	if err != nil {
 		return "0", err

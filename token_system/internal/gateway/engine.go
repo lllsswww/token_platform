@@ -19,7 +19,9 @@ import (
 	"token_system/internal/gateway/respcache"
 	"token_system/internal/gateway/routepicker"
 	"token_system/internal/observe"
+	"token_system/internal/routing"
 	"token_system/internal/safety"
+	"token_system/internal/snapshot"
 	"token_system/internal/tokenstore"
 	"token_system/internal/usage"
 
@@ -51,6 +53,13 @@ type Deps struct {
 	DenyPending    bool
 	Media          *media.Handler
 	ResponseCache  *respcache.Cache
+	// FailoverAttempts is 1, 2, or 3. Zero means 1, the single-attempt path.
+	FailoverAttempts int
+	FailoverBudget   time.Duration
+	StickyRoute      string
+	StickyTTL        time.Duration
+	KeyRotation      bool
+	RouteKV          routing.StringKV
 }
 
 func NewEngine(h *holder.Holder, picker routepicker.Picker, fwd *forward.Forwarder, tokens tokenstore.Store, touch tokenstore.Toucher, stack *admission.Stack) *gin.Engine {
@@ -107,9 +116,32 @@ func New(d Deps) *gin.Engine {
 	if d.Media == nil {
 		d.Media = &media.Handler{}
 	}
+	cacheMode := "off"
+	if d.ResponseCache != nil && d.ResponseCache.Exact() {
+		cacheMode = "exact"
+	}
+	attempts := d.FailoverAttempts
+	if attempts < 1 {
+		attempts = 1
+	}
 	if d.Forward != nil {
 		d.Forward.Metrics = d.Metrics
 		d.Forward.ResponseCache = d.ResponseCache
+		picker := (*routing.Picker)(nil)
+		if rp, ok := d.Picker.(*routing.Picker); ok {
+			picker = rp
+		}
+		d.Forward.Loop = &forward.Loop{
+			MaxAttempts:  attempts,
+			Budget:       d.FailoverBudget,
+			Sticky:       d.StickyRoute,
+			StickyTTL:    d.StickyTTL,
+			KeyRotation:  d.KeyRotation,
+			KV:           d.RouteKV,
+			Picker:       picker,
+			Snap:         func() *snapshot.Snapshot { return d.Holder.Get() },
+			ProcessCache: cacheMode,
+		}
 		d.Media.OnComplete = d.Forward.OnComplete
 		if d.Media.HTTP == nil {
 			d.Media.HTTP = d.Forward.Client
@@ -122,6 +154,14 @@ func New(d Deps) *gin.Engine {
 			}
 		}
 	}
+	routeOpt := middleware.RouteOptions{
+		MaxAttempts: attempts,
+		Budget:      d.FailoverBudget,
+		Sticky:      d.StickyRoute,
+		StickyTTL:   d.StickyTTL,
+		KV:          d.RouteKV,
+		Cache:       cacheMode,
+	}
 	v1 := r.Group("/v1")
 	v1.Use(middleware.RequestID(), middleware.AuthOpts(d.Tokens, d.Touch, authOpts))
 	{
@@ -131,8 +171,10 @@ func New(d Deps) *gin.Engine {
 			middleware.Quota(d.Holder, d.Stack),
 			middleware.Validate(d.Holder),
 			middleware.ContentInput(d.Holder, guard),
-			middleware.ResponseCache(d.Holder, d.ResponseCache),
-			middleware.Route(d.Holder, d.Picker),
+			middleware.ResponseCacheWith(d.Holder, d.ResponseCache, routing.ProcessPolicy{
+				Attempts: attempts, Sticky: d.StickyRoute, Cache: cacheMode,
+			}),
+			middleware.RouteWith(d.Holder, d.Picker, routeOpt),
 			middleware.Freeze(d.Billing, d.Redis, d.HoldTTL, d.Heartbeat),
 			middleware.ContentOutput(d.Holder, guard),
 			d.Forward.Handle,
@@ -145,7 +187,7 @@ func New(d Deps) *gin.Engine {
 			middleware.Quota(d.Holder, d.Stack),
 			middleware.Validate(d.Holder),
 			middleware.ContentInput(d.Holder, guard),
-			middleware.Route(d.Holder, d.Picker),
+			middleware.RouteWith(d.Holder, d.Picker, routeOpt),
 		}
 		v1.POST("/images/generations", append(append(pre,
 			middleware.Freeze(d.Billing, d.Redis, d.HoldTTL, d.Heartbeat),

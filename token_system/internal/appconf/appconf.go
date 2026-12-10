@@ -11,16 +11,28 @@ import (
 	"token_system/internal/routing"
 )
 
+// DefaultAIInternalKey is the development value used when AI_INTERNAL_KEY is not
+// set. It is public in the repository; any deployment reachable by others must
+// override it (deploy/install.sh generates a random one).
+const DefaultAIInternalKey = "phase11-internal-dev-key"
+
 type Conf struct {
-	MySQLDSN                   string
-	ControlPlaneAddr           string
-	GatewayAddr                string
-	SnapshotURL                string
-	SnapshotPoll               time.Duration
-	LocalSecretKey             string
-	UpstreamTimeout            time.Duration
-	WebDist                    string
-	RedisAddr                  string
+	MySQLDSN         string
+	ControlPlaneAddr string
+	GatewayAddr      string
+	SnapshotURL      string
+	SnapshotPoll     time.Duration
+	LocalSecretKey   string
+	UpstreamTimeout  time.Duration
+	WebDist          string
+	RedisAddr        string
+	// RedisPassword is sent as AUTH when non-empty. Empty keeps the passwordless connection.
+	RedisPassword string
+	// PortalHost and ConsoleHost are the host names of the customer portal and the
+	// operator console (PORTAL_HOST, CONSOLE_HOST). When set, the control plane ties
+	// the login entry to the request Host. Both empty keeps the entry free of the Host.
+	PortalHost                 string
+	ConsoleHost                string
 	TokenCacheTTL              time.Duration
 	TokenRevokedTTL            time.Duration
 	CPInternalURL              string
@@ -140,12 +152,22 @@ type Conf struct {
 	ResponseCacheTTL   time.Duration
 	ResponseCacheEpoch int64
 	ResponseCacheErr   error
+	// Gateway route options. Defaults keep one attempt, no sticky route, and the primary key only.
+	// GatewayRouteErr refuses gateway and control-plane startup when a value cannot be parsed.
+	FailoverMaxAttempts int
+	FailoverTotalBudget time.Duration
+	FailoverBudgetSet   bool
+	StickyRoute         string
+	StickyRouteTTL      time.Duration
+	ChannelKeyRotation  string
+	GatewayRouteErr     error
 }
 
 func Load() Conf {
 	loadDotEnv()
 	snap := env("SNAPSHOT_URL", "http://127.0.0.1:8081/internal/v1/config/snapshot")
 	cacheMode, cacheTTL, cacheEpoch, cacheErr := parseResponseCache()
+	route, routeErr := parseGatewayRoute()
 	return Conf{
 		MySQLDSN:                   env("MYSQL_DSN", "root:token@tcp(127.0.0.1:3306)/token_gw?parseTime=true&charset=utf8mb4&loc=Local&multiStatements=true"),
 		ControlPlaneAddr:           env("CP_HTTP_ADDR", "127.0.0.1:8081"),
@@ -156,6 +178,9 @@ func Load() Conf {
 		UpstreamTimeout:            duration("UPSTREAM_TIMEOUT", 120*time.Second),
 		WebDist:                    env("WEB_DIST", "web/dist"),
 		RedisAddr:                  env("REDIS_ADDR", "127.0.0.1:6379"),
+		RedisPassword:              env("REDIS_PASSWORD", ""),
+		PortalHost:                 strings.TrimSpace(env("PORTAL_HOST", "")),
+		ConsoleHost:                strings.TrimSpace(env("CONSOLE_HOST", "")),
 		TokenCacheTTL:              duration("TOKEN_CACHE_TTL", 24*time.Hour),
 		TokenRevokedTTL:            duration("TOKEN_REVOKED_TTL", 24*time.Hour),
 		CPInternalURL:              env("CP_INTERNAL_URL", originOf(snap)),
@@ -197,7 +222,7 @@ func Load() Conf {
 		ComputeSampleInterval:      duration("COMPUTE_SAMPLE_INTERVAL", time.Minute),
 		AIHTTPAddr:                 env("AI_HTTP_ADDR", "127.0.0.1:8085"),
 		AIGatewayURL:               env("AI_GATEWAY_URL", "http://127.0.0.1:8080"),
-		AIInternalKey:              env("AI_INTERNAL_KEY", "phase11-internal-dev-key"),
+		AIInternalKey:              env("AI_INTERNAL_KEY", DefaultAIInternalKey),
 		AIChatModel:                env("AI_CHAT_MODEL", "demo-gpu"),
 		AIDefaultMaxSteps:          intEnv("AI_DEFAULT_MAX_STEPS", 20),
 		ObjectStore:                oneOf(env("OBJECT_STORE", "fs"), "fs", "minio"),
@@ -253,7 +278,79 @@ func Load() Conf {
 		ResponseCacheTTL:           cacheTTL,
 		ResponseCacheEpoch:         cacheEpoch,
 		ResponseCacheErr:           cacheErr,
+		FailoverMaxAttempts:        route.attempts,
+		FailoverTotalBudget:        route.budget,
+		FailoverBudgetSet:          route.budgetSet,
+		StickyRoute:                route.sticky,
+		StickyRouteTTL:             route.stickyTTL,
+		ChannelKeyRotation:         route.rotation,
+		GatewayRouteErr:            routeErr,
 	}
+}
+
+type gatewayRouteParsed struct {
+	attempts  int
+	budget    time.Duration
+	budgetSet bool
+	sticky    string
+	stickyTTL time.Duration
+	rotation  string
+}
+
+// parseGatewayRoute reads the failover, sticky, and key-rotation switches.
+// Empty values keep the previous single-attempt behavior. An unparsable value refuses startup.
+// A duration that parses but sits outside its range is clamped.
+func parseGatewayRoute() (gatewayRouteParsed, error) {
+	out := gatewayRouteParsed{attempts: 1, sticky: "off", stickyTTL: 10 * time.Minute, rotation: "off"}
+	if raw := strings.TrimSpace(os.Getenv("FAILOVER_MAX_ATTEMPTS")); raw != "" {
+		switch raw {
+		case "1", "2", "3":
+			out.attempts = int(raw[0] - '0')
+		default:
+			return out, fmt.Errorf("FAILOVER_MAX_ATTEMPTS 只能是 1、2 或 3，当前是 %q", raw)
+		}
+	}
+	if raw := strings.TrimSpace(os.Getenv("FAILOVER_TOTAL_BUDGET")); raw != "" {
+		d, err := time.ParseDuration(raw)
+		if err != nil {
+			return out, fmt.Errorf("FAILOVER_TOTAL_BUDGET 无法解析 %q，请使用 Go 时长，例如 30s", raw)
+		}
+		if d < time.Second {
+			d = time.Second
+		}
+		out.budget = d
+		out.budgetSet = true
+	}
+	if raw := strings.TrimSpace(os.Getenv("STICKY_ROUTE")); raw != "" {
+		switch raw {
+		case "off", "user":
+			out.sticky = raw
+		default:
+			return out, fmt.Errorf("STICKY_ROUTE 只能是 off 或 user，当前是 %q", raw)
+		}
+	}
+	if raw := strings.TrimSpace(os.Getenv("STICKY_ROUTE_TTL")); raw != "" {
+		d, err := time.ParseDuration(raw)
+		if err != nil {
+			return out, fmt.Errorf("STICKY_ROUTE_TTL 无法解析 %q，请使用 Go 时长，例如 10m", raw)
+		}
+		if d < time.Second {
+			d = time.Second
+		}
+		if d > 24*time.Hour {
+			d = 24 * time.Hour
+		}
+		out.stickyTTL = d
+	}
+	if raw := strings.TrimSpace(os.Getenv("CHANNEL_KEY_ROTATION")); raw != "" {
+		switch raw {
+		case "off", "on":
+			out.rotation = raw
+		default:
+			return out, fmt.Errorf("CHANNEL_KEY_ROTATION 只能是 off 或 on，当前是 %q", raw)
+		}
+	}
+	return out, nil
 }
 
 // parseResponseCache reads RESPONSE_CACHE, RESPONSE_CACHE_TTL and RESPONSE_CACHE_EPOCH.

@@ -3,7 +3,7 @@
     <div class="toolbar">
       <label>
         状态
-        <select v-model="status" @change="refresh">
+        <select v-model="status" @change="reload">
           <option value="">全部</option>
           <option value="pending">待发送</option>
           <option value="sending">发送中</option>
@@ -14,7 +14,7 @@
       </label>
       <label>
         渠道
-        <select v-model="channel" @change="refresh">
+        <select v-model="channel" @change="reload">
           <option value="">全部</option>
           <option value="email">邮件</option>
           <option value="feishu">飞书</option>
@@ -22,7 +22,7 @@
       </label>
       <label>
         事件
-        <select v-model="eventType" @change="refresh">
+        <select v-model="eventType" @change="reload">
           <option value="">全部</option>
           <option v-for="opt in eventOptions" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
         </select>
@@ -39,8 +39,10 @@
         租户
         <input v-model="tenantId" type="number" min="1" placeholder="全部" />
       </label>
-      <button class="btn secondary btn-sm" type="button" :disabled="loading" @click="refresh">刷新</button>
+      <button class="btn secondary btn-sm" type="button" :disabled="loading" @click="reload">刷新</button>
       <span class="muted">{{ items.length }} 条</span>
+      <button class="btn secondary btn-sm" type="button" :disabled="loading || !stack.length" @click="prev">上一页</button>
+      <button class="btn secondary btn-sm" type="button" :disabled="loading || !hasMore" @click="next">下一页</button>
     </div>
     <div v-if="error" class="alert err">{{ error }}</div>
     <table class="data">
@@ -89,6 +91,9 @@ const eventType = ref('')
 const fromLocal = ref('')
 const toLocal = ref('')
 const tenantId = ref('')
+const beforeId = ref(0)
+const stack = ref([])
+const hasMore = ref(false)
 const portal = computed(() => session.data_scope?.type === 'tenant')
 
 function formatTime(iso) {
@@ -113,6 +118,11 @@ function badge(s) {
   return 'off'
 }
 
+function resetPage() {
+  beforeId.value = 0
+  stack.value = []
+}
+
 async function refresh() {
   loading.value = true
   error.value = ''
@@ -126,13 +136,35 @@ async function refresh() {
     if (from) q.set('from', from)
     if (to) q.set('to', to)
     if (!portal.value && tenantId.value) q.set('tenant_id', tenantId.value)
+    if (beforeId.value) q.set('before_id', String(beforeId.value))
     const data = await api.listNotificationDeliveries(q.toString())
     items.value = data.items || []
+    hasMore.value = !!data.has_more
   } catch (e) {
     error.value = e.message
   } finally {
     loading.value = false
   }
+}
+
+function reload() {
+  resetPage()
+  refresh()
+}
+
+function next() {
+  if (!hasMore.value || !items.value.length) return
+  stack.value = [...stack.value, beforeId.value]
+  beforeId.value = items.value[items.value.length - 1].id
+  refresh()
+}
+
+function prev() {
+  if (!stack.value.length) return
+  const copy = stack.value.slice()
+  beforeId.value = copy.pop() || 0
+  stack.value = copy
+  refresh()
 }
 
 onMounted(refresh)

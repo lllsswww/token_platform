@@ -43,6 +43,13 @@ type Server struct {
 	Auth       auth.Provider
 	Sessions   auth.SessionStore
 	PublicBase string
+	// PortalHost and ConsoleHost name the customer portal and the operator console
+	// (PORTAL_HOST, CONSOLE_HOST). A login on the portal host only accepts
+	// entry=portal and one on the console host only entry=console. Links built for
+	// a request on either host (federated logout, knowledge-base downloads) stay
+	// on that host. Both empty keeps the previous behavior.
+	PortalHost  string
+	ConsoleHost string
 	// AllowedOrigins is the CORS and write-request origin whitelist
 	// (CP_ALLOWED_ORIGINS). nil means DefaultAllowedOrigins (local Vite dev);
 	// an empty non-nil slice allows no cross-origin caller at all.
@@ -105,6 +112,12 @@ type Server struct {
 	// LiteLLMTimeoutMs is the middleware vendor timeout in milliseconds.
 	// A litellm channel timeout must be greater. 0 only requires a positive channel timeout.
 	LiteLLMTimeoutMs int
+	// FailoverMaxAttempts, StickyRoute, and ResponseCacheMode validate policy rows.
+	// KeyRotation decides whether the snapshot includes extra channel credentials.
+	FailoverMaxAttempts int
+	StickyRoute         string
+	ResponseCacheMode   string
+	KeyRotation         bool
 
 	reauthSwitch reauthSwitch
 
@@ -190,6 +203,10 @@ func (s *Server) Engine() *gin.Engine {
 		priv.POST("/channels/connect", s.requireCap("channel.write"), s.requirePlatformAudience(), s.connectChannel)
 		priv.POST("/channels", s.requireCap("channel.write"), s.requirePlatformAudience(), s.createChannel)
 		priv.GET("/channels/:id", s.requireCap("channel.read"), s.getChannel)
+		priv.GET("/channels/:id/credentials", s.requireCap("channel.read"), s.requirePlatformAudience(), s.listChannelCredentials)
+		priv.POST("/channels/:id/credentials", s.requireCap("channel.write"), s.requirePlatformAudience(), s.createChannelCredential)
+		priv.PUT("/channels/:id/credentials/:slot", s.requireCap("channel.write"), s.requirePlatformAudience(), s.replaceChannelCredential)
+		priv.DELETE("/channels/:id/credentials/:slot", s.requireCap("channel.write"), s.requirePlatformAudience(), s.deleteChannelCredential)
 		priv.PUT("/channels/:id", s.requireCap("channel.write"), s.requirePlatformAudience(), s.updateChannel)
 		priv.DELETE("/channels/:id", s.requireCap("channel.write"), s.requirePlatformAudience(), s.deleteChannel)
 
@@ -198,6 +215,10 @@ func (s *Server) Engine() *gin.Engine {
 		priv.GET("/routes/:id", s.requireCap("route.read"), s.getRoute)
 		priv.PUT("/routes/:id", s.requireAny("route.write", "route.weight.write"), s.requirePlatformAudience(), s.updateRoute)
 		priv.DELETE("/routes/:id", s.requireCap("route.write"), s.requirePlatformAudience(), s.deleteRoute)
+		priv.GET("/route-policies", s.requireCap("route.read"), s.requirePlatformAudience(), s.listRoutePolicies)
+		priv.POST("/route-policies", s.requireCap("route.write"), s.requirePlatformAudience(), s.createRoutePolicy)
+		priv.PUT("/route-policies/:id", s.requireCap("route.write"), s.requirePlatformAudience(), s.updateRoutePolicy)
+		priv.DELETE("/route-policies/:id", s.requireCap("route.write"), s.requirePlatformAudience(), s.deleteRoutePolicy)
 
 		priv.GET("/routing/observe", s.requireCap("channel.health.read"), s.observeRouting)
 
@@ -373,6 +394,10 @@ func (s *Server) Engine() *gin.Engine {
 		priv.GET("/knowledge-bases/:id", s.requireCap("kb.read"), s.getKnowledgeBase)
 		priv.PUT("/knowledge-bases/:id", s.requireCap("kb.write"), s.requireTenantAudience(), s.updateKnowledgeBase)
 		priv.DELETE("/knowledge-bases/:id", s.requireCap("kb.write"), s.requireTenantAudience(), s.deleteKnowledgeBase)
+		priv.GET("/knowledge-bases/:id/prompt-versions", s.requireCap("kb.read"), s.listKBPromptVersions)
+		priv.POST("/knowledge-bases/:id/prompt-versions", s.requireCap("kb.write"), s.requireTenantAudience(), s.publishKBPromptVersion)
+		priv.POST("/knowledge-bases/:id/prompt-versions/:version_id/production", s.requireCap("kb.write"), s.requireTenantAudience(), s.rollbackKBPromptVersion)
+		priv.DELETE("/knowledge-bases/:id/prompt-versions", s.requireCap("kb.write"), s.requireTenantAudience(), s.deleteKBPromptVersions)
 		priv.POST("/knowledge-bases/:id/documents", s.requireCap("kb.write"), s.requireTenantAudience(), s.uploadKBDocument)
 		priv.POST("/kb-documents/:docId/reindex", s.requireCap("kb.write"), s.requireTenantAudience(), s.reindexKBDocument)
 		priv.DELETE("/kb-documents/:docId", s.requireCap("kb.write"), s.requireTenantAudience(), s.deleteKBDocument)
@@ -398,6 +423,10 @@ func (s *Server) Engine() *gin.Engine {
 		priv.GET("/agents/:id", s.requireCap("agent.read"), s.getAgent)
 		priv.PUT("/agents/:id", s.requireCap("agent.write"), s.requireTenantAudience(), s.updateAgent)
 		priv.DELETE("/agents/:id", s.requireCap("agent.write"), s.requireTenantAudience(), s.deleteAgent)
+		priv.GET("/agents/:id/prompt-versions", s.requireCap("agent.read"), s.listAgentPromptVersions)
+		priv.POST("/agents/:id/prompt-versions", s.requireCap("agent.write"), s.requireTenantAudience(), s.publishAgentPromptVersion)
+		priv.POST("/agents/:id/prompt-versions/:version_id/production", s.requireCap("agent.write"), s.requireTenantAudience(), s.rollbackAgentPromptVersion)
+		priv.DELETE("/agents/:id/prompt-versions", s.requireCap("agent.write"), s.requireTenantAudience(), s.deleteAgentPromptVersions)
 
 		priv.GET("/skus", s.requireCap("sku.read"), s.listSKUs)
 		priv.POST("/skus", s.requireCap("sku.write"), s.requirePlatformAudience(), s.createSKU)
@@ -459,6 +488,8 @@ func (s *Server) Engine() *gin.Engine {
 
 		priv.GET("/health", s.requireCap("health.read"), s.getHealth)
 		priv.GET("/traces/:request_id", s.requireCap("trace.read"), s.getTrace)
+		priv.GET("/traces/:request_id/scores", s.requireCap("trace.read"), s.listQualityScores)
+		priv.POST("/traces/:request_id/scores", s.requireCap("trace.read"), s.createQualityScore)
 		priv.GET("/alerts", s.requireCap("alert.read"), s.listAlerts)
 		priv.POST("/alerts/silence", s.requireCap("alert.write"), s.requirePlatformAudience(), s.silenceAlert)
 		priv.GET("/audit", s.requireCap("audit.read"), s.listAudit)
@@ -526,6 +557,7 @@ type routeWrite struct {
 	UpstreamModel   string   `json:"upstream_model"`
 	Status          string   `json:"status"`
 	Weight          int      `json:"weight"`
+	Priority        *int     `json:"priority"`
 	TenantID        *int64   `json:"tenant_id"`
 	CostCoef        *float64 `json:"cost_coef"`
 	CostInputPrice  *string  `json:"cost_input_price"`
@@ -810,6 +842,7 @@ func (s *Server) createRoute(c *gin.Context) {
 		UpstreamModel:   strings.TrimSpace(in.UpstreamModel),
 		Status:          normalizeStatus(in.Status),
 		Weight:          in.Weight,
+		Priority:        routePriority(in, 0),
 		TenantID:        routeTenantID(in),
 		CostCoef:        routeCostCoef(in),
 		CostInputPrice:  routePrice(in.CostInputPrice),
@@ -838,7 +871,8 @@ func (s *Server) updateRoute(c *gin.Context) {
 	if !ok {
 		return
 	}
-	if _, err := s.Store.GetRoute(id); err != nil {
+	existing, err := s.Store.GetRoute(id)
+	if err != nil {
 		notFoundOr500(c, err)
 		return
 	}
@@ -870,13 +904,14 @@ func (s *Server) updateRoute(c *gin.Context) {
 	if s.rejectBadTenant(c, in) {
 		return
 	}
-	err := s.Store.UpdateRoute(store.ModelRoute{
+	err = s.Store.UpdateRoute(store.ModelRoute{
 		ID:              id,
 		PublicModel:     strings.TrimSpace(in.PublicModel),
 		ChannelID:       in.ChannelID,
 		UpstreamModel:   strings.TrimSpace(in.UpstreamModel),
 		Status:          normalizeStatus(in.Status),
 		Weight:          in.Weight,
+		Priority:        routePriority(in, existing.Priority),
 		TenantID:        routeTenantID(in),
 		CostCoef:        routeCostCoef(in),
 		CostInputPrice:  routePrice(in.CostInputPrice),
@@ -952,6 +987,7 @@ func (s *Server) getSnapshot(c *gin.Context) {
 			BreakerPolicy: row.BreakerPolicy,
 			TenantID:      row.TenantID,
 			CostCoef:      row.CostCoef,
+			Priority:      row.Priority,
 		})
 	}
 	chs, err := s.Store.ListChannels()
@@ -975,6 +1011,23 @@ func (s *Server) getSnapshot(c *gin.Context) {
 			CredentialRef: ch.CredentialRef,
 		})
 	}
+	if s.KeyRotation {
+		creds, err := s.Store.ListEnabledChannelCredentials()
+		if err != nil {
+			fail(c, http.StatusInternalServerError, err.Error())
+			return
+		}
+		byChannel := slotsByChannel(creds)
+		for i := range snap.Channels {
+			snap.Channels[i].Slots = byChannel[snap.Channels[i].ID]
+		}
+	}
+	policies, err := s.Store.ListEnabledRoutePolicies()
+	if err != nil {
+		fail(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	snap.RoutePolicies = policiesForSnapshot(policies)
 	for _, p := range rates {
 		snap.RateLimits = append(snap.RateLimits, rateSnapshotRule(p))
 	}
@@ -1175,6 +1228,13 @@ func optionalRoutePrice(raw *string) (*string, error) {
 	}
 	out := d.StringFixed(8)
 	return &out, nil
+}
+
+func routePriority(in routeWrite, fallback int) int {
+	if in.Priority == nil {
+		return fallback
+	}
+	return *in.Priority
 }
 
 func routeTenantID(in routeWrite) int64 {

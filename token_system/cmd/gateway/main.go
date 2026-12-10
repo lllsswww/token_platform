@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -39,6 +40,12 @@ func main() {
 	if cfg.ResponseCacheErr != nil {
 		log.Fatalf("response cache: %v", cfg.ResponseCacheErr)
 	}
+	if cfg.GatewayRouteErr != nil {
+		log.Fatalf("gateway route: %v", cfg.GatewayRouteErr)
+	}
+	if strings.TrimSpace(cfg.AIInternalKey) == appconf.DefaultAIInternalKey {
+		log.Printf("WARNING: AI_INTERNAL_KEY is the built-in development value. Set a random one before exposing /v1 beyond this host.")
+	}
 	resolver, err := secret.NewLocalAES(cfg.LocalSecretKey)
 	if err != nil {
 		log.Fatalf("secret: %v", err)
@@ -47,7 +54,7 @@ func main() {
 	src := tokenstore.NewHTTP(cfg.CPInternalURL)
 	var cache tokenstore.Cache
 	var rdb *redis.Client
-	if client, err := tokenstore.TryRedis(cfg.RedisAddr); err != nil {
+	if client, err := tokenstore.TryRedisAuth(cfg.RedisAddr, cfg.RedisPassword); err != nil {
 		log.Printf("token cache: redis unavailable (%v); lookups go to control plane", err)
 	} else {
 		rdb = client
@@ -159,35 +166,49 @@ func main() {
 	}
 	respCache := respcache.New(cacheKV, cfg.ResponseCacheMode, cfg.ResponseCacheTTL, cfg.ResponseCacheEpoch, metrics)
 	log.Printf("response cache: mode=%s ttl=%s epoch=%d", respCache.Mode, respCache.TTL, respCache.Epoch)
+	var routeKV routing.StringKV
+	if rdb != nil {
+		routeKV = routing.RedisKV{RDB: rdb}
+	}
+	budget := time.Duration(0)
+	if cfg.FailoverBudgetSet {
+		budget = cfg.FailoverTotalBudget
+	}
 
 	mediaHandler := &media.Handler{HTTP: fwd.Client, Objects: openGatewayObjects(cfg)}
 	if tasks != nil {
 		mediaHandler.Tasks = tasks
 	}
 	engine := gateway.New(gateway.Deps{
-		Holder:         h,
-		Media:          mediaHandler,
-		Picker:         picker,
-		Forward:        fwd,
-		Tokens:         tokens,
-		Touch:          tokens,
-		Stack:          stack,
-		Billing:        bill,
-		Redis:          rdb,
-		HoldTTL:        cfg.HoldTTL,
-		Heartbeat:      cfg.HoldHeartbeat,
-		InternalKey:    cfg.AIInternalKey,
-		Parents:        parents,
-		Metrics:        metrics,
-		Tracer:         tracer,
-		Instance:       instance,
-		FailPolicy:     cfg.RedisFailPolicy,
-		Safety:         guard,
-		Blacklist:      tokens,
-		IPBlacklist:    auth.NewHTTPIPBlacklist(cfg.CPInternalURL),
-		ClientIPSource: cfg.TokenClientIPSource,
-		DenyPending:    !cfg.TokenPendingAllowed,
-		ResponseCache:  respCache,
+		Holder:           h,
+		Media:            mediaHandler,
+		Picker:           picker,
+		Forward:          fwd,
+		Tokens:           tokens,
+		Touch:            tokens,
+		Stack:            stack,
+		Billing:          bill,
+		Redis:            rdb,
+		HoldTTL:          cfg.HoldTTL,
+		Heartbeat:        cfg.HoldHeartbeat,
+		InternalKey:      cfg.AIInternalKey,
+		Parents:          parents,
+		Metrics:          metrics,
+		Tracer:           tracer,
+		Instance:         instance,
+		FailPolicy:       cfg.RedisFailPolicy,
+		Safety:           guard,
+		Blacklist:        tokens,
+		IPBlacklist:      auth.NewHTTPIPBlacklist(cfg.CPInternalURL),
+		ClientIPSource:   cfg.TokenClientIPSource,
+		DenyPending:      !cfg.TokenPendingAllowed,
+		ResponseCache:    respCache,
+		FailoverAttempts: cfg.FailoverMaxAttempts,
+		FailoverBudget:   budget,
+		StickyRoute:      cfg.StickyRoute,
+		StickyTTL:        cfg.StickyRouteTTL,
+		KeyRotation:      cfg.ChannelKeyRotation == "on",
+		RouteKV:          routeKV,
 	})
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -215,7 +236,7 @@ func main() {
 		_ = srv.Shutdown(shCtx)
 	}()
 
-	log.Printf("gateway listening on %s instance=%s snapshot=%s tokens=%s selector=%s fail_policy=%s", cfg.GatewayAddr, instance, cfg.SnapshotURL, cfg.CPInternalURL, cfg.RouteSelector, cfg.RedisFailPolicy)
+	log.Printf("gateway listening on %s instance=%s snapshot=%s tokens=%s selector=%s fail_policy=%s failover=%d sticky=%s rotation=%s", cfg.GatewayAddr, instance, cfg.SnapshotURL, cfg.CPInternalURL, cfg.RouteSelector, cfg.RedisFailPolicy, cfg.FailoverMaxAttempts, cfg.StickyRoute, cfg.ChannelKeyRotation)
 	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		log.Fatal(err)
 	}

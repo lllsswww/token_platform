@@ -19,6 +19,10 @@ type Span struct {
 type Tracer struct {
 	RDB *redis.Client
 	TTL time.Duration
+	// Sink receives the same spans written to Redis. Tests use it when Redis is absent.
+	Sink func(requestID string, spans []Span)
+	// stepSink receives normalized AI steps. It does not replace the Redis write.
+	stepSink func(parentID string, steps []Step)
 }
 
 func (t *Tracer) ttl() time.Duration {
@@ -29,7 +33,13 @@ func (t *Tracer) ttl() time.Duration {
 }
 
 func (t *Tracer) Record(ctx context.Context, requestID string, spans []Span) {
-	if t == nil || t.RDB == nil || requestID == "" || len(spans) == 0 {
+	if t == nil || requestID == "" || len(spans) == 0 {
+		return
+	}
+	if t.Sink != nil {
+		t.Sink(requestID, append([]Span(nil), spans...))
+	}
+	if t.RDB == nil {
 		return
 	}
 	c, cancel := context.WithTimeout(ctx, 300*time.Millisecond)

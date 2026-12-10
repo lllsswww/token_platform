@@ -264,7 +264,7 @@ export const registry = [
     path: '/health',
     name: '健康',
     group: '观测与审计',
-    blurb: '错误率、P99、积压、对账、熔断。一屏不超过八个数字。',
+    blurb: '错误率、慢请求耗时、限流次数、积压、对账、熔断。一屏不超过八个数字。',
     caps: ['health.read'],
     menu: true,
   },

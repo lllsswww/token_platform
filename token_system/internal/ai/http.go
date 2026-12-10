@@ -82,6 +82,7 @@ func (a *HTTPAPI) chat(w http.ResponseWriter, r *http.Request) {
 	if parentID == "" {
 		parentID = strings.TrimSpace(r.Header.Get("X-Parent-Request-Id"))
 	}
+	studioID := strings.TrimSpace(r.Header.Get("X-Studio-Conversation-Id"))
 	ctx := r.Context()
 	chatModel := strings.TrimSpace(req.GenerationModel)
 
@@ -95,14 +96,14 @@ func (a *HTTPAPI) chat(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusInternalServerError, "AI_UNAVAILABLE", err.Error(), parentID)
 			return
 		}
-		out, runErr := a.Svc.AnswerRAG(ctx, parentID, tenantID, kb, question, chatModel)
+		out, runErr := a.Svc.AnswerRAG(ctx, parentID, tenantID, kb, question, chatModel, studioID)
 		a.writeChat(w, req.Model, req.Stream, parentID, out.Content, out.Citations, out.Usage, out.Steps, 0, nil, runErr)
 		return
 	}
 
 	agent, err := a.Svc.Store.GetAgentDefByModel(tenantID, req.Model)
 	if err == nil {
-		out, runErr := a.Svc.RunAgent(ctx, parentID, tenantID, agent, question)
+		out, runErr := a.Svc.RunAgent(ctx, parentID, tenantID, agent, question, studioID)
 		a.writeChat(w, req.Model, req.Stream, parentID, out.Content, nil, out.Usage, out.Steps, out.ToolCallCount, out.Trace, runErr)
 		return
 	}
@@ -112,7 +113,7 @@ func (a *HTTPAPI) chat(w http.ResponseWriter, r *http.Request) {
 	}
 	kb, err := a.Svc.Store.GetKnowledgeBaseByModel(tenantID, req.Model)
 	if err == nil {
-		out, runErr := a.Svc.AnswerRAG(ctx, parentID, tenantID, kb, question, chatModel)
+		out, runErr := a.Svc.AnswerRAG(ctx, parentID, tenantID, kb, question, chatModel, studioID)
 		a.writeChat(w, req.Model, req.Stream, parentID, out.Content, out.Citations, out.Usage, out.Steps, 0, nil, runErr)
 		return
 	}

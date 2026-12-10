@@ -46,40 +46,40 @@ func (s *Server) healthSnapshot(ctx context.Context) gin.H {
 	}
 	lag := usage.FetchGroupLag(ctx, s.KafkaBrokers, topic, group)
 
-	metrics := s.Observe.ListMetrics(ctx)
-	var reqs, errs, r429, redisFail int64
-	var qps, errRate float64
-	var p99 int64
-	instances := make([]observe.Snapshot, 0, len(metrics))
-	for _, m := range metrics {
-		instances = append(instances, m)
-		reqs += m.Requests
-		errs += m.Errors
-		r429 += m.Status429
-		redisFail += m.RedisFail
-		qps += m.QPS
-		if m.P99MS > p99 {
-			p99 = m.P99MS
-		}
-	}
-	if reqs > 0 {
-		errRate = float64(errs) / float64(reqs)
-	}
+	metrics, metricsErr := s.Observe.ListMetrics(ctx)
+	roll := rollupGatewayMetrics(metrics, metricsErr == nil)
 
 	openBreakers := 0
+	breakersOK := true
 	if s.Routing != nil {
-		chs, err := s.Store.ListChannels()
-		if err == nil {
-			for _, ch := range chs {
-				br := s.Routing.BreakerOf(ctx, ch.ID)
-				if br.State == routing.BreakerOpen {
-					openBreakers++
+		breakersOK = false
+		if s.Store != nil {
+			chs, err := s.Store.ListChannels()
+			if err == nil {
+				breakersOK = true
+				for _, ch := range chs {
+					br := s.Routing.BreakerOf(ctx, ch.ID)
+					if br.State == routing.BreakerOpen {
+						openBreakers++
+					}
 				}
 			}
 		}
 	}
-	mismatched, _ := s.Store.CountMismatchedBills()
-	gpuUsed, gpuCap, _ := s.Store.GPUUtilization()
+	reconOK := false
+	mismatched := 0
+	gpuOK := false
+	gpuUsed, gpuCap := 0, 0
+	if mysqlOK && s.Store != nil {
+		if n, err := s.Store.CountMismatchedBills(); err == nil {
+			reconOK = true
+			mismatched = n
+		}
+		if used, cap, err := s.Store.GPUUtilization(); err == nil {
+			gpuOK = true
+			gpuUsed, gpuCap = used, cap
+		}
+	}
 	gpuPct := 0.0
 	if gpuCap > 0 {
 		gpuPct = float64(gpuUsed) / float64(gpuCap)
@@ -90,28 +90,35 @@ func (s *Server) healthSnapshot(ctx context.Context) gin.H {
 	}
 
 	return gin.H{
-		"error_rate":         errRate,
-		"p99_ms":             p99,
-		"qps":                qps,
+		"error_rate":         roll.ErrorRate,
+		"p99_ms":             roll.P99,
+		"qps":                roll.QPS,
 		"lag":                lag.Lag,
 		"kafka_ok":           lag.Available,
 		"kafka_configured":   len(s.KafkaBrokers) > 0,
 		"kafka_error":        lag.Error,
 		"recon_mismatch":     mismatched,
+		"recon_ok":           reconOK,
 		"open_breakers":      openBreakers,
-		"status_429":         r429,
-		"redis_fail":         redisFail,
+		"breakers_ok":        breakersOK,
+		"status_429":         roll.Status429,
+		"redis_fail":         roll.RedisFail,
 		"gpu_used":           gpuUsed,
 		"gpu_capacity":       gpuCap,
 		"gpu_util":           gpuPct,
+		"gpu_ok":             gpuOK,
 		"capacity_alert_pct": s.alertThresholds().CapacityPct,
 		"mysql_ok":           mysqlOK,
 		"redis_ok":           redisOK,
 		"fail_policy":        s.FailPolicy,
-		"instances":          instances,
+		"metrics_ok":         roll.MetricsOK,
+		"window_ok":          roll.WindowOK,
+		"window_idle":        roll.WindowIdle,
+		"rate_window_sec":    roll.RateWindowSec,
+		"instances":          roll.Instances,
 		"firing":             len(alerts),
 		"snapshot":           s.Observe.Current(ctx),
-		"requests":           reqs,
+		"requests":           roll.Requests,
 	}
 }
 
@@ -122,39 +129,132 @@ func (s *Server) getTrace(c *gin.Context) {
 		return
 	}
 	spans := []observe.Span{}
+	steps := []observe.Step{}
 	if s.Tracer != nil {
 		spans = s.Tracer.Get(c.Request.Context(), rid)
+		steps = s.Tracer.GetSteps(c.Request.Context(), rid)
 	}
 	var usageRow any
+	usageTenant := int64(0)
+	hasUsage := false
 	if row, err := s.Store.GetUsageEvent(rid); err == nil {
 		if s.denyIfOutsideScope(c, row.TenantID) {
 			return
 		}
 		usageRow = toUsageDTO(row)
+		usageTenant = row.TenantID
+		hasUsage = true
 	} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		fail(c, http.StatusInternalServerError, err.Error())
 		return
 	}
+	scopeID, scoped := s.scopeTenantID(c)
+	spans, steps = applyTenantTraceScope(scoped, scopeID, hasUsage, spans, steps)
 	var ledger any
-	if cli := s.billingClient(); cli != nil {
-		q := url.Values{}
-		q.Set("request_id", rid)
-		q.Set("page_size", "20")
-		var out gin.H
-		if err := cli.Get(c.Request.Context(), "/internal/v1/ledger", q, &out); err == nil {
-			ledger = out["items"]
+	if !scoped || hasUsage {
+		tenantFilter := int64(0)
+		if scoped {
+			tenantFilter = scopeID
 		}
+		ledger = s.traceLedger(c, rid, tenantFilter)
 	}
-	if len(spans) == 0 && usageRow == nil {
+	if len(spans) == 0 && usageRow == nil && len(steps) == 0 {
 		fail(c, http.StatusNotFound, "trace not found")
+		return
+	}
+	scores, err := s.visibleScores(c, rid, usageTenant)
+	if err != nil {
+		fail(c, http.StatusInternalServerError, err.Error())
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{
 		"request_id": rid,
 		"spans":      spans,
+		"steps":      steps,
 		"usage":      usageRow,
 		"ledger":     ledger,
+		"scores":     latestScores(scores),
 	})
+}
+
+// applyTenantTraceScope hides gate spans and, via the caller, the ledger when
+// a tenant session has no usage row for this request. Spans do not carry a
+// tenant id, so they are only shown once the usage row has proved ownership.
+func applyTenantTraceScope(scoped bool, scopeID int64, hasUsage bool, spans []observe.Span, steps []observe.Step) ([]observe.Span, []observe.Step) {
+	if !scoped {
+		return spans, steps
+	}
+	if observe.StepTenant(steps) > 0 && observe.StepTenant(steps) != scopeID {
+		steps = []observe.Step{}
+	}
+	if !hasUsage {
+		spans = []observe.Span{}
+	}
+	if spans == nil {
+		spans = []observe.Span{}
+	}
+	if steps == nil {
+		steps = []observe.Step{}
+	}
+	return spans, steps
+}
+
+func (s *Server) traceLedger(c *gin.Context, rid string, tenantID int64) any {
+	cli := s.billingClient()
+	if cli == nil {
+		return nil
+	}
+	q := url.Values{}
+	q.Set("request_id", rid)
+	q.Set("page_size", "20")
+	if tenantID > 0 {
+		q.Set("tenant_id", strconv.FormatInt(tenantID, 10))
+	}
+	var out gin.H
+	if err := cli.Get(c.Request.Context(), "/internal/v1/ledger", q, &out); err != nil {
+		return nil
+	}
+	if tenantID > 0 {
+		return filterLedgerTenant(out["items"], tenantID)
+	}
+	return out["items"]
+}
+
+func filterLedgerTenant(raw any, tenantID int64) any {
+	items, ok := raw.([]any)
+	if !ok {
+		return []any{}
+	}
+	kept := make([]any, 0, len(items))
+	for _, it := range items {
+		m, ok := it.(map[string]any)
+		if !ok {
+			continue
+		}
+		if ledgerTenantID(m["tenant_id"]) == tenantID {
+			kept = append(kept, it)
+		}
+	}
+	return kept
+}
+
+func ledgerTenantID(v any) int64 {
+	switch n := v.(type) {
+	case float64:
+		return int64(n)
+	case int64:
+		return n
+	case int:
+		return int64(n)
+	case json.Number:
+		i, _ := n.Int64()
+		return i
+	case string:
+		i, _ := strconv.ParseInt(strings.TrimSpace(n), 10, 64)
+		return i
+	default:
+		return 0
+	}
 }
 
 // listAlerts returns what is firing now plus the dashboard todos:
@@ -257,7 +357,10 @@ func (s *Server) listAudit(c *gin.Context) {
 		}
 		out = append(out, item)
 	}
-	c.JSON(http.StatusOK, gin.H{"items": out, "total": total, "page": q.Page, "page_size": q.PageSize})
+	c.JSON(http.StatusOK, gin.H{
+		"items": out, "total": total, "page": q.Page, "page_size": q.PageSize,
+		"actions": auditActionOptions(),
+	})
 }
 
 func (s *Server) auditWrites() gin.HandlerFunc {
@@ -579,8 +682,10 @@ func (s *Server) platformAlerts(ctx context.Context) []observe.Alert {
 		add("breaker:open", "red", "渠道熔断", strconv.Itoa(n)+" 条渠道处于 open", "/routing",
 			"到路由观察查看是哪条渠道，确认上游可用后等待自动恢复，或切换渠道。")
 	}
-	if n, _ := h["redis_fail"].(int64); n > 0 {
-		add("redis:fail_policy", "yellow", "Redis 故障降级已触发", "网关 fail_policy="+s.FailPolicy, "/health",
+	windowOK, _ := h["window_ok"].(bool)
+	redisFail, _ := h["redis_fail"].(int64)
+	if redisFailFiring(windowOK, redisFail) {
+		add("redis:fail_policy", "yellow", "Redis 故障降级已触发", "近 5 分钟网关 fail_policy="+s.FailPolicy, "/health",
 			"检查 Redis；降级期间限流可能放宽或拒绝，按 fail_policy 而定。")
 	}
 	return items

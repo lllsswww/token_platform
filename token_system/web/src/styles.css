@@ -2228,6 +2228,8 @@ button.sku-card.is-button { width: 100%; text-align: left; cursor: pointer; font
 }
 
 .health-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.health-toolbar .dep-row { margin: 0; }
+.health-note { margin: -0.35rem 0 0.15rem; }
 .stat-card.tone-warn {
   border-color: rgba(138, 109, 26, 0.28);
   background: #f6f0e2;

@@ -50,7 +50,9 @@ type ChatResponse struct {
 		Message      Message `json:"message"`
 		FinishReason string  `json:"finish_reason"`
 	} `json:"choices"`
-	Usage ChatUsage `json:"usage"`
+	Usage     ChatUsage `json:"usage"`
+	ChannelID string    `json:"-"`
+	RequestID string    `json:"-"`
 }
 
 type Gateway struct {
@@ -89,16 +91,22 @@ func (g *Gateway) Chat(ctx context.Context, parentRequestID string, req ChatRequ
 	}
 	defer res.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(res.Body, 8<<20))
+	partial := ChatResponse{
+		ChannelID: strings.TrimSpace(res.Header.Get("X-Target-Channel")),
+		RequestID: strings.TrimSpace(res.Header.Get("X-Request-Id")),
+	}
 	if res.StatusCode >= 300 {
-		return ChatResponse{}, fmt.Errorf("inner chat %s: %s", res.Status, strings.TrimSpace(string(body)))
+		return partial, fmt.Errorf("inner chat %s: %s", res.Status, strings.TrimSpace(string(body)))
 	}
 	var out ChatResponse
 	if err := json.Unmarshal(body, &out); err != nil {
-		return ChatResponse{}, err
+		return partial, err
 	}
 	if out.Usage.TotalTokens == 0 {
 		out.Usage.TotalTokens = out.Usage.PromptTokens + out.Usage.CompletionTokens
 	}
+	out.ChannelID = strings.TrimSpace(res.Header.Get("X-Target-Channel"))
+	out.RequestID = strings.TrimSpace(res.Header.Get("X-Request-Id"))
 	return out, nil
 }
 

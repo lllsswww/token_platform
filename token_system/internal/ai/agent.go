@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	"token_system/internal/httperr"
+	"token_system/internal/observe"
 	"token_system/internal/store"
 )
 
@@ -30,7 +32,7 @@ type Workflow struct {
 	Type string `json:"type"`
 }
 
-func (s *Service) RunAgent(ctx context.Context, parentID string, tenantID int64, def store.AgentDef, question string) (AgentResult, error) {
+func (s *Service) RunAgent(ctx context.Context, parentID string, tenantID int64, def store.AgentDef, question, studioID string) (AgentResult, error) {
 	if err := s.ready(); err != nil {
 		return AgentResult{}, err
 	}
@@ -59,14 +61,19 @@ func (s *Service) RunAgent(ctx context.Context, parentID string, tenantID int64,
 	specs := OpenAITools(tools)
 	var usage ChatUsage
 	var trace []AgentStep
+	var steps []observe.Step
+	flush := func() { s.recordSteps(ctx, parentID, steps) }
 	toolCalls := 0
 	for step := 1; step <= max; step++ {
+		genStarted := time.Now()
 		resp, err := s.Gateway.Chat(ctx, parentID, ChatRequest{
 			Model:    s.ChatModel,
 			Messages: messages,
 			Tools:    specs,
 		})
 		if err != nil {
+			steps = append(steps, s.generationStep(parentID, tenantID, studioID, step, genStarted, "error", s.ChatModel, def.PromptVersionID, resp, ""))
+			flush()
 			return AgentResult{}, err
 		}
 		usage.PromptTokens += resp.Usage.PromptTokens
@@ -78,7 +85,10 @@ func (s *Service) RunAgent(ctx context.Context, parentID string, tenantID int64,
 		}
 		if len(calls) == 0 {
 			content := FirstContent(resp)
-			trace = append(trace, AgentStep{Index: step, Kind: "model", Content: clip(content, 240), Tokens: resp.Usage.TotalTokens})
+			summary := clip(content, 240)
+			trace = append(trace, AgentStep{Index: step, Kind: "model", Content: summary, Tokens: resp.Usage.TotalTokens})
+			steps = append(steps, s.generationStep(parentID, tenantID, studioID, step, genStarted, "ok", s.ChatModel, def.PromptVersionID, resp, summary))
+			flush()
 			return AgentResult{Content: content, Usage: usage, Steps: step, ToolCallCount: toolCalls, Trace: trace}, nil
 		}
 		msg := resp.Choices[0].Message
@@ -89,15 +99,21 @@ func (s *Service) RunAgent(ctx context.Context, parentID string, tenantID int64,
 			msg.ToolCalls = calls
 		}
 		messages = append(messages, msg)
-		trace = append(trace, AgentStep{Index: step, Kind: "model", Content: clip(FirstContent(resp), 160), Tokens: resp.Usage.TotalTokens})
+		summary := clip(FirstContent(resp), 160)
+		trace = append(trace, AgentStep{Index: step, Kind: "model", Content: summary, Tokens: resp.Usage.TotalTokens})
+		steps = append(steps, s.generationStep(parentID, tenantID, studioID, step, genStarted, "ok", s.ChatModel, def.PromptVersionID, resp, summary))
+		flush()
 		for _, call := range calls {
 			args, err := ParseArgs(json.RawMessage(call.Function.Arguments))
 			if err != nil {
 				return AgentResult{}, err
 			}
+			toolStarted := time.Now()
 			res, err := s.Tools.Execute(ctx, tenantID, call.Function.Name, args)
+			status := "ok"
 			if err != nil {
 				res = ToolResult{Name: call.Function.Name, Content: err.Error()}
+				status = "error"
 			}
 			toolCalls++
 			id := call.ID
@@ -105,7 +121,15 @@ func (s *Service) RunAgent(ctx context.Context, parentID string, tenantID int64,
 				id = fmt.Sprintf("call_%d", toolCalls)
 			}
 			messages = append(messages, Message{Role: "tool", Name: res.Name, ToolCallID: id, Content: res.Content})
-			trace = append(trace, AgentStep{Index: step, Kind: "tool", Tool: res.Name, Content: clip(res.Content, 240)})
+			toolSummary := clip(res.Content, 240)
+			trace = append(trace, AgentStep{Index: step, Kind: "tool", Tool: res.Name, Content: toolSummary})
+			toolStep := s.stepBase(parentID, tenantID, studioID, step, observe.StepTool)
+			toolStep.DurationMS = time.Since(toolStarted).Milliseconds()
+			toolStep.Status = status
+			toolStep.Tool = res.Name
+			toolStep.Summary = toolSummary
+			steps = append(steps, toolStep)
+			flush()
 		}
 	}
 	return AgentResult{}, platformError{status: 429, code: httperr.CodeAgentStepLimited, msg: fmt.Sprintf("exceeded max_steps=%d", max)}

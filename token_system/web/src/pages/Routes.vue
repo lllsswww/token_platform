@@ -58,6 +58,11 @@
           <input v-model.number="form.weight" type="number" min="1" max="1000" required />
         </div>
         <div>
+          <label>优先级</label>
+          <input v-model="form.priority" type="number" step="1" placeholder="0" />
+          <p class="muted tiny">只有尝试次数大于 1 时，数值越大越先试；与限流策略的优先级不是同一字段</p>
+        </div>
+        <div>
           <label>状态</label>
           <select v-model="form.status">
             <option value="enabled">启用</option>
@@ -167,6 +172,7 @@
             <th>上游模型</th>
             <th>能力</th>
             <th>权重</th>
+            <th>优先级</th>
             <th>流量份额</th>
             <th>租户</th>
             <th>成本系数</th>
@@ -201,6 +207,7 @@
               </div>
               <span v-else class="mono">{{ item.weight }}</span>
             </td>
+            <td class="mono">{{ item.priority || 0 }}</td>
             <td>
               <div class="share">
                 <div class="meter"><span :style="{ width: sharePct(item, group) + '%' }"></span></div>
@@ -219,13 +226,95 @@
         </tbody>
       </table>
     </article>
+
+    <article v-if="!portal" class="model-card">
+      <header class="model-card-head">
+        <div>
+          <div class="model-title">收紧策略</div>
+          <div class="muted">只能把尝试次数、粘滞和缓存再收紧。停用的行不会进入快照。租户会话看不到这里。</div>
+        </div>
+        <Can cap="route.write">
+          <button class="btn secondary btn-sm" type="button" @click="startPolicy">新建策略</button>
+        </Can>
+      </header>
+      <form v-if="policyEditing" class="inset-form" @submit.prevent="savePolicy">
+        <div class="grid2">
+          <div>
+            <label>范围</label>
+            <select v-model="policy.scope">
+              <option value="model">模型</option>
+              <option value="tenant">租户</option>
+              <option value="tenant_model">租户 + 模型</option>
+            </select>
+          </div>
+          <div>
+            <label>状态</label>
+            <select v-model="policy.status">
+              <option value="enabled">启用</option>
+              <option value="disabled">停用</option>
+            </select>
+          </div>
+          <div v-if="policy.scope !== 'model'">
+            <label>租户</label>
+            <input v-model="policy.tenant_id" type="number" min="1" required />
+          </div>
+          <div v-if="policy.scope !== 'tenant'">
+            <label>对外模型</label>
+            <input v-model="policy.public_model" required />
+          </div>
+          <div>
+            <label>尝试次数（空 = 沿用进程）</label>
+            <input v-model="policy.failover_attempts" type="number" min="1" max="3" placeholder="沿用" />
+          </div>
+          <div>
+            <label>粘滞</label>
+            <select v-model="policy.sticky">
+              <option value="">沿用</option>
+              <option value="off">关闭</option>
+            </select>
+          </div>
+          <div>
+            <label>缓存</label>
+            <select v-model="policy.cache">
+              <option value="">沿用</option>
+              <option value="off">关闭</option>
+            </select>
+          </div>
+        </div>
+        <div class="actions" style="margin-top: 14px;">
+          <button class="btn secondary" type="button" @click="policyEditing = false">取消</button>
+          <button class="btn" type="submit" :disabled="policySaving">保存</button>
+        </div>
+      </form>
+      <table v-if="policies.length">
+        <thead>
+          <tr><th>范围</th><th>租户</th><th>模型</th><th>尝试</th><th>粘滞</th><th>缓存</th><th>状态</th><th v-if="canWrite">操作</th></tr>
+        </thead>
+        <tbody>
+          <tr v-for="row in policies" :key="row.id">
+            <td>{{ row.scope }}</td>
+            <td>{{ row.tenant_id || '—' }}</td>
+            <td class="mono">{{ row.public_model || '—' }}</td>
+            <td>{{ row.failover_attempts ?? '沿用' }}</td>
+            <td>{{ row.sticky || '沿用' }}</td>
+            <td>{{ row.cache || '沿用' }}</td>
+            <td>{{ row.status === 'enabled' ? '启用' : '停用' }}</td>
+            <td v-if="canWrite">
+              <button class="btn link" type="button" @click="editPolicy(row)">编辑</button>
+              <button class="btn link" type="button" @click="removePolicy(row)">删除</button>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+      <p v-else class="muted">还没有收紧策略。不填时全平台沿用进程配置。</p>
+    </article>
   </section>
 </template>
 
 <script setup>
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { api } from '../api'
-import { hasCap } from '../auth'
+import { hasCap, isTenantScope } from '../auth'
 import Can from '../components/Can.vue'
 import SearchSelect from '../components/SearchSelect.vue'
 import { channelOptions } from '../select-options'
@@ -302,6 +391,11 @@ const canWrite = computed(() => hasCap('route.write'))
 const canWeight = computed(() => hasCap('route.write') || hasCap('route.weight.write'))
 const canPublish = computed(() => hasCap('price.publish'))
 const canReadPrice = computed(() => hasCap('price.read') || hasCap('price.publish') || hasCap('sku.read'))
+const portal = computed(() => isTenantScope())
+const policies = ref([])
+const policyEditing = ref(false)
+const policySaving = ref(false)
+const policy = reactive(emptyPolicy())
 const form = reactive(emptyForm())
 const attachTo = ref('')
 
@@ -314,6 +408,7 @@ function emptyForm() {
     channel_id: 0,
     status: 'enabled',
     weight: 1,
+    priority: '',
     tenant_id: '',
     cost_coef: '',
     cost_input_price: '',
@@ -722,7 +817,72 @@ async function load() {
   }
   if (hasCap('tenant.read')) extra.push(api.listTenants().then((ten) => { tenants.value = ten.items || [] }))
   if (canReadPrice.value) extra.push(api.effectivePrices().then((data) => { prices.value = data.items || [] }).catch(() => { prices.value = [] }))
+  if (!portal.value && hasCap('route.read')) {
+    extra.push(api.listRoutePolicies().then((data) => { policies.value = data.items || [] }).catch(() => { policies.value = [] }))
+  }
   await Promise.all(extra)
+}
+
+function emptyPolicy() {
+  return { id: null, scope: 'model', tenant_id: '', public_model: '', failover_attempts: '', sticky: '', cache: '', status: 'enabled' }
+}
+
+function startPolicy() {
+  Object.assign(policy, emptyPolicy())
+  policyEditing.value = true
+}
+
+function editPolicy(row) {
+  Object.assign(policy, emptyPolicy(), {
+    id: row.id,
+    scope: row.scope,
+    tenant_id: row.tenant_id || '',
+    public_model: row.public_model || '',
+    failover_attempts: row.failover_attempts ?? '',
+    sticky: row.sticky || '',
+    cache: row.cache || '',
+    status: row.status || 'enabled',
+  })
+  policyEditing.value = true
+}
+
+async function savePolicy() {
+  policySaving.value = true
+  error.value = ''
+  try {
+    const attempts = String(policy.failover_attempts ?? '').trim()
+    const body = {
+      scope: policy.scope,
+      status: policy.status,
+      tenant_id: policy.scope === 'model' ? null : Number(policy.tenant_id),
+      public_model: policy.scope === 'tenant' ? null : String(policy.public_model || '').trim(),
+      failover_attempts: attempts === '' ? null : Number(attempts),
+      sticky: policy.sticky || null,
+      cache: policy.cache || null,
+    }
+    if (policy.id) await api.updateRoutePolicy(policy.id, body)
+    else await api.createRoutePolicy(body)
+    policyEditing.value = false
+    toast.success('策略已保存，网关将在数秒内拉取新快照')
+    await load()
+  } catch (e) {
+    if (isInputProblem(e)) error.value = e.message
+    else toast.error(e)
+  } finally {
+    policySaving.value = false
+  }
+}
+
+async function removePolicy(row) {
+  const ok = await askConfirm({ title: '删除策略', message: '删除后这一范围恢复沿用进程配置。', confirmText: '删除' })
+  if (!ok) return
+  try {
+    await api.deleteRoutePolicy(row.id)
+    toast.success('已删除')
+    await load()
+  } catch (e) {
+    toast.error(e)
+  }
 }
 
 function startCreate() {
@@ -755,6 +915,7 @@ function startEdit(item) {
     channel_id: item.channel_id,
     status: item.status,
     weight: item.weight || 1,
+    priority: item.priority || 0,
     tenant_id: item.tenant_id || '',
     cost_coef: item.cost_coef == null ? '' : item.cost_coef,
     modality: item.modality || 'chat',
@@ -822,6 +983,7 @@ async function save() {
       channel_id: form.channel_id,
       status: form.status,
       weight: Number(form.weight) || 1,
+      priority: form.priority === '' || form.priority == null ? 0 : Number(form.priority),
       tenant_id: tenantID === '' || Number(tenantID) <= 0 ? null : Number(tenantID),
       cost_coef: coef === '' || Number.isNaN(Number(coef)) ? null : Number(coef),
       ...routeCosts(),

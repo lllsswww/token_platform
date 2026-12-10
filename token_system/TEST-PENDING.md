@@ -69,3 +69,58 @@
    - 未测：两个网关进程共享同一 Redis 时，进程 A 写入的 `resp:v1:*` 能被进程 B 以 `X-Response-Cache: hit` 回放；两个进程同时未命中时各打一次上游，互不相等。
    - 原因：本机夹具不连接真实 Redis，也没有第二个网关进程。
    - 建议：核对备份覆盖 `resp:v1:*`、落盘加密，以及 ACL 只允许网关读写该前缀。再把 `RESPONSE_CACHE=exact` 写入 `deploy/server.env` 并升级。确认 `configs/local.env` 出现 `RESPONSE_CACHE`、`RESPONSE_CACHE_TTL`、`RESPONSE_CACHE_EPOCH`，且已有密钥未被轮换。滚动重启两份网关。同一租户对同一向量请求先打到实例 A，再打到实例 B，第二次响应头为 `hit`，网关到渠道的请求只有第一次。用量表有两条不同 `request_id`，第二条 `response_cache` 为 `hit`，token 与第一条一致，成本账单只有第一条。同时打到两个实例的相同未命中请求允许各打一次上游。把 epoch 加 1 并重启后，下一次为 `miss`。把开关改回 `off` 并重启后，相同请求再次打到上游，且不再写入。
+
+## 网关选路：多实例熔断
+
+开发机用 httptest 夹具验证了同一次请求内的切换、粘滞键和附加密钥轮换。**没有**起两个网关进程共享 Redis。
+
+1. **一份网关打开熔断后，另一份不再把该渠道当作第一候选**
+   - 未测：两个网关进程共享同一 Redis。进程 A 把某渠道打到熔断打开后，进程 B 的新请求不再先选该渠道。
+   - 原因：本机没有第二个网关进程，夹具里的内存计数不能代替两进程共享的熔断状态。
+   - 建议：`FAILOVER_MAX_ATTEMPTS=2`，两个渠道都健康。只向实例 A 发送可切换失败，直到该渠道熔断打开。再向实例 B 发送同一模型的新请求，确认第一跳不是已打开的渠道。把开关改回 `1` 并重启后，失败不再切换，粘滞键和槽位计数停止被读取并按 TTL 过期。
+
+## 公网暴露：入口、依赖口令与主机约束
+
+开发机情况：没有 Docker 守护进程，没有 nginx，没有负载均衡、WAF、UFM 之外的任何公网组件。已做的只有：`bash -n deploy/install.sh`；用 Git Bash 运行生成函数写出入口配置；`go test ./deploy/test/` 读取生成的配置，按 nginx 的 location 匹配规则（精确、最长前缀、`^~`、正则按顺序）逐条核对路径白名单，并与控制面注册的全部路由和 `web/src/api.js` 里的前端调用对照（夹具）；控制面登录入口按 Host 绑定、退出和知识库链接跟随请求域名的 `go test`（夹具）。**没有**用真实 nginx 加载过生成的配置，也没有起过真实的三个监听。
+
+1. **生成的 Nginx 配置能被 nginx 加载**
+   - 未测：`nginx -t` 对 `deploy/nginx.generated.conf`（split 与 legacy 两种）通过；`map`、`limit_except`、`if` 的写法在 `nginx:1.27-alpine` 里行为与夹具一致。
+   - 原因：本机没有 nginx，也没有 Docker 守护进程。夹具只证明匹配规则和我对规则的理解一致。
+   - 建议：在运营环境填 `PORTAL_HOST`、`API_HOST`、`CONSOLE_HOST`、三组 `*_ALLOW`、`PUBLIC_SCHEME=https`，执行 `sudo bash deploy/install.sh`。确认脚本里 `nginx -t` 通过。分别对 legacy（只填一个域名）再做一次。
+2. **三个监听的可达性**
+   - 未测：公网入口只在 `EDGE_ALLOW` 内可达；控制台入口只在 `CONSOLE_ALLOW` 内可达；集群入口只在 `CLUSTER_ALLOW` 内可达，且只开放 `/agent/v1`、`POST /v1/inventory`。
+   - 原因：本机只有一块网卡，没有负载均衡、办公网、集群出口三个来源。
+   - 建议：从负载均衡、办公网、集群各自的出口，对三个端口各打一次预期路径和一次非预期路径。从不在白名单里的地址打三个端口，应得 403。运行 `sudo bash deploy/install.sh check`，split 形态下的入口检查应全部通过。
+3. **无默认公网站点**
+   - 未测：用 IP 或未知域名访问公网入口，`/login`、`/v1/models`、`/metrics`、`/internal/v1/config/snapshot` 都是 404。
+   - 原因：同第 1 项。
+   - 建议：`curl -k -H 'Host: x.example.net' https://<公网入口>/login`，以及直接用 IP。确认 `/healthz` 只在不带 `X-Forwarded-For` 时返回 200。
+4. **负载均衡覆盖 X-Forwarded-For**
+   - 未测：公网负载均衡覆盖（而不是追加）客户端自带的 `X-Forwarded-For`，网关按最左侧地址校验 Key 的来源白名单。
+   - 原因：本机没有负载均衡。
+   - 建议：给一个 Key 配来源白名单，从白名单外的地址带 `X-Forwarded-For: <白名单内地址>` 调用 `/v1/models`，应被拒绝。
+5. **MySQL / Redis 口令与端口收口**
+   - 未测：Compose 在已有数据卷上重新创建后，MySQL 和 Redis 只绑 `127.0.0.1`；填 `MYSQL_ROOT_PASSWORD`、`REDIS_PASSWORD` 后全部进程启动，升级里“用真实账号登录”的检查通过；填错口令时该检查失败并停下；Redis 口令下 `REDIS_FAIL_POLICY=deny` 在 Redis 不可用时拒绝调用。
+   - 原因：本机没有 Docker 守护进程，只验证过 `docker compose config` 的展开结果。
+   - 建议：按 README“更换依赖口令”先在库内改口令，再改 `server.env` 并 `upgrade`。从另一台机器 `nc -zv <平台机> 3307 6379 9092` 应不通。停掉 Redis 后用 `deny` 调用 `/v1/models`，应被拒绝；改回 `allow` 应放行。
+6. **登录入口按域名绑定**
+   - 未测：门户域名上用控制台账号登录（`entry=console`）被拒绝，控制台域名上用门户登录入口被拒绝；单点登录回调落在对应域名；退出登录和知识库下载链接使用请求所在域名和 `AUTH_PUBLIC_BASE` 的协议。
+   - 原因：本机没有多个域名和 TLS。夹具用构造的 Host 请求验证过判断逻辑。
+   - 建议：用浏览器分别打开门户域名和控制台域名，用平台管理员账号在门户域名登录应失败；退出后落在门户登录页；在门户上传一份知识库文档并下载，链接域名是门户域名。
+7. **门户页面在白名单后的完整可用性**
+   - 未测：门户各页面（含开通状态推送 SSE `/api/v1/provisioning/events`、上传证件、知识库文档、素材图、支付跳转与回调、人脸核验回调）在门户白名单后端到端可用，上传大小限制符合 `EDGE_UPLOAD_MAX`。
+   - 原因：本机没有真实 nginx。夹具只核对了路径与方法被放行，且白名单覆盖了前端 `api.js` 里除控制台专用接口外的全部调用。
+   - 建议：用一个租户账号走一遍：开通 GPU 订单看进度推送、上传 20m 以内与超过的文件、充值到支付回调、实名认证。门户域名下 `/api/v1/channels`、`/api/v1/tenants` 等控制台接口应是 404。
+8. **支付回调与沙箱**
+   - 未测：`PSP_SANDBOX=false` 下沙箱接口不可用；支付方回调打在门户域名并验签，验签失败被拒绝。
+   - 原因：本机没有真实支付方。
+   - 建议：确认 `configs/local.env` 里 `PSP_SANDBOX=false`、`PSP_NOTIFY_BASE` 是门户域名。用错误签名打回调，应被拒绝，订单状态不变。
+9. **WAF、证书和公网负载均衡**
+   - 未测：公网负载均衡后的 WAF 规则、连接限制、证书只覆盖门户和 API 域名。
+   - 原因：不在本仓库内，开发机没有这些组件。
+   - 建议：按 `docs/公网暴露落地方案.md` 部署，核对控制台域名不在公网 DNS 和证书里。
+10. **备份恢复演练**
+    - 未测：MySQL 库、`configs/local.env`、`data/objects` 备份后在空环境恢复，恢复后已加密的渠道凭证可用。
+    - 原因：开发机没有目标环境的备份体系。
+    - 建议：在空机器按 README“备份与恢复”恢复一次，登录并调用一次渠道。
+

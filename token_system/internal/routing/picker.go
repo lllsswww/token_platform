@@ -49,24 +49,60 @@ func (p *Picker) Pick(ctx context.Context, snap *snapshot.Snapshot, publicModel 
 	if len(healthy) == 0 {
 		return snapshot.RouteTarget{}, ErrNoHealthy
 	}
-	name := SelectorWeightedRR
-	if p != nil && p.SelectorName != "" {
-		name = p.SelectorName
+	return p.SelectFrom(ctx, snap, publicModel, healthy)
+}
+
+// SelectFrom chooses one target from an already filtered candidate list.
+// The attempt loop uses it. Pick keeps the single-target path and does not group by priority.
+func (p *Picker) SelectFrom(ctx context.Context, snap *snapshot.Snapshot, model string, candidates []snapshot.RouteTarget) (snapshot.RouteTarget, error) {
+	if len(candidates) == 0 {
+		return snapshot.RouteTarget{}, ErrNoHealthy
 	}
-	sel := p.Selector
-	if snap != nil && snap.RouteSelector != "" {
-		name = NormalizeSelector(snap.RouteSelector)
-		sel = SelectorByName(name, p.Book)
-	}
-	if sel == nil {
-		sel = WeightedRR{Book: p.Book}
-		name = SelectorWeightedRR
-	}
-	got, err := sel.Select(ctx, publicModel, healthy)
+	sel, name := p.selector(snap)
+	got, err := sel.Select(ctx, model, candidates)
 	if err == nil && p != nil && p.Book != nil {
 		p.Book.NoteHit(ctx, name, got.ChannelID)
 	}
 	return got, err
+}
+
+func (p *Picker) selector(snap *snapshot.Snapshot) (Selector, string) {
+	name := SelectorWeightedRR
+	sel := Selector(nil)
+	if p != nil {
+		if p.SelectorName != "" {
+			name = p.SelectorName
+		}
+		sel = p.Selector
+	}
+	if snap != nil && snap.RouteSelector != "" {
+		name = NormalizeSelector(snap.RouteSelector)
+		book := Book(nil)
+		if p != nil {
+			book = p.Book
+		}
+		sel = SelectorByName(name, book)
+	}
+	if sel == nil {
+		book := Book(nil)
+		if p != nil {
+			book = p.Book
+		}
+		sel = WeightedRR{Book: book}
+		name = SelectorWeightedRR
+	}
+	return sel, name
+}
+
+// Classify reports why a channel cannot be tried. An empty string means it is eligible.
+func (p *Picker) Classify(ctx context.Context, t snapshot.RouteTarget) string {
+	if !p.channelHealthy(ctx, t.ChannelID) {
+		return "skipped_unhealthy"
+	}
+	if !p.breakerAllows(ctx, t) {
+		return "skipped_open"
+	}
+	return ""
 }
 
 func (p *Picker) Observe(ctx context.Context, target snapshot.RouteTarget, status int) {

@@ -1,9 +1,11 @@
 package ai
 
 import (
+	"context"
 	"fmt"
 
 	"token_system/internal/objectstore"
+	"token_system/internal/observe"
 	"token_system/internal/store"
 )
 
@@ -16,6 +18,7 @@ type Service struct {
 	Tools           *Registry
 	ChatModel       string
 	DefaultMaxSteps int
+	Tracer          *observe.Tracer
 }
 
 type platformError struct {
@@ -61,4 +64,24 @@ func (s *Service) ready() error {
 		s.Tools.Search = s.searchTenant
 	}
 	return nil
+}
+
+func (s *Service) stepBase(parent string, tenantID int64, studio string, index int, kind string) observe.Step {
+	st := observe.Step{
+		Index:           index,
+		Type:            kind,
+		ParentRequestID: parent,
+		TenantID:        tenantID,
+	}
+	if tenantID > 0 {
+		st.StudioConversationID = studio
+	}
+	return st
+}
+
+func (s *Service) recordSteps(ctx context.Context, parentID string, steps []observe.Step) {
+	if s == nil || s.Tracer == nil || parentID == "" || len(steps) == 0 {
+		return
+	}
+	s.Tracer.RecordSteps(ctx, parentID, steps)
 }

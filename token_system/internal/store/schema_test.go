@@ -316,6 +316,16 @@ func TestPhase11AITables(t *testing.T) {
 	if agent == "" {
 		t.Fatal("agent_def missing (demand table agent_config is renamed)")
 	}
+	if tableDDL(schemaSQL, "prompt_version") == "" || tableDDL(schemaSQL, "prompt_label") == "" {
+		t.Fatal("prompt version tables missing")
+	}
+	if !strings.Contains(tableDDL(schemaSQL, "prompt_label"), "PRIMARY KEY (object_type, object_id, label)") {
+		t.Fatal("prompt_label must keep one label per object")
+	}
+	score := tableDDL(schemaSQL, "quality_score")
+	if score == "" || !strings.Contains(score, "request_id") || !strings.Contains(score, "note") {
+		t.Fatal("quality_score missing")
+	}
 	if tableDDL(schemaSQL, "agent_config") != "" {
 		t.Fatal("agent_config must not be created; use agent_def")
 	}

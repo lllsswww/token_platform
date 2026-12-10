@@ -10,13 +10,20 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
+// TryRedis connects without a password. Kept for callers that do not read REDIS_PASSWORD.
 func TryRedis(addr string) (*redis.Client, error) {
+	return TryRedisAuth(addr, "")
+}
+
+// TryRedisAuth connects with an optional password (REDIS_PASSWORD). An empty
+// password sends no AUTH, which is the behavior before the password existed.
+func TryRedisAuth(addr, password string) (*redis.Client, error) {
 	addr = strings.TrimSpace(addr)
 	switch strings.ToLower(addr) {
 	case "", "off", "none", "disabled":
 		return nil, fmt.Errorf("redis disabled")
 	}
-	rdb := redis.NewClient(&redis.Options{Addr: addr})
+	rdb := redis.NewClient(&redis.Options{Addr: addr, Password: password})
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	if err := rdb.Ping(ctx).Err(); err != nil {
