@@ -239,6 +239,9 @@ func (s *Store) migrateColumns() error {
 	if err := s.ensureProvisioningStepTable(); err != nil {
 		return err
 	}
+	if err := s.ensureLoginTables(); err != nil {
+		return err
+	}
 	return s.relaxKBPublicModel()
 }
 

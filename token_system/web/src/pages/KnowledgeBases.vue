@@ -30,7 +30,17 @@
       </Can>
     </div>
 
-    <form v-if="editing" class="inset-form" @submit.prevent="save">
+    <DraftFormModal
+      :track="record"
+      :open="editing"
+      :title="form.id ? '编辑知识库' : '新建知识库'"
+      subtitle="设置名称与问答提示词；上传文档后可在试调用里勾选此库。"
+      label="知识库"
+      wide
+      :dirty="recordDirty"
+      :resumed="formResumed"
+    >
+    <form class="inset-form" @submit.prevent="save">
       <div class="grid2">
         <div v-if="canPickTenant">
           <label>租户</label>
@@ -59,10 +69,11 @@
         </div>
       </div>
       <div class="actions" style="margin-top: 14px;">
-        <button class="btn secondary" type="button" @click="editing = false">取消</button>
+        <button class="btn secondary" type="button" @click="record.askClose()">取消</button>
         <button class="btn" type="submit" :disabled="saving">保存</button>
       </div>
     </form>
+    </DraftFormModal>
 
     <div class="account-grid">
       <article v-if="!loading && items.length === 0" class="account-card">
@@ -82,6 +93,7 @@
         </div>
       </article>
     </div>
+    <DraftDock :drafts="formDrafts" :hidden="formAnyOpen" @open="pageDraft.resume" @drop="pageDraft.drop" />
   </section>
 
   <section v-if="detail" class="card">
@@ -143,6 +155,9 @@ import { hasCap, session } from '../auth'
 import { failWhen, usePolling } from '../composables/usePolling'
 import Can from '../components/Can.vue'
 import TenantSelect from '../components/TenantSelect.vue'
+import DraftDock from '../components/DraftDock.vue'
+import DraftFormModal from '../components/DraftFormModal.vue'
+import { useDraftPage } from '../composables/formDraft'
 import { useConfirm } from '../composables/useConfirm'
 import { useToast } from '../composables/useToast'
 
@@ -160,6 +175,29 @@ const editing = ref(false)
 const selected = ref(0)
 const detail = ref(null)
 const form = reactive(emptyForm())
+const pageDraft = useDraftPage('knowledge-bases')
+const formDrafts = pageDraft.drafts
+const formResumed = pageDraft.resumed
+const formAnyOpen = pageDraft.anyOpen
+const record = pageDraft.track({
+  kind: 'kb',
+  open: editing,
+  slot: () => (form.id ? `kb:${form.id}` : 'kb:new'),
+  payload: () => ({
+    id: form.id,
+    tenant_id: form.tenant_id,
+    name: form.name,
+    status: form.status,
+    system_prompt: form.system_prompt,
+    prompt_version_id: form.prompt_version_id,
+  }),
+  title: () => (form.id ? '编辑知识库' : '新建知识库'),
+  hint: () => form.name || '',
+  apply(payload) {
+    Object.assign(form, emptyForm(), payload)
+  },
+})
+const recordDirty = record.dirty
 const canWrite = computed(() => hasCap('kb.write'))
 const canPickTenant = computed(() => hasCap('tenant.read') && session.data_scope?.type !== 'tenant')
 const readyCount = computed(() => items.value.filter((x) => x.index_status === 'ready').length)
@@ -184,21 +222,23 @@ async function load() {
 }
 
 function startCreate() {
-  Object.assign(form, emptyForm())
-  if (!canPickTenant.value && session.data_scope?.tenant_id) form.tenant_id = String(session.data_scope.tenant_id)
-  editing.value = true
+  record.openFresh(() => {
+    Object.assign(form, emptyForm())
+    if (!canPickTenant.value && session.data_scope?.tenant_id) form.tenant_id = String(session.data_scope.tenant_id)
+  })
 }
 
 function startEdit(item) {
-  Object.assign(form, {
-    id: item.id,
-    tenant_id: String(item.tenant_id),
-    name: item.name,
-    status: item.status || 'active',
-    system_prompt: item.system_prompt || '',
-    prompt_version_id: item.prompt_version_id || 0,
+  record.openFresh(() => {
+    Object.assign(form, {
+      id: item.id,
+      tenant_id: String(item.tenant_id),
+      name: item.name,
+      status: item.status || 'active',
+      system_prompt: item.system_prompt || '',
+      prompt_version_id: item.prompt_version_id || 0,
+    })
   })
-  editing.value = true
 }
 
 async function save() {
@@ -219,6 +259,7 @@ async function save() {
       noticePlayground.value = true
       notice.value = 'created'
     }
+    record.settle()
     editing.value = false
     await load()
   } catch (e) {

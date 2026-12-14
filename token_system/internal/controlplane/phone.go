@@ -101,12 +101,19 @@ func (s *Server) sendLoginCode(c *gin.Context) {
 		failCode(c, http.StatusServiceUnavailable, "portal unavailable", "PORTAL_UNAVAILABLE")
 		return
 	}
-	if _, err := gate.LookupPhone(phone); err != nil {
+	u, err := gate.LookupPhone(phone)
+	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			failCode(c, http.StatusNotFound, "phone not registered", "PHONE_UNKNOWN")
 			return
 		}
 		fail(c, http.StatusInternalServerError, "phone lookup failed")
+		return
+	}
+	// purpose=reset is the forgot-password code. Same code table, same limits; it is
+	// only refused for an account that cannot reset on its own.
+	if strings.EqualFold(strings.TrimSpace(in.Purpose), "reset") && !s.resetEligible(c, u) {
+		failCode(c, http.StatusForbidden, "该账号不能自助重置密码，请联系管理员", "RESET_UNAVAILABLE")
 		return
 	}
 	s.issuePhoneCode(c, gate, phone)

@@ -46,7 +46,17 @@
       <router-link v-if="canWriteChannel" class="usage-link" to="/channels">登记为渠道</router-link>
     </div>
 
-    <form v-if="editing" class="inset-form" @submit.prevent="save">
+    <DraftFormModal
+      :track="record"
+      :open="editing"
+      :title="form.id ? '编辑计算池' : '新建计算池'"
+      subtitle="绑定集群与 GPU 型号；有上报时容量由库存自动覆盖。"
+      label="计算池"
+      wide
+      :dirty="recordDirty"
+      :resumed="formResumed"
+    >
+    <form class="inset-form" @submit.prevent="save">
       <div class="grid2">
         <div>
           <label for="pool-name">名称</label>
@@ -112,10 +122,11 @@
       <p v-if="hint.message" class="pool-hint warn" role="status" :data-hint-level="hint.level" data-pool-hint>{{ hint.message }}</p>
       <p class="muted tiny" style="margin-top:10px;">idle_ttl_sec=0 关闭闲置回收。大于 0 时，超时未活跃且未绑定客户订单的常驻实例会 Release 回池。不要在池上填价格。</p>
       <div class="actions" style="margin-top: 14px;">
-        <button class="btn secondary" type="button" @click="editing = false">取消</button>
+        <button class="btn secondary" type="button" @click="record.askClose()">取消</button>
         <button class="btn" type="submit" :disabled="saving">保存</button>
       </div>
     </form>
+    </DraftFormModal>
 
     <div v-if="!items.length && !editing" class="empty-board" style="padding: 28px 8px;">
       <p class="lead">还没有计算池。点「新建计算池」添加；集群和型号可以从已上报的数据里选。</p>
@@ -174,6 +185,7 @@
         </div>
       </article>
     </div>
+    <DraftDock :drafts="formDrafts" :hidden="formAnyOpen" @open="pageDraft.resume" @drop="pageDraft.drop" />
   </section>
 </template>
 
@@ -182,6 +194,9 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { api } from '../api'
 import { hasCap } from '../auth'
 import Can from '../components/Can.vue'
+import DraftDock from '../components/DraftDock.vue'
+import DraftFormModal from '../components/DraftFormModal.vue'
+import { useDraftPage } from '../composables/formDraft'
 import { useConfirm } from '../composables/useConfirm'
 import { useToast } from '../composables/useToast'
 import { ageText } from '../inventory-view'
@@ -208,6 +223,35 @@ const canSeeInstances = computed(() => hasCap('compute.instance.read'))
 const canWriteChannel = computed(() => hasCap('channel.write'))
 const canSeeInventory = computed(() => hasCap('compute.pool.read'))
 const form = reactive(emptyForm())
+const pageDraft = useDraftPage('compute-pools')
+const formDrafts = pageDraft.drafts
+const formResumed = pageDraft.resumed
+const formAnyOpen = pageDraft.anyOpen
+const record = pageDraft.track({
+  kind: 'pool',
+  open: editing,
+  slot: () => (form.id ? `pool:${form.id}` : 'pool:new'),
+  payload: () => ({
+    id: form.id,
+    name: form.name,
+    cluster_ref: form.cluster_ref,
+    gpu_type: form.gpu_type,
+    capacity: form.capacity,
+    idle_ttl_sec: form.idle_ttl_sec,
+    status: form.status,
+    orig: form.orig ? { ...form.orig } : null,
+  }),
+  title: () => (form.id ? '编辑计算池' : '新建计算池'),
+  hint: () => form.name || '',
+  apply(payload) {
+    Object.assign(form, emptyForm(), payload)
+    if (form.id) {
+      const item = items.value.find((i) => i.id === form.id)
+      form.before = item ? { ...item } : null
+    }
+  },
+})
+const recordDirty = record.dirty
 
 // A pool whose cluster and model have GPU reports gets its capacity rewritten by
 // every report, so the field is read-only for it. Changing the cluster or model
@@ -290,23 +334,25 @@ async function load() {
 }
 
 function startCreate() {
-  Object.assign(form, emptyForm())
-  editing.value = true
+  record.openFresh(() => {
+    Object.assign(form, emptyForm())
+  })
 }
 
 function startEdit(item) {
-  Object.assign(form, {
-    id: item.id,
-    name: item.name,
-    cluster_ref: item.cluster_ref,
-    gpu_type: item.gpu_type,
-    capacity: item.capacity,
-    idle_ttl_sec: item.idle_ttl_sec ?? 0,
-    status: item.status,
-    orig: item.reported ? { cluster_ref: item.cluster_ref, gpu_type: item.gpu_type } : null,
-    before: { ...item },
+  record.openFresh(() => {
+    Object.assign(form, {
+      id: item.id,
+      name: item.name,
+      cluster_ref: item.cluster_ref,
+      gpu_type: item.gpu_type,
+      capacity: item.capacity,
+      idle_ttl_sec: item.idle_ttl_sec ?? 0,
+      status: item.status,
+      orig: item.reported ? { cluster_ref: item.cluster_ref, gpu_type: item.gpu_type } : null,
+      before: { ...item },
+    })
   })
-  editing.value = true
 }
 
 function bodyOf() {
@@ -347,6 +393,7 @@ async function save() {
   try {
     if (wasEdit) await api.updateComputePool(form.id, body)
     else await api.createComputePool(body)
+    record.settle()
     editing.value = false
     toast.success(warning ? `已保存。注意：${warning}` : '已保存')
     try {

@@ -1,4 +1,14 @@
 <template>
+  <DraftFormModal
+    :track="record"
+    :open="open"
+    :title="`定价 · ${sku.name}`"
+    subtitle="版本管理、发布与询价预览。"
+    label="定价"
+    wide
+    :dirty="recordDirty"
+    :resumed="formResumed"
+  >
   <section class="inset-form sku-pricing" aria-label="商品定价">
     <div class="sku-pricing-head">
       <div>
@@ -7,7 +17,7 @@
       </div>
       <div class="sku-pricing-head-end">
         <span class="badge" :class="statusTone">{{ statusLabel }}</span>
-        <button class="btn link" type="button" @click="emit('close')">收起</button>
+        <button class="btn link" type="button" @click="record.askClose()">收起</button>
       </div>
     </div>
 
@@ -123,15 +133,18 @@
       </div>
     </template>
   </section>
+  </DraftFormModal>
 </template>
 
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue'
 import { api } from '../api'
 import { useConfirm } from '../composables/useConfirm'
+import { useDraftPage } from '../composables/formDraft'
 import { useToast } from '../composables/useToast'
 import { describeError } from '../error-codes'
 import Can from './Can.vue'
+import DraftFormModal from './DraftFormModal.vue'
 import {
   PHASE_LABEL, PHASE_TONE, annotatePlans, buildPriceBody, currencyNote, currentPlan, publishBody,
   emptyPriceForm, fallbackAfterRetire, formFromPlan, platformPlans, previewAmount, priceStatusLabel,
@@ -146,11 +159,36 @@ import {
 const props = defineProps({
   sku: { type: Object, required: true },
   priceStatus: { type: String, default: '' },
+  draft: { type: Object, default: null },
 })
 const emit = defineEmits(['changed', 'close'])
 
 const { ask } = useConfirm()
 const toast = useToast()
+
+const open = ref(true)
+const pageDraft = useDraftPage('catalog')
+const formResumed = pageDraft.resumed
+const record = pageDraft.track({
+  kind: 'price',
+  open,
+  slot: () => `price:${props.sku.id}`,
+  payload: () => ({
+    sku_id: props.sku.id,
+    ...form.value,
+  }),
+  title: () => `定价 · ${props.sku.name}`,
+  hint: () => props.sku.sku_code,
+  apply(payload) {
+    const { sku_id: _sku, ...rest } = payload || {}
+    form.value = { ...emptyPriceForm(), ...rest }
+    formError.value = ''
+  },
+  afterClose() {
+    emit('close')
+  },
+})
+const recordDirty = record.dirty
 
 const plans = ref([])
 const rates = ref([])
@@ -232,8 +270,11 @@ function resetForm() {
 }
 
 function startEdit(plan) {
-  form.value = formFromPlan(plan)
-  formError.value = ''
+  pageDraft.requestLeave(() => {
+    form.value = formFromPlan(plan)
+    formError.value = ''
+    record.present(false)
+  })
 }
 
 // Runs one write: Toast on failure (a cancelled re-verification shows nothing),
@@ -268,7 +309,11 @@ async function persistDraft() {
 
 async function saveDraft() {
   const ok = await saveOnly()
-  if (ok) resetForm()
+  if (ok) {
+    resetForm()
+    record.settle()
+    record.present(false)
+  }
 }
 
 async function saveOnly() {
@@ -310,6 +355,8 @@ async function saveAndPublish() {
     await api.publishPrice(saved.id, when)
     toast.success(`已发布 v${saved.version}`)
     resetForm()
+    record.settle()
+    record.present(false)
     await load()
     emit('changed')
   } catch (e) {
@@ -398,7 +445,11 @@ async function removeDraft(plan) {
   await run(() => api.deletePrice(plan.id), '已删除草稿')
 }
 
-onMounted(load)
+onMounted(async () => {
+  await load()
+  if (props.draft?.payload) record.apply(props.draft.payload)
+  else record.present(false)
+})
 watch(() => props.sku.sku_code, () => {
   resetForm()
   load()

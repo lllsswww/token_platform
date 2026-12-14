@@ -22,6 +22,18 @@
 
     <p class="muted tiny"><router-link class="usage-link" to="/billing-guide">计费口径</router-link></p>
     <Can cap="bill.write">
+    <div class="toolbar">
+      <button class="btn" type="button" @click="startGenerate">按账期出账</button>
+    </div>
+    <DraftFormModal
+      :track="record"
+      :open="generating"
+      title="按账期出账"
+      subtitle="只能给已经结束的账期出账。"
+      label="出账"
+      :dirty="recordDirty"
+      :resumed="formResumed"
+    >
     <form class="inset-form" @submit.prevent="generate">
       <div class="grid2">
         <div v-if="canPickTenant">
@@ -43,9 +55,12 @@
       </div>
       <p class="muted tiny" style="margin-top:10px;">{{ cycleHint(selectedCycle) }} 只能给已经结束的账期出账。还没结束的账期会拒绝。后台仍会自动扫已经结束的账期。</p>
       <div class="actions" style="margin-top: 14px;">
+        <button class="btn secondary" type="button" @click="record.askClose()">取消</button>
         <button class="btn" type="submit" :disabled="saving">按账期出账</button>
       </div>
     </form>
+    </DraftFormModal>
+    <DraftDock :drafts="formDrafts" :hidden="formAnyOpen" @open="pageDraft.resume" @drop="pageDraft.drop" />
     </Can>
 
     <div class="bill-list">
@@ -267,6 +282,9 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { api } from '../api'
 import { hasCap, isTenantScope, session } from '../auth'
 import Can from '../components/Can.vue'
+import DraftDock from '../components/DraftDock.vue'
+import DraftFormModal from '../components/DraftFormModal.vue'
+import { useDraftPage } from '../composables/formDraft'
 import TenantSelect from '../components/TenantSelect.vue'
 import { cycleHint, cycleLabel, defaultPeriod, quarterOptions } from '../billing-cycle'
 import { isReceivable, receivableAmount } from '../dashboard-util'
@@ -283,6 +301,7 @@ const open = ref('')
 const error = ref('')
 const loading = ref(false)
 const saving = ref(false)
+const generating = ref(false)
 const busy = ref('')
 const adjustAmount = ref('')
 const adjustReason = ref('')
@@ -291,6 +310,27 @@ const form = reactive({
   tenant_id: '',
   period: defaultPeriod('monthly'),
 })
+const pageDraft = useDraftPage('bills')
+const formDrafts = pageDraft.drafts
+const formResumed = pageDraft.resumed
+const formAnyOpen = pageDraft.anyOpen
+const record = pageDraft.track({
+  kind: 'bill',
+  open: generating,
+  slot: () => 'bill:new',
+  payload: () => ({ tenant_id: form.tenant_id, period: form.period }),
+  title: () => '按账期出账',
+  hint: () => String(form.period || ''),
+  apply(payload) {
+    form.tenant_id = payload.tenant_id || ''
+    form.period = payload.period || defaultPeriod('monthly')
+  },
+})
+const recordDirty = record.dirty
+
+function startGenerate() {
+  record.openFresh(() => {})
+}
 const portal = computed(() => isTenantScope())
 const canPayBill = computed(() => hasCap('order.write') || hasCap('recharge.write'))
 const canPickTenant = computed(() => hasCap('tenant.read') && session.data_scope?.type !== 'tenant')
@@ -481,6 +521,8 @@ async function generate() {
   try {
     const tenantId = Number(form.tenant_id || session.data_scope?.tenant_id)
     const row = await api.generateBill({ tenant_id: tenantId, period: String(form.period) })
+    record.settle()
+    generating.value = false
     toast.success(`已出账 ${row.bill_no}，总额 ${formatMoney(row.total_amount)}`)
     await reload()
     await toggle(row)

@@ -7,7 +7,11 @@ vi.mock('../api', () => ({
   api: new Proxy({}, { get: (_t, name) => (...a) => mocks[name](...a) }),
 }))
 const route = reactive({ query: {} })
-vi.mock('vue-router', () => ({ useRoute: () => route }))
+vi.mock('vue-router', () => ({
+  useRoute: () => route,
+  useRouter: () => ({ push() {} }),
+  onBeforeRouteLeave() {},
+}))
 
 import { applyIdentity, clearSession } from '../auth'
 import Tenants from './Tenants.vue'
@@ -65,7 +69,11 @@ describe('/tenants?q= (opened from the quick search)', () => {
     }))
     await open()
     expect(w.text()).toContain('未开通登录')
-    expect(w.text()).toContain('不会另开一户')
+    await w.find('.tn-name').trigger('click')
+    const detail = document.body.querySelector('[aria-label="客户详情"]')
+    expect(detail).toBeTruthy()
+    expect(detail.textContent).toContain('不会直接成为企业')
+    expect(document.body.querySelector('.drawer')).toBeNull()
   })
 
   it('puts 删除 after 停用 when the operator can write', async () => {

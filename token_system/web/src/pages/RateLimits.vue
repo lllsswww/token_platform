@@ -8,7 +8,17 @@
       </Can>
     </div>
 
-    <form v-if="editing" class="inset-form" @submit.prevent="save">
+    <DraftFormModal
+      :track="record"
+      :open="editing"
+      :title="form.id ? '编辑限流规则' : '新建限流规则'"
+      subtitle="同一维度、指标和模型只能有一条规则；保存后约 2 秒内对新请求生效。"
+      label="限流规则"
+      wide
+      :dirty="recordDirty"
+      :resumed="formResumed"
+    >
+    <form class="inset-form" @submit.prevent="save">
       <div class="hint-row">同一维度、指标和模型（或接口）只能有一条规则。Key×Model、用户、接口与全平台规则同时生效。</div>
       <div class="grid2">
         <div>
@@ -104,10 +114,11 @@
         </div>
       </div>
       <div class="actions" style="margin-top: 14px;">
-        <button class="btn secondary" type="button" @click="editing = false">取消</button>
+        <button class="btn secondary" type="button" @click="record.askClose()">取消</button>
         <button class="btn" type="submit" :disabled="saving">保存</button>
       </div>
     </form>
+    </DraftFormModal>
 
     <div v-for="group in groups" :key="group.scope" class="cap-group" style="margin-bottom: 14px;">
       <h2>{{ group.title }}</h2>
@@ -148,6 +159,7 @@
         </tbody>
       </table>
     </div>
+    <DraftDock :drafts="formDrafts" :hidden="formAnyOpen" @open="pageDraft.resume" @drop="pageDraft.drop" />
   </section>
 </template>
 
@@ -158,6 +170,9 @@ import { hasCap, session } from '../auth'
 import Can from '../components/Can.vue'
 import TenantSelect from '../components/TenantSelect.vue'
 import SearchSelect from '../components/SearchSelect.vue'
+import DraftDock from '../components/DraftDock.vue'
+import DraftFormModal from '../components/DraftFormModal.vue'
+import { useDraftPage } from '../composables/formDraft'
 import { tokenOptions } from '../select-options'
 import { useConfirm } from '../composables/useConfirm'
 import { useToast } from '../composables/useToast'
@@ -192,6 +207,37 @@ const userSelectOptions = computed(() => {
   }))
 })
 const form = reactive(emptyForm())
+const pageDraft = useDraftPage('rate-limits')
+const formDrafts = pageDraft.drafts
+const formResumed = pageDraft.resumed
+const formAnyOpen = pageDraft.anyOpen
+const record = pageDraft.track({
+  kind: 'rule',
+  open: editing,
+  slot: () => (form.id ? `rule:${form.id}` : 'rule:new'),
+  payload: () => ({
+    id: form.id,
+    scope: form.scope,
+    scope_id: form.scope_id,
+    metric: form.metric,
+    threshold: form.threshold,
+    status: form.status,
+    public_model: form.public_model,
+    api_path: form.api_path,
+    algo: form.algo,
+    action: form.action,
+    degrade_to: form.degrade_to,
+    window: form.window,
+    max_wait_ms: form.max_wait_ms,
+    priority: form.priority,
+  }),
+  title: () => (form.id ? '编辑限流规则' : '新建限流规则'),
+  hint: () => form.public_model || form.scope || '',
+  apply(payload) {
+    Object.assign(form, emptyForm(), payload)
+  },
+})
+const recordDirty = record.dirty
 const needsModel = computed(() => form.scope === 'tenant_model' || form.scope === 'token_model')
 
 function emptyForm() {
@@ -297,29 +343,31 @@ function onMetricChange() {
 }
 
 function startCreate() {
-  Object.assign(form, emptyForm())
-  onScopeChange()
-  editing.value = true
+  record.openFresh(() => {
+    Object.assign(form, emptyForm())
+    onScopeChange()
+  })
 }
 
 function startEdit(item) {
-  Object.assign(form, {
-    id: item.id,
-    scope: item.scope,
-    scope_id: item.scope_id,
-    metric: item.metric,
-    threshold: item.threshold,
-    status: item.status,
-    public_model: item.scope === 'api' ? '' : (item.public_model || ''),
-    api_path: item.scope === 'api' ? (item.public_model || '/v1/chat/completions') : '/v1/chat/completions',
-    algo: item.metric === 'concurrency' ? 'fixed' : (item.algo || 'fixed'),
-    action: item.action || 'deny',
-    degrade_to: item.degrade_to || '',
-    window: item.window || defaultWindow(item.metric),
-    max_wait_ms: item.max_wait_ms || 200,
-    priority: item.priority ?? 0,
+  record.openFresh(() => {
+    Object.assign(form, {
+      id: item.id,
+      scope: item.scope,
+      scope_id: item.scope_id,
+      metric: item.metric,
+      threshold: item.threshold,
+      status: item.status,
+      public_model: item.scope === 'api' ? '' : (item.public_model || ''),
+      api_path: item.scope === 'api' ? (item.public_model || '/v1/chat/completions') : '/v1/chat/completions',
+      algo: item.metric === 'concurrency' ? 'fixed' : (item.algo || 'fixed'),
+      action: item.action || 'deny',
+      degrade_to: item.degrade_to || '',
+      window: item.window || defaultWindow(item.metric),
+      max_wait_ms: item.max_wait_ms || 200,
+      priority: item.priority ?? 0,
+    })
   })
-  editing.value = true
 }
 
 function scopeNeedsID(scope) {
@@ -345,6 +393,7 @@ async function save() {
     }
     if (form.id) await api.updateRateLimit(form.id, body)
     else await api.createRateLimit(body)
+    record.settle()
     editing.value = false
     toast.success('已保存，约 2 秒内对新请求生效')
     await load()

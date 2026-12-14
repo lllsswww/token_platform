@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-// 夹具：固定用量解析口径。prompt_tokens 含缓存；超限缓存在解析层记 0；超限推理不单列。
+// 测试替身：固定用量解析口径。prompt_tokens 含缓存；超限缓存在解析层记 0；超限推理不单列。
 func TestFixtureUsageBuckets(t *testing.T) {
 	t.Run("openai cached_tokens stay inside prompt", func(t *testing.T) {
 		got := Parse([]byte(`{"usage":{"prompt_tokens":100,"completion_tokens":8,"total_tokens":108,"prompt_tokens_details":{"cached_tokens":30},"completion_tokens_details":{"reasoning_tokens":2}}}`), false)

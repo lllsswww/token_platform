@@ -1,6 +1,6 @@
 <template>
   <section class="card">
-    <div v-if="error" class="alert err">{{ error }}</div>
+    <div v-if="error && !anyOpen" class="alert err">{{ error }}</div>
 
     <div class="toolbar">
       <Can cap="route.write">
@@ -16,140 +16,154 @@
       />
     </div>
 
-    <form v-if="editing" class="inset-form" @submit.prevent="save">
-      <div class="hint-row">同一对外模型可以挂多条渠道。权重只参与加权轮询。租户留空是公共池，填写后仅该租户能走到这条渠道。成本系数只给成本选路用。客户定价按对外模型一份；上游成本按这条渠道记，可空。渠道「下架」会使该模型在校验闸返回 MODEL_OFFLINE。状态为启用且渠道在线的对外模型，会同时出现在模型广场。</div>
-      <div class="kind-switch wrap" role="tablist" aria-label="能力">
-        <button
-          v-for="item in modalityChoices"
-          :key="item.value"
-          type="button"
-          role="tab"
-          :class="{ 'is-on': form.modality === item.value }"
-          :aria-selected="form.modality === item.value"
-          :disabled="shapeLocked"
-          @click="pickModality(item.value)"
-        >
-          {{ item.label }}
-        </button>
-      </div>
-      <p class="muted tiny">{{ activeModality.hint }}</p>
-      <p v-if="shapeLocked" class="muted tiny">这个对外模型已有映射，能力与定价沿用已有设置。这里只填这一条渠道的上游成本。</p>
-
-      <div class="grid2">
-        <div>
-          <label>对外模型名 public_model</label>
-          <input v-model="form.public_model" required placeholder="demo-model" :disabled="!!form.id || !!attachTo" />
+    <FormModal
+      ref="routeModal"
+      :open="editing"
+      :title="form.id ? '编辑映射' : (attachTo ? '添加渠道' : '新建映射')"
+      subtitle="同一对外模型可以挂多条渠道。权重只参与加权轮询。租户留空是公共池。"
+      label="映射"
+      wide
+      :dirty="routeDirty"
+      :resumed="formResumed"
+      @close="onRouteClose"
+      @draft="onRouteDraft"
+      @stay="leave.stay"
+    >
+      <div v-if="error" class="alert err">{{ error }}</div>
+      <form id="route-form" @submit.prevent="save">
+        <div class="hint-row">同一对外模型可以挂多条渠道。权重只参与加权轮询。租户留空是公共池，填写后仅该租户能走到这条渠道。成本系数只给成本选路用。客户定价按对外模型一份；上游成本按这条渠道记，可空。渠道「下架」会使该模型在校验闸返回 MODEL_OFFLINE。状态为启用且渠道在线的对外模型，会同时出现在模型广场。</div>
+        <div class="kind-switch wrap" role="tablist" aria-label="能力">
+          <button
+            v-for="item in modalityChoices"
+            :key="item.value"
+            type="button"
+            role="tab"
+            :class="{ 'is-on': form.modality === item.value }"
+            :aria-selected="form.modality === item.value"
+            :disabled="shapeLocked"
+            @click="pickModality(item.value)"
+          >
+            {{ item.label }}
+          </button>
         </div>
-        <div>
-          <label>上游模型名 upstream_model</label>
-          <input v-model="form.upstream_model" required :placeholder="litellmChannel ? 'anthropic/claude-sonnet' : '可与对外名不同'" />
-          <p v-if="upstreamHint" class="muted tiny">{{ upstreamHint }}</p>
-          <div v-if="templateIDs.length || jimengChannel" class="chip-row">
-            <button v-for="id in templateIDs" :key="id" class="chip" type="button" @click="form.upstream_model = id">{{ id }}</button>
-            <button v-if="jimengChannel" class="chip" type="button" @click="useJimeng">jimeng_t2i_v40</button>
+        <p class="muted tiny">{{ activeModality.hint }}</p>
+        <p v-if="shapeLocked" class="muted tiny">这个对外模型已有映射，能力与定价沿用已有设置。这里只填这一条渠道的上游成本。</p>
+
+        <div class="grid2">
+          <div>
+            <label>对外模型名 public_model</label>
+            <input v-model="form.public_model" required placeholder="demo-model" :disabled="!!form.id || !!attachTo" />
+          </div>
+          <div>
+            <label>上游模型名 upstream_model</label>
+            <input v-model="form.upstream_model" required :placeholder="litellmChannel ? 'anthropic/claude-sonnet' : '可与对外名不同'" />
+            <p v-if="upstreamHint" class="muted tiny">{{ upstreamHint }}</p>
+            <div v-if="templateIDs.length || jimengChannel" class="chip-row">
+              <button v-for="id in templateIDs" :key="id" class="chip" type="button" @click="form.upstream_model = id">{{ id }}</button>
+              <button v-if="jimengChannel" class="chip" type="button" @click="useJimeng">jimeng_t2i_v40</button>
+            </div>
+          </div>
+          <div>
+            <label>渠道</label>
+            <SearchSelect v-model="form.channel_id" :options="channelSelectOptions" required number placeholder="请选择" search-placeholder="搜索渠道" />
+          </div>
+          <div>
+            <label>权重</label>
+            <input v-model.number="form.weight" type="number" min="1" max="1000" required />
+          </div>
+          <div>
+            <label>优先级</label>
+            <input v-model="form.priority" type="number" step="1" placeholder="0" />
+            <p class="muted tiny">只有尝试次数大于 1 时，数值越大越先试；与限流策略的优先级不是同一字段</p>
+          </div>
+          <div>
+            <label>状态</label>
+            <select v-model="form.status">
+              <option value="enabled">启用</option>
+              <option value="disabled">停用</option>
+            </select>
+          </div>
+          <div>
+            <label>租户 tenant_id</label>
+            <input v-model="form.tenant_id" type="number" min="1" placeholder="空 = 公共池" />
+          </div>
+          <div>
+            <label>成本系数 cost_coef</label>
+            <input v-model="form.cost_coef" type="number" min="0" step="any" placeholder="空 = 不参与成本选路" />
           </div>
         </div>
-        <div>
-          <label>渠道</label>
-          <SearchSelect v-model="form.channel_id" :options="channelSelectOptions" required number placeholder="请选择" search-placeholder="搜索渠道" />
-        </div>
-        <div>
-          <label>权重</label>
-          <input v-model.number="form.weight" type="number" min="1" max="1000" required />
-        </div>
-        <div>
-          <label>优先级</label>
-          <input v-model="form.priority" type="number" step="1" placeholder="0" />
-          <p class="muted tiny">只有尝试次数大于 1 时，数值越大越先试；与限流策略的优先级不是同一字段</p>
-        </div>
-        <div>
-          <label>状态</label>
-          <select v-model="form.status">
-            <option value="enabled">启用</option>
-            <option value="disabled">停用</option>
-          </select>
-        </div>
-        <div>
-          <label>租户 tenant_id</label>
-          <input v-model="form.tenant_id" type="number" min="1" placeholder="空 = 公共池" />
-        </div>
-        <div>
-          <label>成本系数 cost_coef</label>
-          <input v-model="form.cost_coef" type="number" min="0" step="any" placeholder="空 = 不参与成本选路" />
-        </div>
-      </div>
 
-      <h2 class="section-label">客户定价</h2>
-      <p class="muted tiny">{{ listHint }}</p>
-      <p v-if="shapeLocked || !canPublish" class="muted tiny">{{ listSummary }}</p>
-      <template v-else>
+        <h2 class="section-label">客户定价</h2>
+        <p class="muted tiny">{{ listHint }}</p>
+        <p v-if="shapeLocked || !canPublish" class="muted tiny">{{ listSummary }}</p>
+        <template v-else>
+          <div class="grid2">
+            <template v-if="isMedia(form.modality)">
+              <div>
+                <label>{{ activeModality.listLabel }}</label>
+                <input v-model="form.list_unit" type="number" min="0" step="any" :placeholder="activeModality.listPlaceholder" />
+              </div>
+            </template>
+            <template v-else>
+              <div>
+                <label>输入价（元 / 百万 tokens）</label>
+                <input v-model="form.list_input" type="number" min="0" step="any" placeholder="未命中缓存的输入" />
+              </div>
+              <div v-if="form.modality === 'chat'">
+                <label>缓存命中输入价（元 / 百万 tokens）</label>
+                <input v-model="form.list_cache" type="number" min="0" step="any" placeholder="留空则与输入价相同" />
+              </div>
+              <div v-if="form.modality !== 'embedding'">
+                <label>输出价（元 / 百万 tokens）</label>
+                <input v-model="form.list_output" type="number" min="0" step="any" placeholder="生成的输出" />
+              </div>
+            </template>
+          </div>
+          <template v-if="form.modality === 'chat'">
+            <button class="btn link" type="button" style="margin-top: 8px;" @click="showMore = !showMore">{{ showMore ? '收起更多计费项' : '更多计费项' }}</button>
+            <div v-if="showMore" class="grid2" style="margin-top: 10px;">
+              <div>
+                <label>缓存写入价（元 / 百万 tokens）</label>
+                <input v-model="form.list_cache_write" type="number" min="0" step="any" placeholder="留空则与输入价相同" />
+              </div>
+              <div>
+                <label>推理价（元 / 百万 tokens）</label>
+                <input v-model="form.list_reasoning" type="number" min="0" step="any" placeholder="留空则与输出价相同" />
+              </div>
+              <div>
+                <label>工具调用价（元 / 次）</label>
+                <input v-model="form.list_tool" type="number" min="0" step="any" placeholder="留空则不计" />
+              </div>
+            </div>
+          </template>
+        </template>
+
+        <h2 class="section-label">上游成本</h2>
+        <p class="muted tiny">{{ activeModality.costHint }}</p>
         <div class="grid2">
           <template v-if="isMedia(form.modality)">
             <div>
-              <label>{{ activeModality.listLabel }}</label>
-              <input v-model="form.list_unit" type="number" min="0" step="any" :placeholder="activeModality.listPlaceholder" />
+              <label>{{ activeModality.costLabel }}</label>
+              <input v-model="form.cost_unit_price" type="number" min="0" step="any" placeholder="空 = 这条映射不计上游成本" />
             </div>
           </template>
           <template v-else>
             <div>
-              <label>输入价（元 / 百万 tokens）</label>
-              <input v-model="form.list_input" type="number" min="0" step="any" placeholder="未命中缓存的输入" />
-            </div>
-            <div v-if="form.modality === 'chat'">
-              <label>缓存命中输入价（元 / 百万 tokens）</label>
-              <input v-model="form.list_cache" type="number" min="0" step="any" placeholder="留空则与输入价相同" />
+              <label>上游输入单价（元 / 百万 tokens）</label>
+              <input v-model="form.cost_input_price" type="number" min="0" step="any" placeholder="空 = 这条映射不计上游成本" />
             </div>
             <div v-if="form.modality !== 'embedding'">
-              <label>输出价（元 / 百万 tokens）</label>
-              <input v-model="form.list_output" type="number" min="0" step="any" placeholder="生成的输出" />
+              <label>上游输出单价（元 / 百万 tokens）</label>
+              <input v-model="form.cost_output_price" type="number" min="0" step="any" placeholder="空 = 输出不计成本" />
             </div>
           </template>
         </div>
-        <template v-if="form.modality === 'chat'">
-          <button class="btn link" type="button" style="margin-top: 8px;" @click="showMore = !showMore">{{ showMore ? '收起更多计费项' : '更多计费项' }}</button>
-          <div v-if="showMore" class="grid2" style="margin-top: 10px;">
-            <div>
-              <label>缓存写入价（元 / 百万 tokens）</label>
-              <input v-model="form.list_cache_write" type="number" min="0" step="any" placeholder="留空则与输入价相同" />
-            </div>
-            <div>
-              <label>推理价（元 / 百万 tokens）</label>
-              <input v-model="form.list_reasoning" type="number" min="0" step="any" placeholder="留空则与输出价相同" />
-            </div>
-            <div>
-              <label>工具调用价（元 / 次）</label>
-              <input v-model="form.list_tool" type="number" min="0" step="any" placeholder="留空则不计" />
-            </div>
-          </div>
-        </template>
+      </form>
+      <template #footer="{ requestClose }">
+        <button class="btn secondary" type="button" @click="requestClose">取消</button>
+        <button class="btn" type="submit" form="route-form" :disabled="saving">保存</button>
       </template>
-
-      <h2 class="section-label">上游成本</h2>
-      <p class="muted tiny">{{ activeModality.costHint }}</p>
-      <div class="grid2">
-        <template v-if="isMedia(form.modality)">
-          <div>
-            <label>{{ activeModality.costLabel }}</label>
-            <input v-model="form.cost_unit_price" type="number" min="0" step="any" placeholder="空 = 这条映射不计上游成本" />
-          </div>
-        </template>
-        <template v-else>
-          <div>
-            <label>上游输入单价（元 / 百万 tokens）</label>
-            <input v-model="form.cost_input_price" type="number" min="0" step="any" placeholder="空 = 这条映射不计上游成本" />
-          </div>
-          <div v-if="form.modality !== 'embedding'">
-            <label>上游输出单价（元 / 百万 tokens）</label>
-            <input v-model="form.cost_output_price" type="number" min="0" step="any" placeholder="空 = 输出不计成本" />
-          </div>
-        </template>
-      </div>
-
-      <div class="actions" style="margin-top: 14px;">
-        <button class="btn secondary" type="button" @click="editing = false">取消</button>
-        <button class="btn" type="submit" :disabled="saving">保存</button>
-      </div>
-    </form>
+    </FormModal>
 
     <div v-if="groups.length === 0 && !editing" class="muted" data-routes-empty>
       {{ search.trim() ? '没有符合搜索条件的映射。' : '还没有映射。先建渠道，再把对外模型勾到一条或多条渠道上。' }}
@@ -178,7 +192,7 @@
             <th>成本系数</th>
             <th>上游单价</th>
             <th>状态</th>
-            <th v-if="canWrite">操作</th>
+            <th>操作</th>
           </tr>
         </thead>
         <tbody>
@@ -186,7 +200,7 @@
             <td>
               <span class="name-with-dot">
                 <span class="dot" :class="channelDot(item)"></span>
-                {{ item.channel_name }}
+                <button class="link-name" type="button" @click="openRouteDetail(item)">{{ item.channel_name }}</button>
               </span>
               <div v-if="accessLabel(item)" class="muted tiny">{{ accessLabel(item) }}</div>
             </td>
@@ -218,9 +232,12 @@
             <td class="mono">{{ item.cost_coef == null ? '—' : item.cost_coef }}</td>
             <td class="mono tiny">{{ upstreamPriceText(item) }}</td>
             <td><span class="badge" :class="item.status === 'enabled' ? 'on' : 'off'">{{ item.status === 'enabled' ? '启用' : '停用' }}</span></td>
-            <td v-if="canWrite">
-              <button class="btn link" type="button" @click="startEdit(item)">编辑</button>
-              <button class="btn link" type="button" @click="remove(item)">删除</button>
+            <td>
+              <button class="btn link" type="button" @click="openRouteDetail(item)">详情</button>
+              <template v-if="canWrite">
+                <button class="btn link" type="button" @click="startEdit(item)">编辑</button>
+                <button class="btn link" type="button" @click="remove(item)">删除</button>
+              </template>
             </td>
           </tr>
         </tbody>
@@ -237,55 +254,70 @@
           <button class="btn secondary btn-sm" type="button" @click="startPolicy">新建策略</button>
         </Can>
       </header>
-      <form v-if="policyEditing" class="inset-form" @submit.prevent="savePolicy">
-        <div class="grid2">
-          <div>
-            <label>范围</label>
-            <select v-model="policy.scope">
-              <option value="model">模型</option>
-              <option value="tenant">租户</option>
-              <option value="tenant_model">租户 + 模型</option>
-            </select>
+      <FormModal
+        ref="policyModal"
+        :open="policyEditing"
+        :title="policy.id ? '编辑策略' : '新建策略'"
+        subtitle="只能把尝试次数、粘滞和缓存再收紧。停用的行不会进入快照。"
+        label="收紧策略"
+        wide
+        :dirty="policyDirty"
+        :resumed="formResumed"
+        @close="onPolicyClose"
+        @draft="onPolicyDraft"
+        @stay="leave.stay"
+      >
+        <div v-if="error" class="alert err">{{ error }}</div>
+        <form id="route-policy-form" @submit.prevent="savePolicy">
+          <div class="grid2">
+            <div>
+              <label>范围</label>
+              <select v-model="policy.scope">
+                <option value="model">模型</option>
+                <option value="tenant">租户</option>
+                <option value="tenant_model">租户 + 模型</option>
+              </select>
+            </div>
+            <div>
+              <label>状态</label>
+              <select v-model="policy.status">
+                <option value="enabled">启用</option>
+                <option value="disabled">停用</option>
+              </select>
+            </div>
+            <div v-if="policy.scope !== 'model'">
+              <label>租户</label>
+              <input v-model="policy.tenant_id" type="number" min="1" required />
+            </div>
+            <div v-if="policy.scope !== 'tenant'">
+              <label>对外模型</label>
+              <input v-model="policy.public_model" required />
+            </div>
+            <div>
+              <label>尝试次数（空 = 沿用进程）</label>
+              <input v-model="policy.failover_attempts" type="number" min="1" max="3" placeholder="沿用" />
+            </div>
+            <div>
+              <label>粘滞</label>
+              <select v-model="policy.sticky">
+                <option value="">沿用</option>
+                <option value="off">关闭</option>
+              </select>
+            </div>
+            <div>
+              <label>缓存</label>
+              <select v-model="policy.cache">
+                <option value="">沿用</option>
+                <option value="off">关闭</option>
+              </select>
+            </div>
           </div>
-          <div>
-            <label>状态</label>
-            <select v-model="policy.status">
-              <option value="enabled">启用</option>
-              <option value="disabled">停用</option>
-            </select>
-          </div>
-          <div v-if="policy.scope !== 'model'">
-            <label>租户</label>
-            <input v-model="policy.tenant_id" type="number" min="1" required />
-          </div>
-          <div v-if="policy.scope !== 'tenant'">
-            <label>对外模型</label>
-            <input v-model="policy.public_model" required />
-          </div>
-          <div>
-            <label>尝试次数（空 = 沿用进程）</label>
-            <input v-model="policy.failover_attempts" type="number" min="1" max="3" placeholder="沿用" />
-          </div>
-          <div>
-            <label>粘滞</label>
-            <select v-model="policy.sticky">
-              <option value="">沿用</option>
-              <option value="off">关闭</option>
-            </select>
-          </div>
-          <div>
-            <label>缓存</label>
-            <select v-model="policy.cache">
-              <option value="">沿用</option>
-              <option value="off">关闭</option>
-            </select>
-          </div>
-        </div>
-        <div class="actions" style="margin-top: 14px;">
-          <button class="btn secondary" type="button" @click="policyEditing = false">取消</button>
-          <button class="btn" type="submit" :disabled="policySaving">保存</button>
-        </div>
-      </form>
+        </form>
+        <template #footer="{ requestClose }">
+          <button class="btn secondary" type="button" @click="requestClose">取消</button>
+          <button class="btn" type="submit" form="route-policy-form" :disabled="policySaving">保存</button>
+        </template>
+      </FormModal>
       <table v-if="policies.length">
         <thead>
           <tr><th>范围</th><th>租户</th><th>模型</th><th>尝试</th><th>粘滞</th><th>缓存</th><th>状态</th><th v-if="canWrite">操作</th></tr>
@@ -308,22 +340,55 @@
       </table>
       <p v-else class="muted">还没有收紧策略。不填时全平台沿用进程配置。</p>
     </article>
+
+    <FormModal
+      :open="!!routeDetail"
+      :title="routeDetail ? routeDetail.public_model : '映射'"
+      :subtitle="routeDetail ? routeDetail.channel_name : ''"
+      label="映射详情"
+      :guard="false"
+      wide
+      @close="routeDetail = null"
+    >
+      <dl v-if="routeDetail" class="prov-dl">
+        <dt>对外模型</dt><dd class="mono">{{ routeDetail.public_model }}</dd>
+        <dt>上游模型</dt><dd class="mono">{{ routeDetail.upstream_model }}</dd>
+        <dt>渠道</dt><dd>{{ routeDetail.channel_name }}</dd>
+        <dt>能力</dt><dd>{{ modalityLabel(routeDetail.modality) }}</dd>
+        <dt>权重</dt><dd>{{ routeDetail.weight || 1 }}</dd>
+        <dt>优先级</dt><dd>{{ routeDetail.priority || 0 }}</dd>
+        <dt>租户</dt><dd>{{ tenantText(routeDetail) }}</dd>
+        <dt>成本系数</dt><dd class="mono">{{ routeDetail.cost_coef == null ? '—' : routeDetail.cost_coef }}</dd>
+        <dt>上游单价</dt><dd class="mono">{{ upstreamPriceText(routeDetail) }}</dd>
+        <dt>状态</dt><dd>{{ routeDetail.status === 'enabled' ? '启用' : '停用' }}</dd>
+      </dl>
+      <template v-if="routeDetail && canWrite" #footer>
+        <button class="btn" type="button" @click="startEdit(routeDetail)">编辑</button>
+      </template>
+    </FormModal>
+
+    <DraftDock :drafts="formDrafts" :hidden="anyOpen" @open="resumeDraft" @drop="dropDraft" />
   </section>
 </template>
 
 <script setup>
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
+import { onBeforeRouteLeave, useRouter } from 'vue-router'
 import { api } from '../api'
 import { hasCap, isTenantScope } from '../auth'
 import Can from '../components/Can.vue'
 import SearchSelect from '../components/SearchSelect.vue'
+import FormModal from '../components/FormModal.vue'
+import DraftDock from '../components/DraftDock.vue'
 import { channelOptions } from '../select-options'
 import { billUnitLabel } from '../bill-unit'
 import { fromMillionPrice, meterListed, millionPriceLabel, toMillionPrice } from '../token-price'
 import { useConfirm } from '../composables/useConfirm'
 import { useToast } from '../composables/useToast'
+import { splitDraftSlot, useDraftSession, useLeaveGuard } from '../composables/formDraft'
 import { FormError, isInputProblem } from '../form-error'
 
+const router = useRouter()
 const { ask: askConfirm } = useConfirm()
 const toast = useToast()
 
@@ -398,6 +463,180 @@ const policySaving = ref(false)
 const policy = reactive(emptyPolicy())
 const form = reactive(emptyForm())
 const attachTo = ref('')
+const routeDetail = ref(null)
+const sessionDraft = useDraftSession('routes')
+const formDrafts = sessionDraft.book.drafts
+const formResumed = sessionDraft.resumed
+const leave = useLeaveGuard()
+const routeModal = ref(null)
+const policyModal = ref(null)
+const anyOpen = computed(() => !!(editing.value || policyEditing.value || routeDetail.value))
+
+function routePayload() {
+  return {
+    id: form.id,
+    origin_modality: form.origin_modality,
+    public_model: form.public_model,
+    upstream_model: form.upstream_model,
+    channel_id: form.channel_id,
+    status: form.status,
+    weight: form.weight,
+    priority: form.priority,
+    tenant_id: form.tenant_id,
+    cost_coef: form.cost_coef,
+    cost_input_price: form.cost_input_price,
+    cost_output_price: form.cost_output_price,
+    cost_unit_price: form.cost_unit_price,
+    modality: form.modality,
+    list_input: form.list_input,
+    list_output: form.list_output,
+    list_cache: form.list_cache,
+    list_cache_write: form.list_cache_write,
+    list_reasoning: form.list_reasoning,
+    list_tool: form.list_tool,
+    list_unit: form.list_unit,
+    showMore: showMore.value,
+    attachTo: attachTo.value,
+  }
+}
+
+function policyPayload() {
+  return {
+    id: policy.id,
+    scope: policy.scope,
+    tenant_id: policy.tenant_id,
+    public_model: policy.public_model,
+    failover_attempts: policy.failover_attempts,
+    sticky: policy.sticky,
+    cache: policy.cache,
+    status: policy.status,
+  }
+}
+
+const routeDirty = computed(() => editing.value && sessionDraft.dirty(routePayload()))
+const policyDirty = computed(() => policyEditing.value && sessionDraft.dirty(policyPayload()))
+
+function routeSlot() {
+  if (form.id) return `route:${form.id}`
+  if (attachTo.value) return `route-add:${attachTo.value}`
+  return 'route:new'
+}
+
+function policySlot() {
+  return policy.id ? `policy:${policy.id}` : 'policy:new'
+}
+
+function requestLeave(action) {
+  if (editing.value && routeDirty.value) {
+    leave.requestLeave(true, () => routeModal.value?.requestClose(), action)
+    return
+  }
+  if (policyEditing.value && policyDirty.value) {
+    leave.requestLeave(true, () => policyModal.value?.requestClose(), action)
+    return
+  }
+  action()
+}
+
+onBeforeRouteLeave((to) => {
+  if (!(routeDirty.value || policyDirty.value)) return true
+  requestLeave(() => router.push(to.fullPath))
+  return false
+})
+
+function presentRoute(fromDraft) {
+  sessionDraft.arm(routePayload(), fromDraft)
+  editing.value = true
+  nextTick(() => {
+    if (editing.value) sessionDraft.arm(routePayload(), fromDraft)
+  })
+}
+
+function presentPolicy(fromDraft) {
+  sessionDraft.arm(policyPayload(), fromDraft)
+  policyEditing.value = true
+}
+
+function onRouteClose(reason) {
+  if (reason === 'discard') sessionDraft.abandon(routeSlot())
+  editing.value = false
+  leave.finish()
+}
+
+function onRouteDraft() {
+  const title = form.id ? '编辑映射' : (attachTo.value ? '添加渠道' : '新建映射')
+  const ok = sessionDraft.keep(routeSlot(), {
+    title,
+    hint: form.public_model || '未命名',
+    payload: routePayload(),
+  })
+  if (!ok) {
+    toast.error('草稿没有保存下来，请稍后再试')
+    leave.stay()
+    return
+  }
+  editing.value = false
+  leave.finish()
+}
+
+function onPolicyClose(reason) {
+  if (reason === 'discard') sessionDraft.abandon(policySlot())
+  policyEditing.value = false
+  leave.finish()
+}
+
+function onPolicyDraft() {
+  const ok = sessionDraft.keep(policySlot(), {
+    title: policy.id ? '编辑策略' : '新建策略',
+    hint: policy.public_model || policy.scope || '',
+    payload: policyPayload(),
+  })
+  if (!ok) {
+    toast.error('草稿没有保存下来，请稍后再试')
+    leave.stay()
+    return
+  }
+  policyEditing.value = false
+  leave.finish()
+}
+
+function dropDraft(entry) {
+  sessionDraft.book.drop(entry.slot)
+}
+
+function resumeDraft(entry) {
+  requestLeave(() => applyDraft(entry))
+}
+
+function applyDraft(entry) {
+  const payload = entry?.payload || {}
+  const { kind } = splitDraftSlot(entry.slot)
+  routeDetail.value = null
+  if (kind === 'route' || kind === 'route-add') {
+    policyEditing.value = false
+    attachTo.value = payload.attachTo || ''
+    showMore.value = !!payload.showMore
+    const fields = { ...payload }
+    delete fields.showMore
+    delete fields.attachTo
+    Object.assign(form, emptyForm(), fields)
+    presentRoute(true)
+    return
+  }
+  if (kind === 'policy') {
+    editing.value = false
+    Object.assign(policy, emptyPolicy(), payload)
+    presentPolicy(true)
+  }
+}
+
+function openRouteDetail(item) {
+  requestLeave(() => {
+    editing.value = false
+    policyEditing.value = false
+    routeDetail.value = item
+  })
+}
 
 function emptyForm() {
   return {
@@ -828,22 +1067,30 @@ function emptyPolicy() {
 }
 
 function startPolicy() {
-  Object.assign(policy, emptyPolicy())
-  policyEditing.value = true
+  requestLeave(() => {
+    routeDetail.value = null
+    editing.value = false
+    Object.assign(policy, emptyPolicy())
+    presentPolicy(false)
+  })
 }
 
 function editPolicy(row) {
-  Object.assign(policy, emptyPolicy(), {
-    id: row.id,
-    scope: row.scope,
-    tenant_id: row.tenant_id || '',
-    public_model: row.public_model || '',
-    failover_attempts: row.failover_attempts ?? '',
-    sticky: row.sticky || '',
-    cache: row.cache || '',
-    status: row.status || 'enabled',
+  requestLeave(() => {
+    routeDetail.value = null
+    editing.value = false
+    Object.assign(policy, emptyPolicy(), {
+      id: row.id,
+      scope: row.scope,
+      tenant_id: row.tenant_id || '',
+      public_model: row.public_model || '',
+      failover_attempts: row.failover_attempts ?? '',
+      sticky: row.sticky || '',
+      cache: row.cache || '',
+      status: row.status || 'enabled',
+    })
+    presentPolicy(false)
   })
-  policyEditing.value = true
 }
 
 async function savePolicy() {
@@ -862,6 +1109,7 @@ async function savePolicy() {
     }
     if (policy.id) await api.updateRoutePolicy(policy.id, body)
     else await api.createRoutePolicy(body)
+    sessionDraft.settle(policySlot())
     policyEditing.value = false
     toast.success('策略已保存，网关将在数秒内拉取新快照')
     await load()
@@ -886,45 +1134,57 @@ async function removePolicy(row) {
 }
 
 function startCreate() {
-  attachTo.value = ''
-  Object.assign(form, emptyForm())
-  showMore.value = false
-  editing.value = true
+  requestLeave(() => {
+    routeDetail.value = null
+    policyEditing.value = false
+    attachTo.value = ''
+    Object.assign(form, emptyForm())
+    showMore.value = false
+    presentRoute(false)
+  })
 }
 
 function startAdd(model) {
-  attachTo.value = model
-  const hit = items.value.find((row) => row.public_model === model)
-  Object.assign(form, emptyForm(), {
-    public_model: model,
-    upstream_model: model,
-    weight: 1,
-    modality: hit?.modality || 'chat',
+  requestLeave(() => {
+    routeDetail.value = null
+    policyEditing.value = false
+    attachTo.value = model
+    const hit = items.value.find((row) => row.public_model === model)
+    Object.assign(form, emptyForm(), {
+      public_model: model,
+      upstream_model: model,
+      weight: 1,
+      modality: hit?.modality || 'chat',
+    })
+    showMore.value = false
+    presentRoute(false)
   })
-  showMore.value = false
-  editing.value = true
 }
 
 function startEdit(item) {
-  attachTo.value = item.public_model
-  Object.assign(form, emptyForm(), {
-    id: item.id,
-    origin_modality: item.modality || 'chat',
-    public_model: item.public_model,
-    upstream_model: item.upstream_model,
-    channel_id: item.channel_id,
-    status: item.status,
-    weight: item.weight || 1,
-    priority: item.priority || 0,
-    tenant_id: item.tenant_id || '',
-    cost_coef: item.cost_coef == null ? '' : item.cost_coef,
-    modality: item.modality || 'chat',
-    cost_input_price: !isMedia(item.modality) && item.cost_input_price ? toMillionPrice(item.cost_input_price) : '',
-    cost_output_price: !isMedia(item.modality) && item.modality !== 'embedding' && item.cost_output_price ? toMillionPrice(item.cost_output_price) : '',
-    cost_unit_price: isMedia(item.modality) ? (item.cost_unit_price || '') : '',
+  requestLeave(() => {
+    routeDetail.value = null
+    policyEditing.value = false
+    attachTo.value = item.public_model
+    Object.assign(form, emptyForm(), {
+      id: item.id,
+      origin_modality: item.modality || 'chat',
+      public_model: item.public_model,
+      upstream_model: item.upstream_model,
+      channel_id: item.channel_id,
+      status: item.status,
+      weight: item.weight || 1,
+      priority: item.priority || 0,
+      tenant_id: item.tenant_id || '',
+      cost_coef: item.cost_coef == null ? '' : item.cost_coef,
+      modality: item.modality || 'chat',
+      cost_input_price: !isMedia(item.modality) && item.cost_input_price ? toMillionPrice(item.cost_input_price) : '',
+      cost_output_price: !isMedia(item.modality) && item.modality !== 'embedding' && item.cost_output_price ? toMillionPrice(item.cost_output_price) : '',
+      cost_unit_price: isMedia(item.modality) ? (item.cost_unit_price || '') : '',
+    })
+    fillList(item.public_model)
+    presentRoute(false)
   })
-  fillList(item.public_model)
-  editing.value = true
 }
 
 watch(() => String(form.public_model || '').trim(), (name) => {
@@ -941,6 +1201,7 @@ watch(() => String(form.public_model || '').trim(), (name) => {
 async function save() {
   saving.value = true
   error.value = ''
+  const draftSlot = routeSlot()
   try {
     if (!shapeLocked.value && canPublish.value && listTouched() && !listReady()) {
       throw new FormError(isMedia(form.modality) ? '请填写大于 0 的单价，或留空暂不发布' : '请把该类型的定价填完整，或全部留空')
@@ -1014,6 +1275,7 @@ async function save() {
         published = true
       }
     }
+    sessionDraft.settle(draftSlot)
     editing.value = false
     toast.success(published ? '已保存，定价已更新' : '已保存，网关将在数秒内拉取新快照')
     await load()

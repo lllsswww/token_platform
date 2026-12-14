@@ -6,7 +6,7 @@ import { api, abortRouteRequests } from './api'
 import { useToast } from './composables/useToast'
 import { session, clearSession, hasAny, setLoginSurface, entryMatchesSession } from './auth'
 import { ensureSession } from './boot'
-import { guardLoginRedirect, installSessionFlow } from './session-flow'
+import { dropPhoneOnLoad, guardLoginRedirect, installSessionFlow } from './session-flow'
 import { installReauthHooks } from './composables/useReauth'
 import { firstAllowedPath, menuVisible, pageByPath } from './ui-registry'
 import './styles.css'
@@ -22,6 +22,8 @@ router.beforeEach(async (to, from) => {
   if (from.path !== to.path) abortRouteRequests()
   await ensureSession()
   if (to.meta.login) setLoginSurface(to.meta.login)
+  const withoutPhone = dropPhoneOnLoad(to, from)
+  if (withoutPhone) return withoutPhone
   if (to.meta.public) {
     if (to.meta.login && session.user) {
       if (!entryMatchesSession(to.meta.login)) {

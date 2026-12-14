@@ -20,6 +20,7 @@ const Login = () => import('./pages/Login.vue')
 const PasswordChange = () => import('./pages/PasswordChange.vue')
 const Invites = () => import('./pages/Invites.vue')
 const EnterpriseEmail = () => import('./pages/EnterpriseEmail.vue')
+const LoginLog = () => import('./pages/LoginLog.vue')
 const Home = () => import('./pages/Home.vue')
 const Forbidden = () => import('./pages/Forbidden.vue')
 const Users = () => import('./pages/Users.vue')
@@ -118,8 +119,9 @@ export const routes = [
   { path: '/resource-overview', component: ResourceOverview, meta: { caps: ['provisioning.read'] } },
   { path: '/members', redirect: (to) => ({ path: '/account-center', query: { ...to.query, section: 'accounts' } }) },
   { path: '/account/password', component: PasswordChange },
-  { path: '/account/invites', component: Invites, meta: { caps: [] } },
-  { path: '/account/email', component: EnterpriseEmail, meta: { caps: [] } },
+  { path: '/account/invites', component: Invites, meta: { caps: [], title: '企业邀请' } },
+  { path: '/account/email', component: EnterpriseEmail, meta: { caps: [], title: '绑定企业邮箱' } },
+  { path: '/account/login-log', component: LoginLog, meta: { caps: [], title: '登录记录' } },
   { path: '/kyc', component: Kyc, meta: { caps: ['kyc.read'] } },
   { path: '/kyc-review', component: KycReview, meta: { caps: ['kyc.read'] } },
   { path: '/health', component: Health, meta: { caps: ['health.read'] } },

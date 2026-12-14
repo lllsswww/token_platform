@@ -72,6 +72,8 @@ POST /exports export.create export_task
 POST /iam/idps iam.create iam
 POST /iam/roles iam.create iam
 POST /iam/users iam.create iam
+POST /iam/users/:id/force-logout auth.session.revoke user
+POST /iam/users/:id/reset-password auth.password.reset user
 POST /invoice-profile/sync invoice.profile.sync invoice_profile
 POST /invoices invoice.request invoice
 POST /invoices/:no/credit invoice.credit invoice
@@ -183,6 +185,8 @@ POST /auth/register | public: self-registration, no admin actor
 POST /auth/sms/send | public: sends a login code, no admin actor
 POST /auth/phone/status | public: phone lookup, no admin actor
 POST /auth/sso/callback | public: identity-provider callback, no admin actor
+POST /auth/password/forgot | public: sends a reset code to a verified address, no admin actor
+POST /auth/password/reset | public: the handler writes its own auth.password.recover audit row
 POST /auth/verify-email | public: token link in a mail, no admin actor
 POST /auth/verify-email/resend | the caller's own mail resend, no business change
 POST /auth/password | the handler writes its own auth.password audit row

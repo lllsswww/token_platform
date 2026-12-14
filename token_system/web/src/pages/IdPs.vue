@@ -8,7 +8,18 @@
       </Can>
     </div>
 
-    <form v-if="editing" class="inset-form" @submit.prevent="save">
+    <DraftFormModal
+      :track="record"
+      :open="editing"
+      :title="form.id ? '编辑认证源' : '新建认证源'"
+      subtitle="配置 OIDC 或 LDAP 与组到角色的映射；首次 SSO 登录按映射赋角色。"
+      label="认证源"
+      wide
+      :dirty="recordDirty"
+      :resumed="formResumed"
+      secret-note
+    >
+    <form class="inset-form" @submit.prevent="save">
       <div class="grid2">
         <div>
           <label>名称</label>
@@ -80,10 +91,11 @@
         <button class="btn secondary btn-sm" type="button" @click="form.role_maps.push({ external_group: '', role_code: '' })">添加映射</button>
       </div>
       <div class="actions" style="margin-top: 14px;">
-        <button class="btn secondary" type="button" @click="editing = false">取消</button>
+        <button class="btn secondary" type="button" @click="record.askClose()">取消</button>
         <button class="btn" type="submit" :disabled="saving">保存</button>
       </div>
     </form>
+    </DraftFormModal>
 
     <table>
       <thead>
@@ -113,6 +125,7 @@
         </tr>
       </tbody>
     </table>
+    <DraftDock :drafts="formDrafts" :hidden="formAnyOpen" @open="pageDraft.resume" @drop="pageDraft.drop" />
   </section>
 </template>
 
@@ -121,6 +134,9 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { api } from '../api'
 import { hasCap } from '../auth'
 import Can from '../components/Can.vue'
+import DraftDock from '../components/DraftDock.vue'
+import DraftFormModal from '../components/DraftFormModal.vue'
+import { useDraftPage } from '../composables/formDraft'
 import { useConfirm } from '../composables/useConfirm'
 import { useToast } from '../composables/useToast'
 
@@ -134,6 +150,38 @@ const editing = ref(false)
 const saving = ref(false)
 const canWrite = computed(() => hasCap('iam.idp.write'))
 const form = reactive(emptyForm())
+const pageDraft = useDraftPage('idps')
+const formDrafts = pageDraft.drafts
+const formResumed = pageDraft.resumed
+const formAnyOpen = pageDraft.anyOpen
+const record = pageDraft.track({
+  kind: 'idp',
+  open: editing,
+  slot: () => (form.id ? `idp:${form.id}` : 'idp:new'),
+  payload: () => ({
+    id: form.id,
+    name: form.name,
+    type: form.type,
+    issuer: form.issuer,
+    client_id: form.client_id,
+    client_secret: form.client_secret,
+    status: form.status,
+    redirect_uri: form.redirect_uri,
+    default_role_code: form.default_role_code,
+    federated_logout: form.federated_logout,
+    host: form.host,
+    bind_dn_template: form.bind_dn_template,
+    role_maps: form.role_maps.map((m) => ({ ...m })),
+  }),
+  title: () => (form.id ? '编辑认证源' : '新建认证源'),
+  hint: () => form.name || '',
+  secret: true,
+  apply(payload) {
+    Object.assign(form, emptyForm(), payload, { client_secret: '' })
+    if (!Array.isArray(form.role_maps)) form.role_maps = []
+  },
+})
+const recordDirty = record.dirty
 
 function emptyForm() {
   return {
@@ -175,31 +223,33 @@ async function load() {
 }
 
 function startCreate() {
-  Object.assign(form, emptyForm())
-  editing.value = true
+  record.openFresh(() => {
+    Object.assign(form, emptyForm())
+  })
 }
 
 function startEdit(item) {
-  const extra = parseExtra(item)
-  Object.assign(form, emptyForm(), {
-    id: item.id,
-    name: item.name,
-    type: item.type,
-    issuer: item.issuer || '',
-    client_id: item.client_id || '',
-    client_secret: '',
-    status: item.status || 'enabled',
-    redirect_uri: extra.redirect_uri || '',
-    default_role_code: extra.default_role_code || '',
-    federated_logout: !!extra.federated_logout,
-    host: extra.host || '',
-    bind_dn_template: extra.bind_dn_template || '',
-    role_maps: (item.role_maps || []).map((m) => ({
-      external_group: m.external_group,
-      role_code: m.role_code,
-    })),
+  record.openFresh(() => {
+    const extra = parseExtra(item)
+    Object.assign(form, emptyForm(), {
+      id: item.id,
+      name: item.name,
+      type: item.type,
+      issuer: item.issuer || '',
+      client_id: item.client_id || '',
+      client_secret: '',
+      status: item.status || 'enabled',
+      redirect_uri: extra.redirect_uri || '',
+      default_role_code: extra.default_role_code || '',
+      federated_logout: !!extra.federated_logout,
+      host: extra.host || '',
+      bind_dn_template: extra.bind_dn_template || '',
+      role_maps: (item.role_maps || []).map((m) => ({
+        external_group: m.external_group,
+        role_code: m.role_code,
+      })),
+    })
   })
-  editing.value = true
 }
 
 function extraPayload() {
@@ -231,6 +281,7 @@ async function save() {
     }
     if (form.id) await api.updateIdP(form.id, body)
     else await api.createIdP(body)
+    record.settle()
     editing.value = false
     toast.success('已保存。首次 SSO 登录按映射表赋角色，重新登录后菜单按能力码变化。')
     await load()

@@ -67,6 +67,9 @@ func (s *Server) authMethods(c *gin.Context) {
 		}
 		out = m
 	}
+	if v := strings.TrimSpace(s.AgreementVersion); v != "" {
+		out.Agreement = &auth.Agreement{Version: v, URL: strings.TrimSpace(s.AgreementURL)}
+	}
 	out.Items = filterIdPEntry(out.Items, c.Query("entry"))
 	c.JSON(http.StatusOK, out)
 }
@@ -136,32 +139,46 @@ func (s *Server) ssoCallback(c *gin.Context) {
 	p, returnTo, failTo, err := sso.HandleCallback(c.Request.Context(), in)
 	if err != nil {
 		log.Printf("sso callback: %v", err)
-		c.Redirect(http.StatusFound, auth.WithLoginError(failTo, "sso"))
-		return
-	}
-	ident, err := s.Auth.CurrentUser(c.Request.Context(), p.UserID)
-	if err != nil {
-		if errors.Is(err, auth.ErrMemberPending) {
-			c.Redirect(http.StatusFound, "/portal/login?view=employee&error=member_pending")
-			return
+		logEntry := ""
+		if strings.TrimSpace(failTo) != "" {
+			logEntry = entryFromLoginFail(failTo)
 		}
-		if errors.Is(err, auth.ErrAccountDisabled) {
-			c.Redirect(http.StatusFound, "/portal/login?error=account_disabled")
-			return
-		}
+		s.appendLoginLog(c, store.LoginLogRow{Entry: logEntry, Method: "sso", Result: "fail", Reason: "sso"})
 		c.Redirect(http.StatusFound, auth.WithLoginError(failTo, "sso"))
 		return
 	}
 	ssoEntry := entryFromLoginFail(failTo)
+	ssoFail := func(reason string) {
+		s.appendLoginLog(c, store.LoginLogRow{UserID: p.UserID, Entry: ssoEntry, Method: "sso", Result: "fail", Reason: reason})
+	}
+	ident, err := s.Auth.CurrentUser(c.Request.Context(), p.UserID)
+	if err != nil {
+		if errors.Is(err, auth.ErrMemberPending) {
+			ssoFail("MEMBER_PENDING")
+			c.Redirect(http.StatusFound, "/portal/login?view=employee&error=member_pending")
+			return
+		}
+		if errors.Is(err, auth.ErrAccountDisabled) {
+			ssoFail("ACCOUNT_DISABLED")
+			c.Redirect(http.StatusFound, "/portal/login?error=account_disabled")
+			return
+		}
+		ssoFail("sso")
+		c.Redirect(http.StatusFound, auth.WithLoginError(failTo, "sso"))
+		return
+	}
 	if !s.entryAllowedForHost(c, ssoEntry) || !auth.AllowsEntry(ssoEntry, ident) {
+		ssoFail("WRONG_ENTRY")
 		c.Redirect(http.StatusFound, auth.WithLoginError(failTo, "wrong_entry"))
 		return
 	}
 	sid, err := s.Sessions.Create(c.Request.Context(), p.UserID)
 	if err != nil {
+		ssoFail("session")
 		c.Redirect(http.StatusFound, auth.WithLoginError(failTo, "sso"))
 		return
 	}
+	s.appendLoginLog(c, store.LoginLogRow{UserID: p.UserID, Entry: ssoEntry, Method: "sso", Result: "ok"})
 	s.setSessionCookie(c, sid, int(s.Sessions.TTL().Seconds()))
 	s.setLandCookie(c)
 	if returnTo == "" {
@@ -183,13 +200,24 @@ func (s *Server) login(c *gin.Context) {
 		fail(c, http.StatusBadRequest, "invalid json")
 		return
 	}
+	method := strings.ToLower(strings.TrimSpace(in.Method))
+	// Every outcome below, success or not, ends in one login record.
+	logMethod, logName := "password", strings.TrimSpace(in.Name)
+	if method == "sms" {
+		logMethod = "sms"
+	}
+	if logName == "" {
+		logName = strings.TrimSpace(in.Phone)
+	}
+	defer func() {
+		s.recordLogin(c, strings.ToLower(strings.TrimSpace(in.Entry)), logMethod, logName)
+	}()
 	// The host check runs before any credential is looked at, so a platform
 	// password typed into the portal never reaches the account check.
 	if entry := strings.ToLower(strings.TrimSpace(in.Entry)); (entry == "console" || entry == "portal") && !s.entryAllowedForHost(c, entry) {
 		failCode(c, http.StatusForbidden, "wrong entry", "WRONG_ENTRY")
 		return
 	}
-	method := strings.ToLower(strings.TrimSpace(in.Method))
 	var userID int64
 	var loginKey string
 	if method == "sms" {
@@ -198,6 +226,7 @@ func (s *Server) login(c *gin.Context) {
 			return
 		}
 		userID = id
+		c.Set(ctxLoginUser, id)
 	} else {
 		name := strings.TrimSpace(in.Name)
 		if name == "" && strings.TrimSpace(in.Phone) != "" {
@@ -223,6 +252,7 @@ func (s *Server) login(c *gin.Context) {
 			return
 		}
 		userID = p.UserID
+		c.Set(ctxLoginUser, p.UserID)
 	}
 	ident, err := s.Auth.CurrentUser(c.Request.Context(), userID)
 	if err != nil {
@@ -237,6 +267,7 @@ func (s *Server) login(c *gin.Context) {
 		fail(c, http.StatusUnauthorized, "invalid credentials")
 		return
 	}
+	c.Set(ctxLoginIdP, ident.IdP)
 	entry := strings.ToLower(strings.TrimSpace(in.Entry))
 	if entry != "console" && entry != "portal" {
 		fail(c, http.StatusBadRequest, "invalid entry")

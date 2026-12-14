@@ -38,7 +38,17 @@
       </template>
 
       <template #above>
-        <form v-if="editing" class="inset-form" @submit.prevent="save">
+        <DraftFormModal
+          :track="record"
+          :open="editing"
+          :title="form.id ? '编辑 API Key' : '签发 API Key'"
+          subtitle="设置持有人、模型与 IP 限制；明文密钥仅在签发成功时展示一次。"
+          label="API Key"
+          wide
+          :dirty="recordDirty"
+          :resumed="formResumed"
+        >
+        <form class="inset-form" @submit.prevent="save">
           <div class="grid2">
             <div>
               <label>名称</label>
@@ -81,10 +91,11 @@
             <p v-if="portal && canIssue && !canAssign" class="muted tiny" style="grid-column: 1 / -1;">这把 Key 只属于当前账号，费用记在企业账单上。</p>
           </div>
           <div class="actions" style="margin-top: 14px;">
-            <button class="btn secondary" type="button" @click="editing = false">取消</button>
+            <button class="btn secondary" type="button" @click="record.askClose()">取消</button>
             <button class="btn" type="submit" :disabled="saving">{{ form.id ? '保存' : '签发' }}</button>
           </div>
         </form>
+        </DraftFormModal>
       </template>
 
       <template #cell-key="{ row: item }">
@@ -108,6 +119,7 @@
         <span v-if="item.status === 'revoked'" class="muted">—</span>
       </template>
     </DataTable>
+    <DraftDock :drafts="formDrafts" :hidden="formAnyOpen" @open="pageDraft.resume" @drop="pageDraft.drop" />
   </section>
 </template>
 
@@ -118,6 +130,9 @@ import { hasCap, session } from '../auth'
 import Can from '../components/Can.vue'
 import TenantSelect from '../components/TenantSelect.vue'
 import DataTable from '../components/DataTable.vue'
+import DraftDock from '../components/DraftDock.vue'
+import DraftFormModal from '../components/DraftFormModal.vue'
+import { useDraftPage } from '../composables/formDraft'
 import { usePagedList } from '../composables/usePagedList'
 import { useConfirm } from '../composables/useConfirm'
 import { useToast } from '../composables/useToast'
@@ -156,6 +171,40 @@ const form = reactive({
   allowed_models_text: '',
   ip_allowlist_text: '',
 })
+const pageDraft = useDraftPage('tokens')
+const formDrafts = pageDraft.drafts
+const formResumed = pageDraft.resumed
+const formAnyOpen = pageDraft.anyOpen
+const record = pageDraft.track({
+  kind: 'token',
+  open: editing,
+  slot: () => (form.id ? `token:${form.id}` : 'token:new'),
+  payload: () => ({
+    id: form.id,
+    name: form.name,
+    tenant_id: form.tenant_id,
+    user_id: form.user_id,
+    expire_at: form.expire_at,
+    status: form.status,
+    allowed_models_text: form.allowed_models_text,
+    ip_allowlist_text: form.ip_allowlist_text,
+  }),
+  title: () => (form.id ? '编辑 API Key' : '签发 API Key'),
+  hint: () => form.name || '',
+  apply(payload) {
+    Object.assign(form, {
+      id: null,
+      name: '',
+      tenant_id: 0,
+      user_id: '',
+      expire_at: '',
+      status: 'active',
+      allowed_models_text: '',
+      ip_allowlist_text: '',
+    }, payload)
+  },
+})
+const recordDirty = record.dirty
 
 const emptyHint = computed(() => {
   if (list.filters.status === 'all') return '还没有 API Key（已吊销的默认不显示）'
@@ -259,34 +308,37 @@ async function loadForm() {
 }
 
 function startCreate() {
-  notice.value = ''
-  issued.value = ''
-  Object.assign(form, {
-    id: null,
-    name: '',
-    tenant_id: canPickTenant.value ? 0 : Number(session.data_scope?.tenant_id || 0),
-    user_id: '',
-    expire_at: '',
-    status: 'active',
-    allowed_models_text: '',
-    ip_allowlist_text: '',
+  record.openFresh(() => {
+    notice.value = ''
+    issued.value = ''
+    Object.assign(form, {
+      id: null,
+      name: '',
+      tenant_id: canPickTenant.value ? 0 : Number(session.data_scope?.tenant_id || 0),
+      user_id: '',
+      expire_at: '',
+      status: 'active',
+      allowed_models_text: '',
+      ip_allowlist_text: '',
+    })
   })
-  editing.value = true
 }
 
 function startEdit(item) {
-  notice.value = ''
-  issued.value = ''
-  Object.assign(form, {
-    id: item.id,
-    name: item.name,
-    tenant_id: item.tenant_id,
-    expire_at: '',
-    status: item.status,
-    allowed_models_text: (item.allowed_models || []).join(', '),
-    ip_allowlist_text: (item.ip_allowlist || []).join(', '),
+  record.openFresh(() => {
+    notice.value = ''
+    issued.value = ''
+    Object.assign(form, {
+      id: item.id,
+      name: item.name,
+      tenant_id: item.tenant_id,
+      user_id: '',
+      expire_at: '',
+      status: item.status,
+      allowed_models_text: (item.allowed_models || []).join(', '),
+      ip_allowlist_text: (item.ip_allowlist || []).join(', '),
+    })
   })
-  editing.value = true
 }
 
 async function save() {
@@ -300,6 +352,7 @@ async function save() {
         allowed_models: parseList(form.allowed_models_text),
         ip_allowlist: parseList(form.ip_allowlist_text),
       })
+      record.settle()
       editing.value = false
       notice.value = '已更新。删缓存后新请求立即按新 CIDR / 模型生效'
       await list.reload()
@@ -324,6 +377,7 @@ async function save() {
       else body.user_id = Number(form.user_id)
     }
     const data = await api.createToken(body)
+    record.settle()
     editing.value = false
     issued.value = data.plaintext || ''
     notice.value = '已签发 API Key，明文只展示这一次'

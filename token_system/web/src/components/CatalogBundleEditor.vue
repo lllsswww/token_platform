@@ -1,4 +1,14 @@
 <template>
+  <DraftFormModal
+    :track="record"
+    :open="open"
+    :title="bundleForm.id ? '修改套餐' : '编排一套套餐'"
+    subtitle="勾选要放进这套的商品；结算价以已发布的价格为准。"
+    label="套餐"
+    wide
+    :dirty="recordDirty"
+    :resumed="formResumed"
+  >
   <form class="inset-form" @submit.prevent="save">
     <h2 class="section-label" style="margin-top:0;">{{ bundleForm.id ? '修改套餐' : '编排一套套餐' }}</h2>
     <div class="grid2">
@@ -72,17 +82,20 @@
       </div>
     </div>
     <div class="actions" style="margin-top:14px;">
-      <button class="btn secondary" type="button" @click="emit('cancel')">取消</button>
+      <button class="btn secondary" type="button" @click="record.askClose()">取消</button>
       <button class="btn" type="submit" :disabled="saving || !bundleForm.sku_ids.length || !!bundleGap">保存套餐</button>
       <span v-if="bundleGap" class="tiny danger-text">{{ bundleGap }}</span>
     </div>
   </form>
+  </DraftFormModal>
 </template>
 
 <script setup>
-import { computed, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { api } from '../api'
 import { hasCap } from '../auth'
+import DraftFormModal from './DraftFormModal.vue'
+import { useDraftPage } from '../composables/formDraft'
 import { SKU_TYPES, typeLabel } from '../catalog-util'
 
 // Create or edit one bundle (and, for bundle.write holders, add a scenario).
@@ -96,6 +109,7 @@ const props = defineProps({
   bundles: { type: Array, default: () => [] },
   scenarios: { type: Array, default: () => [] },
   reload: { type: Function, required: true },
+  draft: { type: Object, default: null },
 })
 const emit = defineEmits(['start', 'fail', 'notice', 'saved', 'cancel'])
 
@@ -133,6 +147,7 @@ function initialForm() {
 }
 
 const bundleForm = reactive(initialForm())
+const open = ref(true)
 const saving = ref(false)
 const scenarioCreating = ref(false)
 const scenarioSaving = ref(false)
@@ -141,6 +156,61 @@ const scenarioDraft = reactive({
   name: '',
   summary: '',
   required_types: [],
+})
+
+function bundlePayload() {
+  return {
+    ...bundleForm,
+    sku_ids: [...bundleForm.sku_ids],
+    scenarioDraft: {
+      code: scenarioDraft.code,
+      name: scenarioDraft.name,
+      summary: scenarioDraft.summary,
+      required_types: [...scenarioDraft.required_types],
+    },
+    scenarioCreating: scenarioCreating.value,
+  }
+}
+
+const pageDraft = useDraftPage('catalog')
+const formResumed = pageDraft.resumed
+const record = pageDraft.track({
+  kind: 'bundle',
+  open,
+  slot: () => (bundleForm.id ? `bundle:${bundleForm.id}` : 'bundle:new'),
+  payload: bundlePayload,
+  title: () => (bundleForm.id ? '修改套餐' : '编排一套套餐'),
+  hint: () => bundleForm.name,
+  apply(payload) {
+    const sku_ids = Array.isArray(payload.sku_ids) ? payload.sku_ids.slice() : []
+    Object.assign(bundleForm, {
+      id: 0,
+      name: '',
+      status: 'on_sale',
+      duration_months: '',
+      sku_ids: [],
+      scenario_code: 'general',
+      bundle_type: 'standard',
+    }, payload, { sku_ids })
+    if (payload.scenarioDraft) {
+      scenarioDraft.code = payload.scenarioDraft.code || ''
+      scenarioDraft.name = payload.scenarioDraft.name || ''
+      scenarioDraft.summary = payload.scenarioDraft.summary || ''
+      scenarioDraft.required_types = Array.isArray(payload.scenarioDraft.required_types)
+        ? payload.scenarioDraft.required_types.slice()
+        : []
+    }
+    scenarioCreating.value = !!payload.scenarioCreating
+  },
+  afterClose() {
+    emit('cancel')
+  },
+})
+const recordDirty = record.dirty
+
+onMounted(() => {
+  if (props.draft?.payload) record.apply(props.draft.payload)
+  else record.present(false)
 })
 
 const scenarioChoices = computed(() => {
@@ -193,9 +263,11 @@ async function save() {
       body.bundle_type = current?.bundle_type || 'standard'
       body.price_mode = current?.price_mode || 'sum'
       await api.updateBundle(bundleForm.id, body)
+      record.settle()
       emit('saved', '套餐已更新。')
     } else {
       await api.createBundle(body)
+      record.settle()
       emit('saved', '套餐已保存。在售之后，客户可以在这里直接选这套。')
     }
   } catch (e) {

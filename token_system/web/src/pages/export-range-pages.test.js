@@ -5,7 +5,11 @@ const mocks = {}
 vi.mock('../api', () => ({
   api: new Proxy({}, { get: (_t, name) => (...a) => mocks[name](...a) }),
 }))
-vi.mock('vue-router', () => ({ useRoute: () => ({ query: {} }) }))
+vi.mock('vue-router', () => ({
+  useRoute: () => ({ query: {} }),
+  useRouter: () => ({ push() {} }),
+  onBeforeRouteLeave() {},
+}))
 
 const downloads = []
 vi.mock('../csv-export', () => ({

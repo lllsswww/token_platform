@@ -24,6 +24,8 @@ type Mailer interface {
 
 type FakeMailer struct {
 	Last map[string]string
+	// Bodies holds the text of the last notice per address (key "notice:<to>").
+	Bodies map[string]string
 }
 
 func (m *FakeMailer) SendVerify(to, token string) error {
@@ -35,11 +37,15 @@ func (m *FakeMailer) SendVerify(to, token string) error {
 	return nil
 }
 
-func (m *FakeMailer) SendNotice(to, subject, _ string) error {
+func (m *FakeMailer) SendNotice(to, subject, body string) error {
 	if m.Last == nil {
 		m.Last = map[string]string{}
 	}
+	if m.Bodies == nil {
+		m.Bodies = map[string]string{}
+	}
 	m.Last["notice:"+to] = subject
+	m.Bodies["notice:"+to] = body
 	log.Printf("notify mail fake: to=%s subject=%s", to, subject)
 	return nil
 }
@@ -54,6 +60,10 @@ type registerBody struct {
 	Phone           string `json:"phone"`
 	Code            string `json:"code"`
 	Invite          string `json:"invite"`
+	// Agree and AgreementVersion are read only when AGREEMENT is on (see
+	// Server.AgreementVersion). AgreementVersion is the version the page showed.
+	Agree            bool   `json:"agree"`
+	AgreementVersion string `json:"agreement_version"`
 }
 
 type verifyBody struct {
@@ -76,6 +86,9 @@ func (s *Server) register(c *gin.Context) {
 	var in registerBody
 	if err := c.ShouldBindJSON(&in); err != nil {
 		fail(c, http.StatusBadRequest, "invalid json")
+		return
+	}
+	if !s.checkAgreement(c, in) {
 		return
 	}
 	if strings.TrimSpace(in.Phone) != "" {
@@ -144,6 +157,7 @@ func (s *Server) registerJoin(c *gin.Context, in registerBody) {
 		return
 	}
 	if joined.Pending {
+		s.recordAgreement(c, joined.UserID, joined.TenantID)
 		if !joined.Replay {
 			_ = s.Store.AppendAudit(store.AuditRow{
 				ActorUserID: joined.UserID,
@@ -225,6 +239,7 @@ func (s *Server) failRegister(c *gin.Context, err error) {
 
 func (s *Server) finishRegister(c *gin.Context, userID, tenantID int64, email string, replay bool, action string) {
 	s.ensureTenantAccount(tenantID)
+	s.recordAgreement(c, userID, tenantID)
 	if !replay {
 		_ = s.Store.AppendAudit(store.AuditRow{
 			ActorUserID: userID,
@@ -249,6 +264,7 @@ func (s *Server) finishRegister(c *gin.Context, userID, tenantID int64, email st
 		return
 	}
 	s.setSessionCookie(c, sid, int(s.Sessions.TTL().Seconds()))
+	s.appendLoginLog(c, store.LoginLogRow{UserID: userID, Entry: "portal", Method: "register", Result: "ok"})
 	token := ""
 	if ident.User.EmailStatus != "verified" {
 		token = s.issueVerify(userID, email)

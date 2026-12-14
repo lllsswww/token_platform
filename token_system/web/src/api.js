@@ -137,7 +137,7 @@ export async function request(path, opts = {}, replayed = {}) {
       err.cancelled = true
       throw err
     }
-    const publicAuth = ['/api/v1/auth/login', '/api/v1/auth/register', '/api/v1/auth/phone/status', '/api/v1/auth/sms/send', '/api/v1/auth/verify-email', '/api/v1/auth/me', '/api/v1/auth/methods']
+    const publicAuth = ['/api/v1/auth/login', '/api/v1/auth/register', '/api/v1/auth/phone/status', '/api/v1/auth/sms/send', '/api/v1/auth/verify-email', '/api/v1/auth/password/forgot', '/api/v1/auth/password/reset', '/api/v1/auth/me', '/api/v1/auth/methods']
     if (data.code === 'PASSWORD_CHANGE_REQUIRED') {
       window.dispatchEvent(new CustomEvent('cp:password-required'))
     }
@@ -221,6 +221,9 @@ export const api = {
   reauth: (password) => request('/api/v1/auth/reauth', { method: 'POST', body: JSON.stringify({ password }) }),
   me: () => request('/api/v1/auth/me'),
   changePassword: (body) => request('/api/v1/auth/password', { method: 'POST', body: JSON.stringify(body) }),
+  forgotPassword: (email) => request('/api/v1/auth/password/forgot', { method: 'POST', body: JSON.stringify({ email }) }),
+  resetPassword: (body) => request('/api/v1/auth/password/reset', { method: 'POST', body: JSON.stringify(body) }),
+  myLoginLog: (params) => request(listPath('/api/v1/auth/login-log', params)),
   authMethods: (entry) => request('/api/v1/auth/methods' + (entry ? `?entry=${encodeURIComponent(entry)}` : '')),
   listMembers: (tenantId) => request('/api/v1/members' + (tenantId ? `?tenant_id=${encodeURIComponent(tenantId)}` : '')),
   createSubAccount: (body) => request('/api/v1/members/sub-accounts', { method: 'POST', body: JSON.stringify(body) }),
@@ -307,6 +310,9 @@ export const api = {
   listUsers: (params) => request(listPath('/api/v1/iam/users', params)),
   createUser: (body) => request('/api/v1/iam/users', { method: 'POST', body: JSON.stringify(body) }),
   updateUser: (id, body) => request(`/api/v1/iam/users/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
+  resetUserPassword: (id, body) => request(`/api/v1/iam/users/${id}/reset-password`, { method: 'POST', body: JSON.stringify(body || {}) }),
+  forceLogoutUser: (id) => request(`/api/v1/iam/users/${id}/force-logout`, { method: 'POST', body: '{}' }),
+  listLoginLog: (params) => request(listPath('/api/v1/iam/login-log', params)),
   listRoles: () => request('/api/v1/iam/roles'),
   createRole: (body) => request('/api/v1/iam/roles', { method: 'POST', body: JSON.stringify(body) }),
   deleteRole: (id) => request(`/api/v1/iam/roles/${id}`, { method: 'DELETE' }),

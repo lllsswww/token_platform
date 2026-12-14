@@ -3691,6 +3691,26 @@ button.sku-card.is-button { width: 100%; text-align: left; cursor: pointer; font
 .dlg-count.bad { color: var(--danger); }
 .dlg-expect { margin-bottom: 0.7rem; }
 .dlg-actions { display: flex; justify-content: flex-end; gap: 0.5rem; margin-top: 0.9rem; }
+body.form-modal-open { overflow: hidden; }
+.link-name {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.link-name:hover { color: var(--accent); }
+.tn-detail-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.2rem 1.4rem;
+}
+.tn-detail-grid .is-span { grid-column: 1 / -1; }
+@media (max-width: 720px) {
+  .tn-detail-grid { grid-template-columns: 1fr; }
+}
 
 /* ---- SKU pricing panel (batch 1A) ---- */
 .sku-pricing { margin-top: 1rem; }

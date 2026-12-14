@@ -67,12 +67,15 @@
     </DataTable>
   </section>
 
-  <div v-if="detail" class="drawer-mask" data-ro-drawer @click.self="closeDetail">
-    <aside class="drawer prov-drawer" role="dialog" aria-label="资源详情">
-      <div class="drawer-head">
-        <h2>资源详情</h2>
-        <button class="btn secondary btn-sm" type="button" data-ro-close @click="closeDetail">关闭</button>
-      </div>
+  <FormModal
+    :open="!!detail"
+    title="资源详情"
+    label="资源详情"
+    wide
+    :guard="false"
+    data-ro-drawer
+    @close="closeDetail"
+  >
       <p v-if="detailError" class="alert err" role="alert" data-ro-detail-error>{{ detailError }}</p>
       <p v-if="detailLoading" class="muted tiny">正在读取详情…</p>
       <div class="prov-detail-top">
@@ -144,8 +147,10 @@
           <button v-if="canOfferForceRelease(detail)" class="btn danger btn-sm" type="button" data-ro-detail-force @click="startForce('instance', detail.instance_id)">强制释放</button>
         </Can>
       </div>
-    </aside>
-  </div>
+    <template #footer>
+      <button class="btn secondary btn-sm" type="button" data-ro-close @click="closeDetail">关闭</button>
+    </template>
+  </FormModal>
 
   <ForceReleaseDialog v-if="force" :target="force" @close="force = null" @done="forceDone" />
 </template>
@@ -155,6 +160,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { api } from '../api'
 import { hasCap } from '../auth'
 import Can from '../components/Can.vue'
+import FormModal from '../components/FormModal.vue'
 import DataTable from '../components/DataTable.vue'
 import ForceReleaseDialog from '../components/ForceReleaseDialog.vue'
 import TenantSelect from '../components/TenantSelect.vue'

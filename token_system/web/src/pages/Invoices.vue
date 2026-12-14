@@ -18,49 +18,22 @@
     <div v-if="error" class="alert err">{{ error }}</div>
     <div v-if="notice" class="alert ok">{{ notice }}</div>
 
-    <div v-if="portal" class="toolbar">
-      <button v-if="canWrite" class="btn" type="button" @click="drawer = true">申请发票</button>
+    <div class="toolbar">
+      <button v-if="!portal || canWrite" class="btn" type="button" @click="startInvoice">{{ portal ? '申请发票' : '开票资料' }}</button>
     </div>
 
-    <div v-if="drawer" class="drawer-mask" @click.self="drawer = false">
-      <aside class="drawer" role="dialog" aria-label="申请发票">
-        <div class="drawer-head">
-          <h2>申请发票</h2>
-          <button class="btn secondary btn-sm" type="button" @click="drawer = false">关闭</button>
-        </div>
-        <p class="muted tiny">可开金额以所选账单为准。下面仍是原有资料保存和按账单号申请。</p>
-        <div class="field-stack">
-          <div>
-            <label>抬头</label>
-            <input v-model="profile.title" :disabled="!canWrite" placeholder="企业名称" />
-          </div>
-          <div>
-            <label>税号</label>
-            <input v-model="profile.tax_no" :disabled="!canWrite" placeholder="统一社会信用代码" />
-          </div>
-          <div>
-            <label>接收邮箱</label>
-            <input v-model="profile.email" :disabled="!canWrite" type="email" placeholder="可选" />
-          </div>
-          <div class="actions">
-            <button class="btn secondary" type="button" :disabled="busy" @click="syncProfile">从认证同步</button>
-            <button class="btn secondary" type="button" :disabled="busy" @click="saveProfile">保存资料</button>
-          </div>
-          <form @submit.prevent="request">
-            <label>账单号，逗号分隔</label>
-            <input v-model="billNos" required placeholder="BILL-…" />
-            <div class="actions" style="margin-top: 12px;">
-              <button class="btn" type="submit" :disabled="busy || personal">申请发票</button>
-            </div>
-          </form>
-        </div>
-      </aside>
-    </div>
-
-    <h2 v-if="!portal" class="section-label">开票资料</h2>
-    <div v-if="!portal" class="inset-form" style="margin-bottom: 18px;">
+    <DraftFormModal
+      :track="record"
+      :open="drawer"
+      title="申请发票"
+      subtitle="可开金额以所选账单为准。先保存抬头，再按账单号申请。"
+      label="申请发票"
+      wide
+      :dirty="recordDirty"
+      :resumed="formResumed"
+    >
       <div class="grid2">
-        <div v-if="canPickTenant">
+        <div v-if="!portal && canPickTenant">
           <label>租户</label>
           <TenantSelect v-model="tenantId" :tenants="tenants" required placeholder="选择租户" />
         </div>
@@ -70,7 +43,7 @@
         </div>
         <div>
           <label>税号</label>
-          <input v-model="profile.tax_no" :disabled="!canWrite" placeholder="统一社会信用代码" required />
+          <input v-model="profile.tax_no" :disabled="!canWrite" placeholder="统一社会信用代码" :required="!portal" />
         </div>
         <div>
           <label>接收邮箱</label>
@@ -78,21 +51,20 @@
         </div>
       </div>
       <div class="actions" style="margin-top: 12px;">
-        <template v-if="canWrite">
-          <button class="btn secondary" type="button" :disabled="busy" @click="syncProfile">从认证同步</button>
-          <button class="btn" type="button" :disabled="busy" @click="saveProfile">保存资料</button>
-        </template>
+        <button class="btn secondary" type="button" :disabled="busy" @click="syncProfile">从认证同步</button>
+        <button class="btn secondary" type="button" :disabled="busy" @click="saveProfile">保存资料</button>
       </div>
       <p v-if="personal" class="muted tiny">个人租户不能开企业发票。</p>
-    </div>
-
-    <form v-if="canWrite && !portal" class="inset-form" style="margin-bottom: 18px;" @submit.prevent="request">
-      <label>申请开票（账单号，逗号分隔；金额由服务端汇总）</label>
-      <input v-model="billNos" required placeholder="BILL-…" />
-      <div class="actions" style="margin-top: 12px;">
-        <button class="btn" type="submit" :disabled="busy || personal">申请开票</button>
-      </div>
-    </form>
+      <form v-if="canWrite" class="inset-form" @submit.prevent="request">
+        <label>账单号，逗号分隔</label>
+        <input v-model="billNos" required placeholder="BILL-…" />
+        <div class="actions" style="margin-top: 12px;">
+          <button class="btn secondary" type="button" @click="record.askClose()">取消</button>
+          <button class="btn" type="submit" :disabled="busy || personal">申请发票</button>
+        </div>
+      </form>
+    </DraftFormModal>
+    <DraftDock :drafts="formDrafts" :hidden="formAnyOpen" @open="pageDraft.resume" @drop="pageDraft.drop" />
 
     <div class="table-wrap">
       <table>
@@ -146,6 +118,9 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { api } from '../api'
 import { hasCap, session } from '../auth'
 import Can from '../components/Can.vue'
+import DraftDock from '../components/DraftDock.vue'
+import DraftFormModal from '../components/DraftFormModal.vue'
+import { useDraftPage } from '../composables/formDraft'
 import TenantSelect from '../components/TenantSelect.vue'
 
 const items = ref([])
@@ -157,6 +132,36 @@ const error = ref('')
 const notice = ref('')
 const busy = ref(false)
 const profile = reactive({ title: '', tax_no: '', email: '' })
+const pageDraft = useDraftPage('invoices')
+const formDrafts = pageDraft.drafts
+const formResumed = pageDraft.resumed
+const formAnyOpen = pageDraft.anyOpen
+const record = pageDraft.track({
+  kind: 'invoice',
+  open: drawer,
+  slot: () => `invoice:${effectiveTenant() || 'new'}`,
+  payload: () => ({
+    tenantId: tenantId.value,
+    billNos: billNos.value,
+    title: profile.title,
+    tax_no: profile.tax_no,
+    email: profile.email,
+  }),
+  title: () => '申请发票',
+  hint: () => profile.title || billNos.value || '',
+  apply(payload) {
+    tenantId.value = payload.tenantId || ''
+    billNos.value = payload.billNos || ''
+    profile.title = payload.title || ''
+    profile.tax_no = payload.tax_no || ''
+    profile.email = payload.email || ''
+  },
+})
+const recordDirty = record.dirty
+
+function startInvoice() {
+  record.openFresh(() => {})
+}
 const portal = computed(() => session.data_scope?.type === 'tenant')
 const canPickTenant = computed(() => hasCap('tenant.read') && !portal.value)
 const canWrite = computed(() => portal.value && hasCap('invoice.write'))
@@ -257,6 +262,7 @@ async function request() {
     const nos = billNos.value.split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean)
     const row = await api.requestInvoice({ tenant_id: effectiveTenant(), bill_nos: nos })
     notice.value = `已申请 ${row.invoice_no}，金额 ${formatMoney(row.amount)}`
+    record.settle()
     billNos.value = ''
     drawer.value = false
     await reload()

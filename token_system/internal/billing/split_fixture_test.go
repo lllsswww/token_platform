@@ -8,7 +8,7 @@ import (
 	"github.com/shopspring/decimal"
 )
 
-// 夹具：计价层在拆桶规则启用时拒绝仍超限的用量；未启用时不因此拒绝。
+// 测试替身：计价层在拆桶规则启用时拒绝仍超限的用量；未启用时不因此拒绝。
 // 冻结封顶仍把差额留给 billing_anomaly，不向客户多收。
 func TestFixtureUsageSplitAndFreezeCap(t *testing.T) {
 	fx := FXSnapshot{Rate: decimal.NewFromInt(1)}

@@ -82,6 +82,14 @@ type Provider interface {
 type Methods struct {
 	LocalEnabled bool        `json:"local_enabled"`
 	Items        []IdPPublic `json:"items"`
+	// Agreement is set only when the sign-up agreement checkbox is on.
+	Agreement *Agreement `json:"agreement,omitempty"`
+}
+
+// Agreement is the sign-up agreement the portal asks a new user to accept.
+type Agreement struct {
+	Version string `json:"version"`
+	URL     string `json:"url,omitempty"`
 }
 
 type IdPPublic struct {

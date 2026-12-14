@@ -3,9 +3,9 @@
     <div v-if="error" class="alert err">{{ error }}</div>
 
     <div class="toolbar">
-      <button class="btn" :class="tab === 'words' ? '' : 'secondary'" type="button" @click="tab = 'words'">词库</button>
-      <button class="btn" :class="tab === 'rules' ? '' : 'secondary'" type="button" @click="tab = 'rules'">规则</button>
-      <button class="btn" :class="tab === 'hits' ? '' : 'secondary'" type="button" @click="tab = 'hits'">命中</button>
+      <button class="btn" :class="tab === 'words' ? '' : 'secondary'" type="button" @click="pickTab('words')">词库</button>
+      <button class="btn" :class="tab === 'rules' ? '' : 'secondary'" type="button" @click="pickTab('rules')">规则</button>
+      <button class="btn" :class="tab === 'hits' ? '' : 'secondary'" type="button" @click="pickTab('hits')">命中</button>
     </div>
 
     <div v-show="tab === 'words'">
@@ -14,7 +14,16 @@
           <button v-if="canGlobal" class="btn" type="button" @click="startList">新建词库</button>
         </Can>
       </div>
-      <form v-if="editingList" class="inset-form" @submit.prevent="saveList">
+      <DraftFormModal
+        :track="listRecord"
+        :open="editingList"
+        :title="listForm.id ? '编辑词库' : '新建词库'"
+        subtitle="词库保存后约 2 秒内对新请求生效。"
+        label="词库"
+        :dirty="listDirty"
+        :resumed="formResumed"
+      >
+      <form class="inset-form" @submit.prevent="saveList">
         <div class="grid2">
           <div>
             <label>名称</label>
@@ -29,10 +38,11 @@
           </div>
         </div>
         <div class="actions" style="margin-top: 14px;">
-          <button class="btn secondary" type="button" @click="editingList = false">取消</button>
+          <button class="btn secondary" type="button" @click="listRecord.askClose()">取消</button>
           <button class="btn" type="submit" :disabled="saving">保存</button>
         </div>
       </form>
+      </DraftFormModal>
       <table>
         <thead>
           <tr>
@@ -64,15 +74,27 @@
       </table>
 
       <div v-if="activeList" class="cap-group" style="margin-top: 18px;">
-        <h2>{{ activeList.name }} 的词条</h2>
+        <div class="toolbar">
+          <h2 style="margin:0;">{{ activeList.name }} 的词条</h2>
+          <button v-if="canWrite && canGlobal && !wordsOpen" class="btn btn-sm" type="button" @click="wordsOpen = true">导入词条</button>
+        </div>
         <p class="muted" style="margin: 0 0 10px; font-size: 13px;">
           填<b>会原样出现在用户/系统文本里的词</b>，一行一个，最长 128 字。审核按子串命中，不是正则。
           手机号、身份证请到「规则」里建正则，不要把表达式写进词库。
           也可导入 txt / csv（一行一词，<code>#</code> 注释忽略，csv 只取第一列）。
           {{ wordsMasked ? '无写权限只显示脱敏词条。' : '重复词会重新启用。' }}
         </p>
-        <form
+        <DraftFormModal
           v-if="canWrite && canGlobal"
+          :track="wordRecord"
+          :open="wordsOpen"
+          :title="`${activeList.name} · 导入词条`"
+          subtitle="一行一个词。txt / csv 也可以拖进这个窗口。"
+          label="导入词条"
+          :dirty="wordDirty"
+          :resumed="formResumed"
+        >
+        <form
           class="inset-form drop-zone"
           :class="{ 'is-over': wordDrag > 0 }"
           @submit.prevent="addWords"
@@ -84,6 +106,7 @@
           <label>增量词条（一行一个，也可把 txt / csv 拖进这里）</label>
           <textarea v-model="wordText" rows="5" placeholder="违禁词A&#10;内部代号B&#10;# 以 # 开头的行会忽略"></textarea>
           <div class="actions" style="margin-top: 10px;">
+            <button class="btn secondary" type="button" @click="wordRecord.askClose()">关闭</button>
             <button class="btn" type="submit" :disabled="saving">追加</button>
             <label class="btn secondary" style="cursor:pointer;">
               导入 txt / csv
@@ -91,6 +114,7 @@
             </label>
           </div>
         </form>
+        </DraftFormModal>
         <table>
           <thead>
             <tr>
@@ -122,7 +146,17 @@
           <button class="btn" type="button" @click="startRule">新建规则</button>
         </Can>
       </div>
-      <form v-if="editingRule" class="inset-form" @submit.prevent="saveRule">
+      <DraftFormModal
+        :track="ruleRecord"
+        :open="editingRule"
+        :title="ruleForm.id ? '编辑规则' : '新建规则'"
+        subtitle="范围用配置，不要按租户 id 写死。"
+        label="内容安全规则"
+        wide
+        :dirty="ruleDirty"
+        :resumed="formResumed"
+      >
+      <form class="inset-form" @submit.prevent="saveRule">
         <div class="hint-row">范围用配置，不要按租户 id 写死。输出审核勾选后只检 completion。</div>
         <div class="grid2">
           <div>
@@ -206,10 +240,11 @@
           </div>
         </div>
         <div class="actions" style="margin-top: 14px;">
-          <button class="btn secondary" type="button" @click="editingRule = false">取消</button>
+          <button class="btn secondary" type="button" @click="ruleRecord.askClose()">取消</button>
           <button class="btn" type="submit" :disabled="saving">保存</button>
         </div>
       </form>
+      </DraftFormModal>
       <table>
         <thead>
           <tr>
@@ -267,17 +302,21 @@
         </tbody>
       </table>
     </div>
+    <DraftDock :drafts="formDrafts" :hidden="formAnyOpen" @open="pageDraft.resume" @drop="pageDraft.drop" />
   </section>
 </template>
 
 <script setup>
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { api } from '../api'
 import { hasCap, session } from '../auth'
 import Can from '../components/Can.vue'
 import TenantSelect from '../components/TenantSelect.vue'
 import SearchSelect from '../components/SearchSelect.vue'
 import { namedOptions } from '../select-options'
+import DraftDock from '../components/DraftDock.vue'
+import DraftFormModal from '../components/DraftFormModal.vue'
+import { useDraftPage } from '../composables/formDraft'
 import { useConfirm } from '../composables/useConfirm'
 import { useToast } from '../composables/useToast'
 
@@ -296,6 +335,7 @@ const activeList = ref(null)
 const error = ref('')
 const editingList = ref(false)
 const editingRule = ref(false)
+const wordsOpen = ref(false)
 const saving = ref(false)
 const wordText = ref('')
 const wordDrag = ref(0)
@@ -304,6 +344,60 @@ const wordlistOptions = computed(() => namedOptions(lists.value))
 const canGlobal = computed(() => session.data_scope?.type !== 'tenant')
 const listForm = reactive({ id: null, name: '', status: 'enabled' })
 const ruleForm = reactive(emptyRule())
+const pageDraft = useDraftPage('safety')
+const formDrafts = pageDraft.drafts
+const formResumed = pageDraft.resumed
+const formAnyOpen = pageDraft.anyOpen
+const listRecord = pageDraft.track({
+  kind: 'list',
+  open: editingList,
+  slot: () => (listForm.id ? `list:${listForm.id}` : 'list:new'),
+  payload: () => ({ id: listForm.id, name: listForm.name, status: listForm.status }),
+  title: () => (listForm.id ? '编辑词库' : '新建词库'),
+  hint: () => listForm.name || '',
+  apply(payload) {
+    Object.assign(listForm, { id: payload.id ?? null, name: payload.name || '', status: payload.status || 'enabled' })
+  },
+})
+const listDirty = listRecord.dirty
+const wordRecord = pageDraft.track({
+  kind: 'words',
+  open: wordsOpen,
+  isOpen: () => wordsOpen.value && !!activeList.value,
+  slot: () => `words:${activeList.value?.id || 'new'}`,
+  payload: () => ({ listId: activeList.value?.id || 0, text: wordText.value }),
+  title: () => '导入词条',
+  hint: () => activeList.value?.name || '',
+  apply(payload) {
+    wordText.value = payload.text || ''
+    const found = lists.value.find((item) => item.id === payload.listId)
+    if (found) activeList.value = found
+  },
+})
+const wordDirty = wordRecord.dirty
+const ruleRecord = pageDraft.track({
+  kind: 'rule',
+  open: editingRule,
+  slot: () => (ruleForm.id ? `rule:${ruleForm.id}` : 'rule:new'),
+  payload: () => ({ ...ruleForm }),
+  title: () => (ruleForm.id ? '编辑规则' : '新建规则'),
+  hint: () => kindLabel(ruleForm.kind),
+  apply(payload) {
+    Object.assign(ruleForm, emptyRule(), payload)
+  },
+})
+const ruleDirty = ruleRecord.dirty
+
+function pickTab(next) {
+  pageDraft.requestLeave(() => {
+    tab.value = next
+    if (next !== 'words') {
+      editingList.value = false
+      wordsOpen.value = false
+    }
+    if (next !== 'rules') editingRule.value = false
+  })
+}
 
 function emptyRule() {
   return {
@@ -355,12 +449,10 @@ async function loadHits() {
 }
 
 function startList() {
-  Object.assign(listForm, { id: null, name: '', status: 'enabled' })
-  editingList.value = true
+  listRecord.openFresh(() => Object.assign(listForm, { id: null, name: '', status: 'enabled' }))
 }
 function startEditList(item) {
-  Object.assign(listForm, { id: item.id, name: item.name, status: item.status })
-  editingList.value = true
+  listRecord.openFresh(() => Object.assign(listForm, { id: item.id, name: item.name, status: item.status }))
 }
 async function saveList() {
   saving.value = true
@@ -369,6 +461,7 @@ async function saveList() {
     const body = { name: listForm.name, status: listForm.status }
     if (listForm.id) await api.updateSafetyWordlist(listForm.id, body)
     else await api.createSafetyWordlist(body)
+    listRecord.settle()
     editingList.value = false
     toast.success('已保存，约 2 秒内对新请求生效')
     await load()
@@ -397,10 +490,16 @@ async function removeList(item) {
 }
 
 async function openWords(item) {
+  const wasOpen = wordsOpen.value
   activeList.value = item
+  wordsOpen.value = true
   const data = await api.listSafetyWords(item.id)
   words.value = data.items || []
   wordsMasked.value = !!data.masked
+  if (!wasOpen || !wordRecord.dirty.value) {
+    await nextTick()
+    wordRecord.present(false)
+  }
 }
 
 function parseWordText(raw) {
@@ -426,7 +525,9 @@ async function submitWords(raw, source) {
   error.value = ''
   try {
     const data = await api.addSafetyWords(activeList.value.id, { words: items })
+    wordRecord.settle()
     wordText.value = ''
+    wordRecord.present(false)
     toast.success(`已从${source}追加 ${data.added ?? items.length} 条，约 2 秒内对新请求生效`)
     await load()
   } catch (e) { toast.error(e) }
@@ -479,10 +580,11 @@ function onRuleScope() {
   ruleForm.scope_id = 0
 }
 function startRule() {
-  Object.assign(ruleForm, emptyRule())
-  onRuleScope()
-  if (lists.value[0]) ruleForm.wordlist_id = lists.value[0].id
-  editingRule.value = true
+  ruleRecord.openFresh(() => {
+    Object.assign(ruleForm, emptyRule())
+    onRuleScope()
+    if (lists.value[0]) ruleForm.wordlist_id = lists.value[0].id
+  })
 }
 function extraOf(item) {
   const e = item.extra || {}
@@ -490,7 +592,7 @@ function extraOf(item) {
 }
 function startEditRule(item) {
   const extra = extraOf(item)
-  Object.assign(ruleForm, {
+  ruleRecord.openFresh(() => Object.assign(ruleForm, {
     id: item.id,
     scope: item.scope,
     scope_id: item.scope_id,
@@ -507,8 +609,7 @@ function startEditRule(item) {
     timeout_policy: extra.timeout_policy || 'fail_open',
     on_risk: extra.on_risk || 'reject',
     status: item.status,
-  })
-  editingRule.value = true
+  }))
 }
 async function saveRule() {
   saving.value = true
@@ -537,6 +638,7 @@ async function saveRule() {
     }
     if (ruleForm.id) await api.updateSafetyRule(ruleForm.id, body)
     else await api.createSafetyRule(body)
+    ruleRecord.settle()
     editingRule.value = false
     toast.success('已保存，约 2 秒内对新请求生效')
     await load()

@@ -448,6 +448,11 @@ func TestPortalWhitelist(t *testing.T) {
 		p("GET", "/api/v1/auth/methods", cp), p("GET", "/api/v1/auth/sso/start", cp), p("GET", "/api/v1/auth/sso/callback", cp),
 		p("POST", "/api/v1/auth/sso/callback", cp), p("POST", "/api/v1/auth/phone/status", cp), p("POST", "/api/v1/auth/sms/send", cp),
 		p("POST", "/api/v1/auth/verify-email", cp), p("POST", "/api/v1/auth/verify-email/resend", cp),
+		p("POST", "/api/v1/auth/password/forgot", cp), p("POST", "/api/v1/auth/password/reset", cp), p("GET", "/api/v1/auth/login-log", cp),
+		p("POST", "/api/v1/auth/password/other", "404"),
+		// operator actions on accounts stay on the console
+		p("POST", "/api/v1/iam/users/1/reset-password", "404"), p("POST", "/api/v1/iam/users/1/force-logout", "404"),
+		p("GET", "/api/v1/iam/login-log", "404"),
 		p("GET", "/api/v1/auth/me", cp), p("POST", "/api/v1/auth/password", cp), p("POST", "/api/v1/auth/reauth", cp),
 		p("POST", "/api/v1/payments/callback", cp), p("POST", "/api/v1/payments/callback/wechat", cp),
 		p("GET", "/api/v1/payments/callback", "403"), p("POST", "/api/v1/kyc/face/callback", cp),

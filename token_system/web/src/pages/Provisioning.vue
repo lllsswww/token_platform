@@ -142,12 +142,15 @@
     <p v-else-if="portal" class="muted tiny"><router-link class="usage-link" to="/resources">我的资源</router-link></p>
   </section>
 
-  <div v-if="detail" class="drawer-mask" data-drawer @click.self="closeDetail">
-    <aside class="drawer prov-drawer" role="dialog" aria-label="开通任务详情">
-      <div class="drawer-head">
-        <h2>开通任务详情</h2>
-        <button class="btn secondary btn-sm" type="button" data-close-detail @click="closeDetail">关闭</button>
-      </div>
+  <FormModal
+    :open="!!detail"
+    title="开通任务详情"
+    label="开通任务详情"
+    wide
+    :guard="false"
+    data-drawer
+    @close="closeDetail"
+  >
       <p v-if="detailError" class="alert err" role="alert" data-detail-error>{{ detailError }}</p>
       <p v-if="detailLoading" class="muted tiny">正在读取详情…</p>
 
@@ -223,8 +226,10 @@
           <button v-if="portal && detail.status === 'ACTIVE' && hasRunning(detail)" class="btn secondary btn-sm" type="button" :disabled="busy === detail.provisioning_id" @click="release(detail)">释放资源</button>
         </Can>
       </div>
-    </aside>
-  </div>
+    <template #footer>
+      <button class="btn secondary btn-sm" type="button" data-close-detail @click="closeDetail">关闭</button>
+    </template>
+  </FormModal>
 
   <ForceReleaseDialog v-if="force" :target="force" @close="force = null" @done="forceDone" />
 </template>
@@ -236,6 +241,7 @@ import { hasCap, session } from '../auth'
 import { failWhen, usePolling } from '../composables/usePolling'
 import { provisioningEventsPath, watchProvisioningEvents } from '../provisioning-events'
 import Can from '../components/Can.vue'
+import FormModal from '../components/FormModal.vue'
 import CsvExportButton from '../components/CsvExportButton.vue'
 import ForceReleaseDialog from '../components/ForceReleaseDialog.vue'
 import TenantSelect from '../components/TenantSelect.vue'

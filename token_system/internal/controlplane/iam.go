@@ -3,6 +3,7 @@ package controlplane
 import (
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"token_system/internal/auth"
@@ -114,7 +115,10 @@ func (s *Server) createUser(c *gin.Context) {
 		failUserWrite(c, err)
 		return
 	}
-	id, err := s.Store.CreateAdminUser(name, hash, normalizeUserStatus(in.Status))
+	// The operator chose this password, so a platform account has to replace it at the
+	// first sign-in. A customer account is left alone: the gateway refuses the API keys
+	// of an account that still has to change its password.
+	id, err := s.Store.CreateAdminUserMust(name, hash, normalizeUserStatus(in.Status), !hasTenantBinding(in.Bindings))
 	if err != nil {
 		if errors.Is(err, store.ErrDuplicate) {
 			fail(c, http.StatusConflict, "name already exists")
@@ -206,13 +210,40 @@ func (s *Server) updateUser(c *gin.Context) {
 		failUserWrite(c, err)
 		return
 	}
-	if err := s.Store.UpdateAdminUser(id, name, status, hash); err != nil {
+	// An operator setting someone else's password (C4): a platform account must change
+	// it at the next sign-in, and every session of that user ends. Your own password,
+	// and customer accounts (whose API keys the gateway would refuse), keep the old
+	// behaviour apart from the session cut.
+	otherPassword := hash != "" && ident.User.ID != id
+	forced := otherPassword && !hasTenantBinding(binds)
+	if err := s.Store.UpdateAdminUserMust(id, name, status, hash, forced); err != nil {
 		if errors.Is(err, store.ErrDuplicate) {
 			fail(c, http.StatusConflict, "name already exists")
 			return
 		}
 		notFoundOr500(c, err)
 		return
+	}
+	if otherPassword {
+		if s.Sessions != nil {
+			if err := s.Sessions.DeleteByUser(c.Request.Context(), id); err != nil {
+				failCode(c, http.StatusInternalServerError, "口令已更新，但会话未能作废，请对该用户执行强制下线", "SESSION_REVOKE_FAILED")
+				return
+			}
+		}
+		if forced {
+			s.dropUserKeys(c, id)
+		}
+		_ = s.Store.AppendAudit(store.AuditRow{
+			ActorUserID: ident.User.ID,
+			Action:      "auth.password.reset",
+			TargetType:  "user",
+			TargetID:    strconv.FormatInt(id, 10),
+			Result:      "ok",
+			IP:          c.ClientIP(),
+			RequestID:   requestID(c),
+			Reason:      auditReason(c),
+		})
 	}
 	if in.RoleIDs != nil {
 		if err := s.Store.ReplaceUserRoles(id, in.RoleIDs); err != nil {

@@ -26,7 +26,7 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// 夹具：httptest 上游，不代表已接通集群。
+// 测试替身：httptest 上游，不代表已接通集群。
 
 type upstreamHit struct {
 	calls atomic.Int32

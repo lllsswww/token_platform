@@ -8,7 +8,17 @@
       </Can>
     </div>
 
-    <form v-if="editing" class="inset-form" @submit.prevent="save">
+    <DraftFormModal
+      :track="record"
+      :open="editing"
+      :title="form.id ? '编辑校验规则' : '新建校验规则'"
+      subtitle="同一维度只能有一条规则；更细的维度覆盖更粗的。"
+      label="校验规则"
+      wide
+      :dirty="recordDirty"
+      :resumed="formResumed"
+    >
+    <form class="inset-form" @submit.prevent="save">
       <div class="hint-row">同一维度只能有一条规则。更细的维度覆盖更粗的：Key &gt; 租户 &gt; 全平台。</div>
       <div class="grid2">
         <div>
@@ -61,10 +71,11 @@
         </div>
       </div>
       <div class="actions" style="margin-top: 14px;">
-        <button class="btn secondary" type="button" @click="editing = false">取消</button>
+        <button class="btn secondary" type="button" @click="record.askClose()">取消</button>
         <button class="btn" type="submit" :disabled="saving">保存</button>
       </div>
     </form>
+    </DraftFormModal>
 
     <div v-for="group in groups" :key="group.scope" class="cap-group" style="margin-bottom: 14px;">
       <h2>{{ group.title }}</h2>
@@ -97,6 +108,7 @@
         </tbody>
       </table>
     </div>
+    <DraftDock :drafts="formDrafts" :hidden="formAnyOpen" @open="pageDraft.resume" @drop="pageDraft.drop" />
   </section>
 </template>
 
@@ -107,6 +119,9 @@ import { hasCap, session } from '../auth'
 import Can from '../components/Can.vue'
 import TenantSelect from '../components/TenantSelect.vue'
 import SearchSelect from '../components/SearchSelect.vue'
+import DraftDock from '../components/DraftDock.vue'
+import DraftFormModal from '../components/DraftFormModal.vue'
+import { useDraftPage } from '../composables/formDraft'
 import { tokenOptions } from '../select-options'
 import { useConfirm } from '../composables/useConfirm'
 import { useToast } from '../composables/useToast'
@@ -124,6 +139,35 @@ const canWrite = computed(() => hasCap('validate.write'))
 const canGlobal = computed(() => session.data_scope?.type !== 'tenant')
 const tokenSelectOptions = computed(() => tokenOptions(tokens.value))
 const form = reactive(emptyForm())
+const pageDraft = useDraftPage('validate')
+const formDrafts = pageDraft.drafts
+const formResumed = pageDraft.resumed
+const formAnyOpen = pageDraft.anyOpen
+const record = pageDraft.track({
+  kind: 'rule',
+  open: editing,
+  slot: () => (form.id ? `rule:${form.id}` : 'rule:new'),
+  payload: () => ({
+    id: form.id,
+    scope: form.scope,
+    scope_id: form.scope_id,
+    max_tokens_limit: form.max_tokens_limit,
+    temperature_min: form.temperature_min,
+    temperature_max: form.temperature_max,
+    top_p_min: form.top_p_min,
+    top_p_max: form.top_p_max,
+    allow_sse: form.allow_sse,
+    allow_tools: form.allow_tools,
+    allow_multimodal: form.allow_multimodal,
+    status: form.status,
+  }),
+  title: () => (form.id ? '编辑校验规则' : '新建校验规则'),
+  hint: () => form.scope || '',
+  apply(payload) {
+    Object.assign(form, emptyForm(), payload)
+  },
+})
+const recordDirty = record.dirty
 
 function emptyForm() {
   return {
@@ -191,27 +235,29 @@ function onScopeChange() {
 }
 
 function startCreate() {
-  Object.assign(form, emptyForm())
-  onScopeChange()
-  editing.value = true
+  record.openFresh(() => {
+    Object.assign(form, emptyForm())
+    onScopeChange()
+  })
 }
 
 function startEdit(item) {
-  Object.assign(form, {
-    id: item.id,
-    scope: item.scope,
-    scope_id: item.scope_id,
-    max_tokens_limit: item.max_tokens_limit ?? '',
-    temperature_min: item.temperature_min ?? '',
-    temperature_max: item.temperature_max ?? '',
-    top_p_min: item.top_p_min ?? '',
-    top_p_max: item.top_p_max ?? '',
-    allow_sse: item.allow_sse !== false,
-    allow_tools: item.allow_tools !== false,
-    allow_multimodal: item.allow_multimodal !== false,
-    status: item.status,
+  record.openFresh(() => {
+    Object.assign(form, {
+      id: item.id,
+      scope: item.scope,
+      scope_id: item.scope_id,
+      max_tokens_limit: item.max_tokens_limit ?? '',
+      temperature_min: item.temperature_min ?? '',
+      temperature_max: item.temperature_max ?? '',
+      top_p_min: item.top_p_min ?? '',
+      top_p_max: item.top_p_max ?? '',
+      allow_sse: item.allow_sse !== false,
+      allow_tools: item.allow_tools !== false,
+      allow_multimodal: item.allow_multimodal !== false,
+      status: item.status,
+    })
   })
-  editing.value = true
 }
 
 function numOrNull(v) {
@@ -238,6 +284,7 @@ async function save() {
     }
     if (form.id) await api.updateValidatePolicy(form.id, body)
     else await api.createValidatePolicy(body)
+    record.settle()
     editing.value = false
     toast.success('已保存，约 2 秒内对新请求生效')
     await load()

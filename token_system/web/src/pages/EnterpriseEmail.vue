@@ -4,29 +4,67 @@
     <div v-if="notice" class="alert ok">{{ notice }}</div>
     <p v-if="currentEmail">当前邮箱：<span class="mono">{{ currentEmail }}</span> <span class="tiny muted">{{ statusText }}</span></p>
     <p v-else>当前邮箱：未绑定</p>
-    <form class="field-stack" @submit.prevent="submit">
-      <div>
-        <label for="enterprise-email">企业邮箱</label>
-        <input id="enterprise-email" v-model="email" type="email" required placeholder="name@company.com" />
-      </div>
-      <button class="btn" type="submit" :disabled="saving">{{ saving ? '提交中…' : '发送验证码' }}</button>
-    </form>
-    <form v-if="awaitingCode" class="field-stack" @submit.prevent="verify">
-      <div>
-        <label for="email-code">验证码</label>
-        <input id="email-code" v-model="code" required autocomplete="one-time-code" placeholder="粘贴验证码" />
-      </div>
-      <p v-if="devCode" class="muted tiny">开发环境验证码 {{ devCode }}</p>
-      <p v-if="pending" class="muted tiny">新邮箱验证通过前，已验证地址保持不变。上一封验证码不能再使用。</p>
-      <button class="btn" type="submit" :disabled="saving">验证</button>
-    </form>
+    <p v-if="!emailOpen" class="muted tiny">
+      <button class="btn link" type="button" @click="reopenEmail">绑定或更换企业邮箱</button>
+    </p>
+    <DraftFormModal
+      :track="emailTrack"
+      :open="emailOpen"
+      title="绑定企业邮箱"
+      subtitle="验证码发出前，已验证地址保持不变。"
+      label="邮箱"
+      :dirty="emailDirty"
+      :resumed="formResumed"
+    >
+      <form class="field-stack" @submit.prevent="submit">
+        <div>
+          <label for="enterprise-email">企业邮箱</label>
+          <input id="enterprise-email" v-model="email" type="email" required placeholder="name@company.com" />
+        </div>
+        <div class="actions" style="margin-top:12px;">
+          <button class="btn secondary" type="button" @click="emailTrack.askClose()">取消</button>
+          <button class="btn" type="submit" :disabled="saving">{{ saving ? '提交中…' : '发送验证码' }}</button>
+        </div>
+      </form>
+    </DraftFormModal>
+    <DraftFormModal
+      :track="codeTrack"
+      :open="awaitingCode && codeOpen"
+      title="验证企业邮箱"
+      subtitle="新邮箱验证通过前，已验证地址保持不变。"
+      label="验证码"
+      :dirty="codeDirty"
+      :resumed="formResumed"
+    >
+      <form class="field-stack" @submit.prevent="verify">
+        <div>
+          <label for="email-code">验证码</label>
+          <input id="email-code" v-model="code" required autocomplete="one-time-code" placeholder="粘贴验证码" />
+        </div>
+        <p v-if="devCode" class="muted tiny">开发环境验证码 {{ devCode }}</p>
+        <p v-if="pending" class="muted tiny">新邮箱验证通过前，已验证地址保持不变。上一封验证码不能再使用。</p>
+        <div class="actions" style="margin-top:12px;">
+          <button class="btn secondary" type="button" @click="codeTrack.askClose()">取消</button>
+          <button class="btn" type="submit" :disabled="saving">验证</button>
+        </div>
+      </form>
+    </DraftFormModal>
+    <p v-if="awaitingCode && !codeOpen" class="muted tiny">
+      等待邮箱验证码。
+      <button class="btn link" type="button" @click="codeOpen = true">继续填写</button>
+    </p>
+
+    <DraftDock :drafts="formDrafts" :hidden="formAnyOpen" @open="pageDraft.resume" @drop="pageDraft.drop" />
   </section>
 </template>
 
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { api } from '../api'
 import { applyIdentity, session } from '../auth'
+import DraftDock from '../components/DraftDock.vue'
+import DraftFormModal from '../components/DraftFormModal.vue'
+import { useDraftPage } from '../composables/formDraft'
 
 const email = ref(session.user?.email || '')
 const code = ref('')
@@ -36,6 +74,55 @@ const pending = ref(false)
 const error = ref('')
 const notice = ref('')
 const saving = ref(false)
+const emailOpen = ref(true)
+const codeOpen = ref(false)
+
+const pageDraft = useDraftPage('enterprise-email')
+const formDrafts = pageDraft.drafts
+const formResumed = pageDraft.resumed
+const formAnyOpen = pageDraft.anyOpen
+
+const emailTrack = pageDraft.track({
+  kind: 'email',
+  open: emailOpen,
+  slot: () => 'email:bind',
+  payload: () => ({ email: email.value }),
+  title: () => '绑定企业邮箱',
+  hint: () => email.value,
+  apply(payload) {
+    email.value = payload.email || ''
+  },
+})
+const emailDirty = emailTrack.dirty
+
+const codeTrack = pageDraft.track({
+  kind: 'code',
+  open: codeOpen,
+  isOpen: () => awaitingCode.value && codeOpen.value,
+  setOpen(on) {
+    codeOpen.value = !!on
+  },
+  slot: () => 'email:code',
+  payload: () => ({ code: code.value }),
+  title: () => '验证企业邮箱',
+  hint: () => email.value,
+  apply(payload) {
+    code.value = payload.code || ''
+  },
+})
+const codeDirty = codeTrack.dirty
+
+watch(awaitingCode, (on) => {
+  if (on) nextTick(() => codeTrack.present(false))
+})
+
+function reopenEmail() {
+  emailTrack.present(false)
+}
+
+onMounted(() => {
+  emailTrack.present(false)
+})
 
 const currentEmail = computed(() => session.user?.email || '')
 const statusText = computed(() => {
@@ -72,6 +159,8 @@ async function submit() {
     notice.value = pending.value
       ? '验证码已发出。通过之前，当前已验证邮箱保持可用。'
       : '验证码已发出。通过之前不能充值。'
+    emailTrack.settle()
+    emailOpen.value = false
     await refreshMe()
   } catch (e) {
     error.value = explain(e)
@@ -87,7 +176,9 @@ async function verify() {
   try {
     await api.verifyEmail(code.value.trim())
     code.value = ''
+    codeTrack.settle()
     awaitingCode.value = false
+    codeOpen.value = false
     pending.value = false
     devCode.value = ''
     await refreshMe()

@@ -350,11 +350,21 @@ func (s *Store) ListBindingsDetailed(userID int64) ([]TenantBinding, error) {
 }
 
 func (s *Store) CreateAdminUser(name, passwordHash, status string) (int64, error) {
+	return s.CreateAdminUserMust(name, passwordHash, status, false)
+}
+
+// CreateAdminUserMust creates the account with the first-login flag already set, in one
+// statement, so there is no moment where an operator-set password is usable as is.
+func (s *Store) CreateAdminUserMust(name, passwordHash, status string, forceChange bool) (int64, error) {
 	var hash any
 	if strings.TrimSpace(passwordHash) != "" {
 		hash = passwordHash
 	}
-	res, err := s.DB.Exec(`INSERT INTO admin_user (name, password_hash, status) VALUES (?, ?, ?)`, name, hash, status)
+	flag := 0
+	if forceChange {
+		flag = 1
+	}
+	res, err := s.DB.Exec(`INSERT INTO admin_user (name, password_hash, status, must_change_password) VALUES (?, ?, ?, ?)`, name, hash, status, flag)
 	if err != nil {
 		if isDupErr(err) {
 			return 0, ErrDuplicate
@@ -378,8 +388,16 @@ func (s *Store) CreateSSOUser(name, email, status string, idpID int64, idpSub st
 }
 
 func (s *Store) UpdateAdminUser(id int64, name, status, passwordHash string) error {
+	return s.UpdateAdminUserMust(id, name, status, passwordHash, false)
+}
+
+// UpdateAdminUserMust is UpdateAdminUser, and with forceChange it sets the first-login
+// flag together with the new password. Without forceChange the flag is left alone.
+func (s *Store) UpdateAdminUserMust(id int64, name, status, passwordHash string, forceChange bool) error {
 	var err error
-	if passwordHash != "" {
+	if passwordHash != "" && forceChange {
+		_, err = s.DB.Exec(`UPDATE admin_user SET name = ?, status = ?, password_hash = ?, must_change_password = 1 WHERE id = ?`, name, status, passwordHash, id)
+	} else if passwordHash != "" {
 		_, err = s.DB.Exec(`UPDATE admin_user SET name = ?, status = ?, password_hash = ? WHERE id = ?`, name, status, passwordHash, id)
 	} else {
 		_, err = s.DB.Exec(`UPDATE admin_user SET name = ?, status = ? WHERE id = ?`, name, status, id)

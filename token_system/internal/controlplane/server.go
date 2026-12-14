@@ -84,6 +84,10 @@ type Server struct {
 	PublicAPI            []string
 	RequireVerifiedEmail bool
 	ExposeVerifyToken    bool
+	// AgreementVersion turns on the sign-up agreement checkbox. Empty (the default)
+	// keeps registration exactly as before. AgreementURL is where the page links to.
+	AgreementVersion     string
+	AgreementURL         string
 	DisableLocalRegister bool
 	FaceCallbackToken    string
 	KYCPayeeName         string
@@ -93,6 +97,7 @@ type Server struct {
 	Notes                *notify.Service
 	Phones               PhoneGate
 	Codes                CodeSender
+	loginLogHook         func(store.LoginLogRow) // tests only: replaces the auth_login_log write
 	attempts             *loginAttemptGate
 	attemptOnce          sync.Once
 	studioDB             studioStore
@@ -191,6 +196,7 @@ func (s *Server) Engine() *gin.Engine {
 	{
 		priv.GET("/auth/me", s.me)
 		priv.POST("/auth/password", s.changePassword)
+		priv.GET("/auth/login-log", s.myLoginLog)
 		priv.POST("/auth/reauth", s.reauth)
 		priv.GET("/settings/security", s.requireAny("iam.read", "iam.write"), s.requirePlatformAudience(), s.getSecuritySettings)
 		priv.PUT("/settings/security", s.requireCap("iam.write"), s.requirePlatformAudience(), s.requireReauthAlways(0), s.requireReasonAlways(0), s.putSecuritySettings)
@@ -251,6 +257,9 @@ func (s *Server) Engine() *gin.Engine {
 		priv.GET("/iam/users", s.requireCap("iam.read"), s.listUsers)
 		priv.POST("/iam/users", s.requireCap("iam.write"), s.requirePlatformAudience(), s.createUser)
 		priv.PUT("/iam/users/:id", s.requireCap("iam.write"), s.requirePlatformAudience(), s.updateUser)
+		priv.POST("/iam/users/:id/reset-password", s.requireCap("iam.write"), s.requirePlatformAudience(), s.requireReauth(0), s.requireReason(0), s.adminResetPassword)
+		priv.POST("/iam/users/:id/force-logout", s.requireCap("iam.write"), s.requirePlatformAudience(), s.requireReauth(0), s.requireReason(0), s.forceLogout)
+		priv.GET("/iam/login-log", s.requireCap("audit.read"), s.requirePlatformAudience(), s.listLoginLog)
 		priv.GET("/iam/roles", s.requireAny("iam.read", "iam.write"), s.listRoles)
 		priv.POST("/iam/roles", s.requireCap("iam.write"), s.requirePlatformAudience(), s.createRole)
 		priv.DELETE("/iam/roles/:id", s.requireCap("iam.write"), s.requirePlatformAudience(), s.deleteRole)

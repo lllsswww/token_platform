@@ -103,6 +103,8 @@ type Conf struct {
 	AuthSSORedirect            string
 	PortalRequireVerifiedEmail bool
 	PortalExposeVerifyToken    bool
+	PortalAgreementVersion     string
+	PortalAgreementURL         string
 	PublicAPI                  string
 	NotifyFeishuURL            string
 	FaceCallbackToken          string
@@ -251,6 +253,8 @@ func Load() Conf {
 		AuthSSORedirect:            env("AUTH_SSO_REDIRECT", "http://127.0.0.1:5173/api/v1/auth/sso/callback"),
 		PortalRequireVerifiedEmail: boolEnv("PORTAL_REQUIRE_VERIFIED_EMAIL", true),
 		PortalExposeVerifyToken:    boolEnv("PORTAL_EXPOSE_VERIFY_TOKEN", true),
+		PortalAgreementVersion:     env("PORTAL_AGREEMENT_VERSION", ""),
+		PortalAgreementURL:         env("PORTAL_AGREEMENT_URL", ""),
 		PublicAPI:                  env("CP_PUBLIC_API", ""),
 		NotifyFeishuURL:            env("NOTIFY_FEISHU_WEBHOOK", ""),
 		FaceCallbackToken:          env("FACE_CALLBACK_TOKEN", ""),

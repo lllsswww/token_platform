@@ -8,7 +8,16 @@
       </Can>
     </div>
 
-    <form v-if="editing" class="inset-form" @submit.prevent="save">
+    <DraftFormModal
+      :track="record"
+      :open="editing"
+      title="新建角色"
+      subtitle="保存后到能力映射里勾选这个角色能用的能力码。"
+      label="角色"
+      :dirty="recordDirty"
+      :resumed="formResumed"
+    >
+    <form class="inset-form" @submit.prevent="save">
       <div class="grid2">
         <div>
           <label>code（稳定英文码）</label>
@@ -20,10 +29,11 @@
         </div>
       </div>
       <div class="actions" style="margin-top: 14px;">
-        <button class="btn secondary" type="button" @click="editing = false">取消</button>
+        <button class="btn secondary" type="button" @click="record.askClose()">取消</button>
         <button class="btn" type="submit" :disabled="saving">保存</button>
       </div>
     </form>
+    </DraftFormModal>
 
     <table>
       <thead>
@@ -59,6 +69,7 @@
         </tr>
       </tbody>
     </table>
+    <DraftDock :drafts="formDrafts" :hidden="formAnyOpen" @open="pageDraft.resume" @drop="pageDraft.drop" />
   </section>
 </template>
 
@@ -67,6 +78,9 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { api } from '../api'
 import { hasCap } from '../auth'
 import Can from '../components/Can.vue'
+import DraftDock from '../components/DraftDock.vue'
+import DraftFormModal from '../components/DraftFormModal.vue'
+import { useDraftPage } from '../composables/formDraft'
 import { hintFor } from '../role-hints'
 import { useConfirm } from '../composables/useConfirm'
 import { useToast } from '../composables/useToast'
@@ -80,6 +94,23 @@ const editing = ref(false)
 const saving = ref(false)
 const canWrite = computed(() => hasCap('iam.write'))
 const form = reactive({ code: '', name: '' })
+const pageDraft = useDraftPage('roles')
+const formDrafts = pageDraft.drafts
+const formResumed = pageDraft.resumed
+const formAnyOpen = pageDraft.anyOpen
+const record = pageDraft.track({
+  kind: 'role',
+  open: editing,
+  slot: () => 'role:new',
+  payload: () => ({ code: form.code, name: form.name }),
+  title: () => '新建角色',
+  hint: () => form.name || form.code || '',
+  apply(payload) {
+    form.code = payload.code || ''
+    form.name = payload.name || ''
+  },
+})
+const recordDirty = record.dirty
 
 async function load() {
   const data = await api.listRoles()
@@ -87,15 +118,17 @@ async function load() {
 }
 
 function startCreate() {
-  form.code = ''
-  form.name = ''
-  editing.value = true
+  record.openFresh(() => {
+    form.code = ''
+    form.name = ''
+  })
 }
 
 async function save() {
   saving.value = true
   try {
     await api.createRole({ code: form.code, name: form.name, status: 'active' })
+    record.settle()
     editing.value = false
     toast.success('已创建，可到「能力映射」勾选能力码')
     await load()

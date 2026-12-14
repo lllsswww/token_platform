@@ -359,6 +359,9 @@ write_local_env() {
   STICKY_ROUTE=$(pick STICKY_ROUTE off)
   STICKY_ROUTE_TTL=$(pick STICKY_ROUTE_TTL 10m)
   CHANNEL_KEY_ROTATION=$(pick CHANNEL_KEY_ROTATION off)
+  # 注册协议勾选。版本号留空即关闭，注册与改动前相同；填了版本号，注册必须带同意标记。
+  PORTAL_AGREEMENT_VERSION=$(pick PORTAL_AGREEMENT_VERSION "")
+  PORTAL_AGREEMENT_URL=$(pick PORTAL_AGREEMENT_URL "")
   # 来源跟随本次对外地址。要固定成别的列表，写在 server.env，不要只改 local.env（下次部署会按地址重写）。
   if [[ -z "${CP_ALLOWED_ORIGINS:-}" ]]; then
     CP_ALLOWED_ORIGINS=$CONSOLE_ORIGIN
@@ -412,6 +415,15 @@ write_local_env() {
     off|on) ;;
     *) die "CHANNEL_KEY_ROTATION 只能是 off 或 on" ;;
   esac
+  if [[ -n "$PORTAL_AGREEMENT_VERSION" && ! "$PORTAL_AGREEMENT_VERSION" =~ ^[A-Za-z0-9._-]{1,32}$ ]]; then
+    die "PORTAL_AGREEMENT_VERSION 只能含字母、数字、点、下划线和连字符，最长 32 个字符，例如 2026-12；留空则关闭协议勾选"
+  fi
+  if [[ -n "$PORTAL_AGREEMENT_URL" && ! "$PORTAL_AGREEMENT_URL" =~ ^(https?://|/)[^[:space:]]*$ ]]; then
+    die "PORTAL_AGREEMENT_URL 须以 http://、https:// 或 / 开头，且不含空白"
+  fi
+  if [[ -z "$PORTAL_AGREEMENT_VERSION" && -n "$PORTAL_AGREEMENT_URL" ]]; then
+    echo "提示: 填了 PORTAL_AGREEMENT_URL 但没填 PORTAL_AGREEMENT_VERSION，协议勾选保持关闭。"
+  fi
   if [[ -n "$FAILOVER_TOTAL_BUDGET" && ! "$FAILOVER_TOTAL_BUDGET" =~ ^(([0-9]+(\.[0-9]+)?)(ns|us|µs|μs|ms|s|m|h))+$ ]]; then
     die "FAILOVER_TOTAL_BUDGET 无法解析，请使用 Go 时长，例如 30s；留空则等于单次上游超时"
   fi
@@ -520,6 +532,9 @@ STICKY_ROUTE=${STICKY_ROUTE}
 STICKY_ROUTE_TTL=${STICKY_ROUTE_TTL}
 # off 忽略附加密钥。on 时网关在同一渠道内轮换。
 CHANNEL_KEY_ROTATION=${CHANNEL_KEY_ROTATION}
+# 注册协议勾选。版本号留空则关闭，注册请求不需要同意标记。
+PORTAL_AGREEMENT_VERSION=${PORTAL_AGREEMENT_VERSION}
+PORTAL_AGREEMENT_URL=${PORTAL_AGREEMENT_URL}
 EOF
   echo "已写入 $LOCAL_ENV"
 }
@@ -773,7 +788,7 @@ EOF
     }
 
     # 4) 登录前就能到达的接口，以及支付、人脸核验、知识库下载的回调。
-    location ~ ^/api/v1/auth/(login|logout|register|me|password|reauth|methods|phone/status|sms/send|verify-email|verify-email/resend|sso/start|sso/callback)$ {
+    location ~ ^/api/v1/auth/(login|logout|register|me|password|password/forgot|password/reset|login-log|reauth|methods|phone/status|sms/send|verify-email|verify-email/resend|sso/start|sso/callback)$ {
       @PROXY_CP@
     }
     location ~ ^/api/v1/(payments/callback(/[^/]+)?|kyc/face/callback)$ {

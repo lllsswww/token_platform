@@ -2,6 +2,12 @@
   <section class="card">
     <div v-if="error" class="alert err">{{ error }}</div>
     <div v-if="notice" class="alert ok">{{ notice }}</div>
+    <div v-if="temp" class="alert ok">
+      <span>
+        「{{ temp.name }}」的临时口令：<strong class="mono">{{ temp.password }}</strong>。只显示这一次，请用安全的方式交给本人。{{ temp.forced ? '对方下次登录必须先改密。' : '这是客户账号，不会强制改密，请提醒对方登录后自行修改。' }}
+      </span>
+      <button class="btn link" type="button" @click="temp = null">已记下，关闭</button>
+    </div>
 
     <DataTable
       :columns="columns"
@@ -21,7 +27,18 @@
       </template>
 
       <template #above>
-        <form v-if="editing" class="inset-form" @submit.prevent="save">
+        <DraftFormModal
+          :track="record"
+          :open="editing"
+          :title="form.id ? '编辑用户' : '新建用户'"
+          subtitle="角色决定登录后能进哪些菜单。平台角色和租户绑定不要放在同一个账号上。"
+          label="用户"
+          wide
+          :dirty="recordDirty"
+          :resumed="formResumed"
+          :secret-note="recordSecret"
+        >
+        <form class="inset-form" @submit.prevent="save">
           <div class="grid2">
             <div>
               <label>账号</label>
@@ -88,10 +105,11 @@
             <button class="btn secondary btn-sm" type="button" @click="addBind">添加绑定</button>
           </div>
           <div class="actions" style="margin-top: 14px;">
-            <button class="btn secondary" type="button" @click="editing = false">取消</button>
+            <button class="btn secondary" type="button" @click="record.askClose()">取消</button>
             <button class="btn" type="submit" :disabled="saving">保存</button>
           </div>
         </form>
+        </DraftFormModal>
       </template>
 
       <template #cell-email="{ row: item }">
@@ -107,6 +125,10 @@
       <template #cell-bindings="{ row: item }"><span class="muted">{{ bindText(item.bindings) }}</span></template>
       <template #cell-actions="{ row: item }">
         <button class="btn link" type="button" @click="startEdit(item)">编辑</button>
+        <template v-if="item.id !== session.user?.id">
+          <button v-if="!item.source || item.source === 'local'" class="btn link" type="button" :disabled="busyId === item.id" @click="resetPassword(item)">重置口令</button>
+          <button class="btn link" type="button" :disabled="busyId === item.id" @click="forceLogout(item)">强制下线</button>
+        </template>
       </template>
     </DataTable>
     <Can cap="member.read">
@@ -126,17 +148,22 @@
         </tbody>
       </table>
     </Can>
+    <DraftDock :drafts="formDrafts" :hidden="formAnyOpen" @open="pageDraft.resume" @drop="pageDraft.drop" />
   </section>
 </template>
 
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue'
 import { api } from '../api'
-import { hasCap } from '../auth'
+import { hasCap, session } from '../auth'
 import Can from '../components/Can.vue'
+import { useConfirm } from '../composables/useConfirm'
 import { accountKindLabel, hintFor, isTenantPreset } from '../role-hints'
 import TenantSelect from '../components/TenantSelect.vue'
 import DataTable from '../components/DataTable.vue'
+import DraftDock from '../components/DraftDock.vue'
+import DraftFormModal from '../components/DraftFormModal.vue'
+import { useDraftPage } from '../composables/formDraft'
 import { usePagedList } from '../composables/usePagedList'
 
 // server-paged; q searches account, email, display name and phone
@@ -149,6 +176,10 @@ const error = ref('')
 const notice = ref('')
 const editing = ref(false)
 const saving = ref(false)
+const busyId = ref(0)
+// the generated temporary password, shown once after a reset
+const temp = ref(null)
+const { ask: askConfirm } = useConfirm()
 const canWrite = computed(() => hasCap('iam.write'))
 const columns = computed(() => [
   { key: 'name', title: '账号', sortable: true },
@@ -160,6 +191,34 @@ const columns = computed(() => [
   ...(canWrite.value ? [{ key: 'actions', title: '操作' }] : []),
 ])
 const form = reactive(emptyForm())
+const pageDraft = useDraftPage('users')
+const formDrafts = pageDraft.drafts
+const formResumed = pageDraft.resumed
+const formAnyOpen = pageDraft.anyOpen
+const record = pageDraft.track({
+  kind: 'user',
+  open: editing,
+  slot: () => (form.id ? `user:${form.id}` : 'user:new'),
+  payload: () => ({
+    id: form.id,
+    name: form.name,
+    password: form.password,
+    status: form.status,
+    source: form.source,
+    role_ids: [...form.role_ids],
+    bindings: form.bindings.map((b) => ({ ...b })),
+  }),
+  title: () => (form.id ? '编辑用户' : '新建用户'),
+  hint: () => form.name || '',
+  secret: () => !form.source || form.source === 'local',
+  apply(payload) {
+    Object.assign(form, emptyForm(), payload, { password: '' })
+    if (!Array.isArray(form.role_ids)) form.role_ids = []
+    if (!Array.isArray(form.bindings)) form.bindings = []
+  },
+})
+const recordDirty = record.dirty
+const recordSecret = record.secret
 
 function emptyForm() {
   return { id: null, name: '', password: '', status: 'active', source: 'local', role_ids: [], bindings: [] }
@@ -211,13 +270,12 @@ async function loadAux() {
 
 function startCreate() {
   notice.value = ''
-  Object.assign(form, emptyForm())
-  editing.value = true
+  record.openFresh(() => Object.assign(form, emptyForm()))
 }
 
 function startEdit(item) {
   notice.value = ''
-  Object.assign(form, {
+  record.openFresh(() => Object.assign(form, {
     id: item.id,
     name: item.name,
     password: '',
@@ -230,8 +288,7 @@ function startEdit(item) {
       is_default: !!b.is_default,
       status: b.status || 'active',
     })),
-  })
-  editing.value = true
+  }))
 }
 
 function addBind() {
@@ -250,10 +307,16 @@ async function save() {
       role_ids: form.role_ids,
       bindings: form.bindings.filter((b) => b.tenant_id && b.role_code),
     }
+    const changedPassword = !!form.password
+    const ownAccount = form.id && form.id === session.user?.id
     if (form.id) await api.updateUser(form.id, body)
     else await api.createUser(body)
+    record.settle()
     editing.value = false
     notice.value = '已保存。对方重新登录后菜单按新能力变化。'
+    if (changedPassword && !ownAccount) {
+      notice.value += '口令已作为临时口令设置：该用户所有登录已退出，平台账号下次登录必须先改密。'
+    }
     await list.reload()
   } catch (e) {
     error.value = e.message === 'mixed identity'
@@ -261,6 +324,52 @@ async function save() {
       : e.message
   } finally {
     saving.value = false
+  }
+}
+
+async function resetPassword(item) {
+  const ok = await askConfirm({
+    level: 'caution',
+    title: '重置口令',
+    message: `为「${item.name}」生成一个临时口令。`,
+    impact: ['对方在所有设备上的登录会立刻退出', '原口令马上失效', '平台账号下次登录必须先改密；客户账号不强制改密'],
+    confirmText: '确认重置',
+  })
+  if (!ok) return
+  busyId.value = item.id
+  error.value = ''
+  notice.value = ''
+  temp.value = null
+  try {
+    const res = await api.resetUserPassword(item.id, {})
+    if (res?.temp_password) temp.value = { name: item.name, password: res.temp_password, forced: !!res.forced_change }
+    else notice.value = `「${item.name}」的口令已重置。`
+  } catch (e) {
+    if (!e.cancelled) error.value = e.message
+  } finally {
+    busyId.value = 0
+  }
+}
+
+async function forceLogout(item) {
+  const ok = await askConfirm({
+    level: 'caution',
+    title: '强制下线',
+    message: `让「${item.name}」在所有设备上退出登录。`,
+    impact: ['对方正在进行的页面操作会中断，需要重新登录', '不会改动口令和权限'],
+    confirmText: '确认下线',
+  })
+  if (!ok) return
+  busyId.value = item.id
+  error.value = ''
+  notice.value = ''
+  try {
+    await api.forceLogoutUser(item.id)
+    notice.value = `「${item.name}」已被强制下线。`
+  } catch (e) {
+    if (!e.cancelled) error.value = e.message
+  } finally {
+    busyId.value = 0
   }
 }
 

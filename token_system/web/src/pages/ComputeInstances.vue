@@ -32,7 +32,16 @@
       </template>
 
       <template #above>
-        <form v-if="editing" class="inset-form" @submit.prevent="allocate">
+        <DraftFormModal
+          :track="record"
+          :open="editing"
+          title="发布常驻副本"
+          subtitle="为模型在计算池上 Allocate 常驻 GPU 实例。"
+          label="实例"
+          :dirty="recordDirty"
+          :resumed="formResumed"
+        >
+        <form class="inset-form" @submit.prevent="allocate">
           <div class="grid2">
             <div>
               <label>模型名</label>
@@ -56,10 +65,11 @@
           </div>
           <p class="muted tiny" style="margin-top:10px;">同一模型在同一池里重复发布会复用已 running 的实例。</p>
           <div class="actions" style="margin-top: 14px;">
-            <button class="btn secondary" type="button" @click="editing = false">取消</button>
+            <button class="btn secondary" type="button" @click="record.askClose()">取消</button>
             <button class="btn" type="submit" :disabled="saving">Allocate</button>
           </div>
         </form>
+        </DraftFormModal>
       </template>
 
       <template #cell-instance="{ row: item }">
@@ -87,6 +97,7 @@
         </button>
       </template>
     </DataTable>
+    <DraftDock :drafts="formDrafts" :hidden="formAnyOpen" @open="pageDraft.resume" @drop="pageDraft.drop" />
   </section>
 </template>
 
@@ -97,6 +108,9 @@ import { hasCap } from '../auth'
 import Can from '../components/Can.vue'
 import SearchSelect from '../components/SearchSelect.vue'
 import DataTable from '../components/DataTable.vue'
+import DraftDock from '../components/DraftDock.vue'
+import DraftFormModal from '../components/DraftFormModal.vue'
+import { useDraftPage } from '../composables/formDraft'
 import { usePagedList } from '../composables/usePagedList'
 import { namedOptions } from '../select-options'
 import { useConfirm } from '../composables/useConfirm'
@@ -128,6 +142,28 @@ const columns = computed(() => [
 ])
 const poolOptions = computed(() => namedOptions(pools.value, (p) => `${p.name} · 余 ${p.available}/${p.capacity}`))
 const form = reactive({ model: 'demo-gpu', pool_id: '', gpu_count: 1 })
+const pageDraft = useDraftPage('compute-instances')
+const formDrafts = pageDraft.drafts
+const formResumed = pageDraft.resumed
+const formAnyOpen = pageDraft.anyOpen
+const record = pageDraft.track({
+  kind: 'instance',
+  open: editing,
+  slot: () => 'instance:new',
+  payload: () => ({
+    model: form.model,
+    pool_id: form.pool_id,
+    gpu_count: form.gpu_count,
+  }),
+  title: () => '发布常驻副本',
+  hint: () => form.model || '',
+  apply(payload) {
+    form.model = payload.model ?? 'demo-gpu'
+    form.pool_id = payload.pool_id ?? ''
+    form.gpu_count = payload.gpu_count ?? 1
+  },
+})
+const recordDirty = record.dirty
 
 function statusLabel(s) {
   return ({ creating: '创建中', running: '运行中', failed: '失败', released: '已释放' })[s] || s
@@ -164,11 +200,12 @@ async function loadPools() {
 }
 
 function startCreate() {
-  notice.value = ''
-  form.model = 'demo-gpu'
-  form.pool_id = ''
-  form.gpu_count = 1
-  editing.value = true
+  record.openFresh(() => {
+    notice.value = ''
+    form.model = 'demo-gpu'
+    form.pool_id = ''
+    form.gpu_count = 1
+  })
 }
 
 async function allocate() {
@@ -182,6 +219,7 @@ async function allocate() {
     }
     if (form.pool_id) body.pool_id = Number(form.pool_id)
     await api.allocateCompute(body)
+    record.settle()
     editing.value = false
     notice.value = '已保持 running'
     await list.reload()

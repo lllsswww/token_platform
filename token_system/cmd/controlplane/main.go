@@ -231,6 +231,8 @@ func main() {
 		PublicAPI:            controlplane.ParsePublicAPI(cfg.PublicAPI),
 		RequireVerifiedEmail: cfg.PortalRequireVerifiedEmail,
 		ExposeVerifyToken:    cfg.PortalExposeVerifyToken,
+		AgreementVersion:     cfg.PortalAgreementVersion,
+		AgreementURL:         cfg.PortalAgreementURL,
 		DisableLocalRegister: !cfg.AuthLocalEnabled,
 		FaceCallbackToken:    cfg.FaceCallbackToken,
 		KYCPayeeName:         cfg.KYCPayeeName,

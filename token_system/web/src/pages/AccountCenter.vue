@@ -94,12 +94,21 @@
     <div v-if="section === 'accounts'" role="tabpanel">
       <div class="toolbar">
         <Can cap="member.write">
-          <button class="btn" type="button" @click="showInvite = !showInvite">邀请员工</button>
-          <button class="btn secondary" type="button" @click="showCreate = !showCreate">为还没有账号的员工创建</button>
-          <button class="btn secondary" type="button" @click="showDomain = !showDomain">登记邮箱域</button>
+          <button class="btn" type="button" @click="inviteTrack.openFresh(() => { invitePhone = '' })">邀请员工</button>
+          <button class="btn secondary" type="button" @click="memberTrack.openFresh(() => { subName = ''; subPhone = '' })">为还没有账号的员工创建</button>
+          <button class="btn secondary" type="button" @click="domainTrack.openFresh(() => { domain = ''; domainToken = '' })">登记邮箱域</button>
         </Can>
       </div>
-      <form v-if="showCreate" class="inset-form field-stack" @submit.prevent="createSub">
+      <DraftFormModal
+        :track="memberTrack"
+        :open="showCreate"
+        title="创建子账号"
+        subtitle="初始密码固定为 123456，用量和账单记在本主账号上。"
+        label="子账号"
+        :dirty="memberDirty"
+        :resumed="formResumed"
+      >
+      <form class="inset-form field-stack" @submit.prevent="createSub">
         <div>
           <label>显示名</label>
           <input v-model="subName" required maxlength="128" placeholder="例如 财务-林夏" />
@@ -109,17 +118,43 @@
           <input v-model="subPhone" required inputmode="numeric" autocomplete="tel" placeholder="11 位手机号" />
         </div>
         <p class="muted tiny">初始密码固定为 123456，由员工在客户门户用手机号和密码登录后自行修改。用量和账单记在本主账号上。</p>
-        <button class="btn" type="submit" :disabled="saving">创建</button>
+        <div class="actions" style="margin-top:14px;">
+          <button class="btn secondary" type="button" @click="memberTrack.askClose()">取消</button>
+          <button class="btn" type="submit" :disabled="saving">创建</button>
+        </div>
       </form>
-      <form v-if="showInvite" class="inset-form field-stack" @submit.prevent="invite">
+      </DraftFormModal>
+      <DraftFormModal
+        :track="inviteTrack"
+        :open="showInvite"
+        title="邀请员工"
+        subtitle="只发给已经注册并留有手机号的门户账号，对方在通知里选择是否加入。"
+        label="邀请"
+        :dirty="inviteDirty"
+        :resumed="formResumed"
+      >
+      <form class="inset-form field-stack" @submit.prevent="invite">
         <div>
           <label>手机号</label>
           <input v-model="invitePhone" required inputmode="numeric" autocomplete="tel" placeholder="已注册的 11 位手机号" />
         </div>
         <p class="muted tiny">只发给已经注册并留有手机号的门户账号。对方在通知里选择是否加入。</p>
-        <button class="btn" type="submit" :disabled="saving">发送邀请</button>
+        <div class="actions" style="margin-top:14px;">
+          <button class="btn secondary" type="button" @click="inviteTrack.askClose()">取消</button>
+          <button class="btn" type="submit" :disabled="saving">发送邀请</button>
+        </div>
       </form>
-      <form v-if="showDomain" class="inset-form field-stack" @submit.prevent="addDomain">
+      </DraftFormModal>
+      <DraftFormModal
+        :track="domainTrack"
+        :open="showDomain"
+        title="登记邮箱域"
+        subtitle="登记并验证企业邮箱域后，成员才能绑定该域下的邮箱。"
+        label="邮箱域"
+        :dirty="domainDirty"
+        :resumed="formResumed"
+      >
+      <form class="inset-form field-stack" @submit.prevent="addDomain">
         <div>
           <label>企业邮箱域</label>
           <input v-model="domain" required placeholder="example.com" />
@@ -129,9 +164,11 @@
           <input v-model="domainToken" required />
         </div>
         <div class="actions">
+          <button class="btn secondary" type="button" @click="domainTrack.askClose()">取消</button>
           <button class="btn" type="submit" :disabled="saving">{{ domainToken ? '验证域名' : '登记' }}</button>
         </div>
       </form>
+      </DraftFormModal>
       <h2 class="section-label">邮箱域</h2>
       <table class="data">
         <thead><tr><th>域名</th><th>状态</th></tr></thead>
@@ -158,10 +195,17 @@
         </table>
       </div>
       <h2 class="section-label">账号</h2>
-      <form v-if="budgetTarget" class="inset-form member-budget" @submit.prevent="saveMemberBudget">
-        <div class="drawer-head">
-          <h2>设置月上限 · {{ budgetTarget.display_name || budgetTarget.phone || budgetTarget.email }}</h2>
-        </div>
+      <DraftFormModal
+        :track="memberBudgetTrack"
+        :open="!!budgetTarget"
+        :title="`设置月上限 · ${budgetTarget?.display_name || budgetTarget?.phone || budgetTarget?.email || ''}`"
+        subtitle="自然月，钱仍从本租户钱包扣；保存后这条上限为启用。"
+        label="成员上限"
+        :dirty="memberBudgetDirty"
+        :resumed="formResumed"
+        wide
+      >
+      <form class="inset-form member-budget" @submit.prevent="saveMemberBudget">
         <p v-if="!budgetTarget.live_keys" class="muted tiny">上限要等 Key 分配到此成员后才生效。未绑定持有人的调用不计入这个上限。</p>
         <div class="grid2">
           <div>
@@ -178,10 +222,11 @@
         </div>
         <p class="muted tiny">自然月，钱仍从本租户钱包扣。保存后这条上限为启用。</p>
         <div class="actions">
-          <button class="btn secondary" type="button" @click="budgetTarget = null">取消</button>
+          <button class="btn secondary" type="button" @click="memberBudgetTrack.askClose()">取消</button>
           <button class="btn" type="submit" :disabled="saving">保存上限</button>
         </div>
       </form>
+      </DraftFormModal>
       <div class="table-wrap">
         <table class="data">
           <thead>
@@ -255,7 +300,17 @@
           <button class="btn" type="button" @click="startQuotaCreate">新建配额</button>
         </Can>
       </div>
-      <form v-if="quotaEditing" class="inset-form" @submit.prevent="saveQuota">
+      <DraftFormModal
+        :track="quotaTrack"
+        :open="quotaEditing"
+        :title="quotaForm.id ? '编辑配额' : '新建配额'"
+        subtitle="周期固定为自然月；API Key 未配置时沿用租户额度。"
+        label="配额"
+        wide
+        :dirty="quotaDirty"
+        :resumed="formResumed"
+      >
+      <form class="inset-form" @submit.prevent="saveQuota">
         <div class="grid2">
           <div>
             <label>维度</label>
@@ -286,10 +341,11 @@
         </div>
         <p class="muted" style="margin: 10px 0 0; font-size: 13px;">周期固定为自然月。API Key 未配置时沿用租户额度。</p>
         <div class="actions" style="margin-top: 14px;">
-          <button class="btn secondary" type="button" @click="quotaEditing = false">取消</button>
+          <button class="btn secondary" type="button" @click="quotaTrack.askClose()">取消</button>
           <button class="btn" type="submit" :disabled="saving">保存</button>
         </div>
       </form>
+      </DraftFormModal>
       <table>
         <thead>
           <tr>
@@ -326,7 +382,17 @@
           <button class="btn" type="button" @click="startBudgetCreate">新建预算</button>
         </Can>
       </div>
-      <form v-if="budgetEditing" class="inset-form" @submit.prevent="saveBudget">
+      <DraftFormModal
+        :track="budgetTrack"
+        :open="budgetEditing"
+        :title="budgetForm.id ? '编辑消费预算' : '新建消费预算'"
+        subtitle="扣费仍走租户账户，预算只卡 Key、成员或租户的当月花费。"
+        label="预算"
+        wide
+        :dirty="budgetDirty"
+        :resumed="formResumed"
+      >
+      <form class="inset-form" @submit.prevent="saveBudget">
         <div class="grid2">
           <div>
             <label>维度</label>
@@ -373,10 +439,11 @@
         </div>
         <p class="muted" style="margin: 10px 0 0; font-size: 13px;">周期固定为自然月。扣费仍走租户账户，预算只卡 Key、成员或租户的当月花费。</p>
         <div class="actions" style="margin-top: 14px;">
-          <button class="btn secondary" type="button" @click="budgetEditing = false">取消</button>
+          <button class="btn secondary" type="button" @click="budgetTrack.askClose()">取消</button>
           <button class="btn" type="submit" :disabled="saving">保存</button>
         </div>
       </form>
+      </DraftFormModal>
       <table>
         <thead>
           <tr>
@@ -414,6 +481,8 @@
     <div v-if="section === 'usage'" role="tabpanel">
       <Usage :hide-summary="showAccounts" />
     </div>
+
+    <DraftDock :drafts="formDrafts" :hidden="formAnyOpen" @open="pageDraft.resume" @drop="pageDraft.drop" />
   </section>
 </template>
 
@@ -428,7 +497,10 @@ import SearchSelect from '../components/SearchSelect.vue'
 import { tokenOptions } from '../select-options'
 import { accountKindLabel, portalRoleLabel } from '../role-hints'
 import Usage from './Usage.vue'
+import DraftDock from '../components/DraftDock.vue'
+import DraftFormModal from '../components/DraftFormModal.vue'
 import { useConfirm } from '../composables/useConfirm'
+import { useDraftPage } from '../composables/formDraft'
 import { useToast } from '../composables/useToast'
 
 const { ask: askConfirm } = useConfirm()
@@ -463,6 +535,109 @@ const quotaEditing = ref(false)
 const budgetEditing = ref(false)
 const quotaForm = reactive(emptyQuota())
 const budgetForm = reactive(emptyBudget())
+
+const pageDraft = useDraftPage('account-center')
+const formDrafts = pageDraft.drafts
+const formResumed = pageDraft.resumed
+const formAnyOpen = pageDraft.anyOpen
+const memberTrack = pageDraft.track({
+  kind: 'member',
+  open: showCreate,
+  slot: () => 'member:new',
+  payload: () => ({ subName: subName.value, subPhone: subPhone.value }),
+  title: () => '创建子账号',
+  hint: () => subName.value || subPhone.value,
+  apply(payload) {
+    subName.value = payload.subName || ''
+    subPhone.value = payload.subPhone || ''
+  },
+})
+const memberDirty = memberTrack.dirty
+const inviteTrack = pageDraft.track({
+  kind: 'invite',
+  open: showInvite,
+  slot: () => 'invite:new',
+  payload: () => ({ invitePhone: invitePhone.value }),
+  title: () => '邀请员工',
+  hint: () => invitePhone.value,
+  apply(payload) {
+    invitePhone.value = payload.invitePhone || ''
+  },
+})
+const inviteDirty = inviteTrack.dirty
+const domainTrack = pageDraft.track({
+  kind: 'domain',
+  open: showDomain,
+  slot: () => 'domain:new',
+  payload: () => ({ domain: domain.value, domainToken: domainToken.value }),
+  title: () => '登记邮箱域',
+  hint: () => domain.value,
+  apply(payload) {
+    domain.value = payload.domain || ''
+    domainToken.value = payload.domainToken || ''
+  },
+})
+const domainDirty = domainTrack.dirty
+const memberBudgetTrack = pageDraft.track({
+  kind: 'member-budget',
+  isOpen: () => !!budgetTarget.value,
+  setOpen(on) {
+    if (!on) budgetTarget.value = null
+  },
+  slot: () => `member-budget:${budgetTarget.value?.user_id || 'new'}`,
+  payload: () => ({
+    user_id: budgetTarget.value?.user_id,
+    budgetLimit: budgetLimit.value,
+    budgetAction: budgetAction.value,
+  }),
+  title: () => `设置月上限 · ${budgetTarget.value?.display_name || budgetTarget.value?.phone || budgetTarget.value?.email || ''}`,
+  hint: () => budgetTarget.value?.phone || budgetTarget.value?.display_name || '',
+  apply(payload) {
+    const row = members.value.find((m) => m.user_id === payload.user_id)
+    if (row) budgetTarget.value = row
+    budgetLimit.value = payload.budgetLimit != null ? String(payload.budgetLimit) : '1000'
+    budgetAction.value = payload.budgetAction === 'warn' ? 'warn' : 'deny'
+  },
+})
+const memberBudgetDirty = memberBudgetTrack.dirty
+const quotaTrack = pageDraft.track({
+  kind: 'quota',
+  open: quotaEditing,
+  slot: () => (quotaForm.id ? `quota:${quotaForm.id}` : 'quota:new'),
+  payload: () => ({
+    id: quotaForm.id,
+    scope: quotaForm.scope,
+    scope_id: quotaForm.scope_id,
+    limit_value: quotaForm.limit_value,
+    status: quotaForm.status,
+  }),
+  title: () => (quotaForm.id ? '编辑配额' : '新建配额'),
+  hint: () => String(quotaForm.limit_value || ''),
+  apply(payload) {
+    Object.assign(quotaForm, emptyQuota(), payload)
+  },
+})
+const quotaDirty = quotaTrack.dirty
+const budgetTrack = pageDraft.track({
+  kind: 'budget',
+  open: budgetEditing,
+  slot: () => (budgetForm.id ? `budget:${budgetForm.id}` : 'budget:new'),
+  payload: () => ({
+    id: budgetForm.id,
+    scope: budgetForm.scope,
+    scope_id: budgetForm.scope_id,
+    tenant_id: budgetForm.tenant_id,
+    limit_amount: budgetForm.limit_amount,
+    action: budgetForm.action,
+    status: budgetForm.status,
+  }),
+  title: () => (budgetForm.id ? '编辑消费预算' : '新建消费预算'),
+  hint: () => String(budgetForm.limit_amount || ''),
+  apply(payload) {
+    Object.assign(budgetForm, emptyBudget(), payload)
+  },
+})
+const budgetDirty = budgetTrack.dirty
 
 const portal = computed(() => session.data_scope?.type === 'tenant')
 const showAccounts = computed(() => portal.value && hasCap('member.read'))
@@ -673,21 +848,23 @@ function onQuotaScopeChange() {
 }
 function startQuotaCreate() {
   budgetEditing.value = false
-  Object.assign(quotaForm, emptyQuota())
-  onQuotaScopeChange()
-  quotaEditing.value = true
+  quotaTrack.openFresh(() => {
+    Object.assign(quotaForm, emptyQuota())
+    onQuotaScopeChange()
+  })
   openSection('quotas')
 }
 function startQuotaEdit(item) {
   budgetEditing.value = false
-  Object.assign(quotaForm, {
-    id: item.id,
-    scope: item.scope,
-    scope_id: item.scope_id,
-    limit_value: item.limit_value,
-    status: item.status,
+  quotaTrack.openFresh(() => {
+    Object.assign(quotaForm, {
+      id: item.id,
+      scope: item.scope,
+      scope_id: item.scope_id,
+      limit_value: item.limit_value,
+      status: item.status,
+    })
   })
-  quotaEditing.value = true
 }
 async function saveQuota() {
   saving.value = true
@@ -701,6 +878,7 @@ async function saveQuota() {
     }
     if (quotaForm.id) await api.updateQuota(quotaForm.id, body)
     else await api.createQuota(body)
+    quotaTrack.settle()
     quotaEditing.value = false
     toast.success('已保存，约 2 秒内对新请求生效')
     await load()
@@ -738,23 +916,25 @@ function onBudgetScopeChange() {
 }
 function startBudgetCreate() {
   quotaEditing.value = false
-  Object.assign(budgetForm, emptyBudget())
-  onBudgetScopeChange()
-  budgetEditing.value = true
+  budgetTrack.openFresh(() => {
+    Object.assign(budgetForm, emptyBudget())
+    onBudgetScopeChange()
+  })
   openSection('budgets')
 }
 function startBudgetEdit(item) {
   quotaEditing.value = false
-  Object.assign(budgetForm, {
-    id: item.id,
-    scope: item.scope,
-    scope_id: item.scope_id,
-    tenant_id: item.tenant_id,
-    limit_amount: item.limit_amount,
-    action: item.action || 'deny',
-    status: item.status,
+  budgetTrack.openFresh(() => {
+    Object.assign(budgetForm, {
+      id: item.id,
+      scope: item.scope,
+      scope_id: item.scope_id,
+      tenant_id: item.tenant_id,
+      limit_amount: item.limit_amount,
+      action: item.action || 'deny',
+      status: item.status,
+    })
   })
-  budgetEditing.value = true
 }
 async function saveBudget() {
   saving.value = true
@@ -771,6 +951,7 @@ async function saveBudget() {
     else body.tenant_id = Number(budgetForm.tenant_id || session.data_scope?.tenant_id || 0)
     if (budgetForm.id) await api.updateSpendBudget(budgetForm.id, body)
     else await api.createSpendBudget(body)
+    budgetTrack.settle()
     budgetEditing.value = false
     toast.success('已保存')
     await load()
@@ -807,9 +988,7 @@ function openMemberBudget(row) {
   budgetLimit.value = row.budget_id ? String(Number(row.budget_limit)) : '1000'
   budgetAction.value = row.budget_action === 'warn' ? 'warn' : 'deny'
   openSection('accounts')
-  nextTick(() => {
-    document.querySelector('.member-budget')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
-  })
+  nextTick(() => memberBudgetTrack.present(false))
 }
 async function createSub() {
   saving.value = true
@@ -821,6 +1000,7 @@ async function createSub() {
     const createdId = data.user_id
     subName.value = ''
     subPhone.value = ''
+    memberTrack.settle()
     showCreate.value = false
     await load()
     const created = members.value.find((m) => m.user_id === createdId)
@@ -843,6 +1023,7 @@ async function invite() {
     await api.inviteMember({ phone: invitePhone.value.trim() })
     toast.success('邀请已发给该手机号，对方在通知里选择是否加入。')
     invitePhone.value = ''
+    inviteTrack.settle()
     showInvite.value = false
     await load()
   } catch (e) {
@@ -892,6 +1073,7 @@ async function saveMemberBudget() {
     else await api.createSpendBudget(body)
     const name = budgetTarget.value.display_name || budgetTarget.value.phone || budgetTarget.value.email
     toast.success(`已保存 ${name} 的本月上限`)
+    memberBudgetTrack.settle()
     budgetTarget.value = null
     await load()
   } catch (e) {

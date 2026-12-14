@@ -53,6 +53,7 @@
         :item="skuItem"
         :targets="data.targets"
         :price-status="skuItem ? livePriceStatus(skuItem) : ''"
+        :draft="draftForKind('sku')"
         @start="clearBanners"
         @fail="data.error = $event"
         @saved="onSkuSaved"
@@ -67,6 +68,7 @@
         :bundles="data.bundles"
         :scenarios="data.scenarios"
         :reload="data.reload"
+        :draft="draftForKind('bundle')"
         @start="clearBanners"
         @fail="data.error = $event"
         @notice="data.notice = $event"
@@ -78,6 +80,7 @@
         :key="pricingItem.id"
         :sku="pricingItem"
         :price-status="livePriceStatus(pricingItem)"
+        :draft="draftForKind('price')"
         @changed="onPricingChanged"
         @close="pricingItem = null"
       />
@@ -117,6 +120,13 @@
         />
       </template>
     </template>
+
+    <DraftDock
+      :drafts="formDrafts"
+      :hidden="!!(skuEditing || bundleEditing || pricingItem)"
+      @open="resumeCatalog"
+      @drop="dropCatalogDraft"
+    />
   </section>
 
   <CatalogCheckoutDialog :co="co" :can-pick-tenant="data.canPickTenant" :tenants="data.tenants" />
@@ -132,6 +142,7 @@ import { api } from '../api'
 import { consoleSurface } from '../catalog-surface'
 import { PRICE_STATUS_ORDER, priceStatusLabel, priceStatusOf } from '../sku-pricing'
 import Can from '../components/Can.vue'
+import DraftDock from '../components/DraftDock.vue'
 import CatalogBundleShelf from '../components/CatalogBundleShelf.vue'
 import CatalogCheckoutDialog from '../components/CatalogCheckoutDialog.vue'
 import CatalogComposeWizard from '../components/CatalogComposeWizard.vue'
@@ -142,6 +153,7 @@ import { useCatalogCompose } from '../composables/useCatalogCompose'
 import { useCatalogData } from '../composables/useCatalogData'
 import { useCatalogShelf } from '../composables/useCatalogShelf'
 import { useConfirm } from '../composables/useConfirm'
+import { splitDraftSlot, useFormDrafts } from '../composables/formDraft'
 import { useToast } from '../composables/useToast'
 
 // The editors open on a click and only the console needs them: keep them out of the page chunk.
@@ -164,7 +176,45 @@ const bundleEditing = ref(false)
 const bundleItem = ref(null)
 const editorKey = ref(0)
 const pricingItem = ref(null)
+const pendingDraft = ref(null)
 const route = useRoute()
+
+const catalogDraftBook = useFormDrafts('catalog')
+const formDrafts = catalogDraftBook.drafts
+
+function draftForKind(kind) {
+  const entry = pendingDraft.value
+  if (!entry) return null
+  return splitDraftSlot(entry.slot).kind === kind ? entry : null
+}
+
+function dropCatalogDraft(entry) {
+  catalogDraftBook.drop(entry?.slot)
+}
+
+function resumeCatalog(entry) {
+  pendingDraft.value = entry
+  const { kind } = splitDraftSlot(entry.slot)
+  if (kind === 'sku') {
+    bundleEditing.value = false
+    pricingItem.value = null
+    skuItem.value = null
+    editorKey.value += 1
+    skuEditing.value = true
+    data.loadTargets()
+    scrollEditor()
+  } else if (kind === 'bundle') {
+    skuEditing.value = false
+    pricingItem.value = null
+    bundleItem.value = null
+    editorKey.value += 1
+    bundleEditing.value = true
+    scrollEditor()
+  } else if (kind === 'price') {
+    const item = data.items.find((x) => x.id === entry.payload?.sku_id)
+    if (item) openPricing(item)
+  }
+}
 
 // Changing the tab closes whichever editor is open.
 function setView(next) {
@@ -186,6 +236,7 @@ function livePriceStatus(item) {
 // `keepEditor`: opened from the SKU form's "去定价" link, so the form stays.
 function openPricing(item, keepEditor = false) {
   if (!item) return
+  pendingDraft.value = null
   clearBanners()
   if (!keepEditor) {
     skuEditing.value = false
@@ -233,6 +284,7 @@ async function onBundleSaved(message) {
 }
 
 function startCreate() {
+  pendingDraft.value = null
   clearBanners()
   bundleEditing.value = false
   if (shelf.view === 'bundle') setView('all')
@@ -244,6 +296,7 @@ function startCreate() {
 }
 
 function startEdit(item) {
+  pendingDraft.value = null
   clearBanners()
   bundleEditing.value = false
   skuItem.value = item
@@ -254,6 +307,7 @@ function startEdit(item) {
 }
 
 function startCreateBundle() {
+  pendingDraft.value = null
   clearBanners()
   skuEditing.value = false
   bundleItem.value = null
@@ -264,6 +318,7 @@ function startCreateBundle() {
 }
 
 function startEditBundle(item) {
+  pendingDraft.value = null
   clearBanners()
   skuEditing.value = false
   bundleItem.value = item

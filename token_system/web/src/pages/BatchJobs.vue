@@ -1,7 +1,7 @@
 <template>
   <section class="card">
     <div class="toolbar">
-      <button class="btn" type="button" @click="open = true">新建批量推理任务</button>
+      <button class="btn" type="button" @click="startJob">新建批量推理任务</button>
         <p class="muted tiny">任务按当前账号保存在本浏览器。Key 只留在本次会话，刷新后如果丢失，请重新新建。点「开始」后按行调用现有对话接口，每行单独计费。单任务最多 20 行。</p>
     </div>
     <div v-if="error" class="alert err">{{ error }}</div>
@@ -38,13 +38,17 @@
     </div>
   </section>
 
-  <div v-if="open" class="drawer-mask" @click.self="open = false">
-    <aside class="drawer" role="dialog" aria-label="新建批量推理任务">
-      <div class="drawer-head">
-        <h2>新建批量推理任务</h2>
-        <button class="btn secondary btn-sm" type="button" @click="open = false">关闭</button>
-      </div>
-      <form @submit.prevent="create">
+  <DraftFormModal
+    :track="record"
+    :open="open"
+    title="新建批量推理任务"
+    subtitle="Key 只留在这次编辑里，关闭后需要重新填写。"
+    label="新建批量推理任务"
+    :dirty="recordDirty"
+    :resumed="formResumed"
+    secret-note
+  >
+      <form class="inset-form" @submit.prevent="create">
         <div class="param-row">
           <label>任务名称</label>
           <input v-model="form.name" required />
@@ -83,10 +87,13 @@
           <input v-model.number="form.hours" type="number" min="1" max="168" />
         </div>
         <p class="muted tiny">从创建起算。窗口结束时未跑完的行记为过期，已完成的行仍可下载。</p>
-        <button class="btn" type="submit">新建批量推理任务</button>
+        <div class="actions" style="margin-top: 14px;">
+          <button class="btn secondary" type="button" @click="record.askClose()">取消</button>
+          <button class="btn" type="submit">新建批量推理任务</button>
+        </div>
       </form>
-    </aside>
-  </div>
+  </DraftFormModal>
+  <DraftDock :drafts="formDrafts" :hidden="formAnyOpen" @open="pageDraft.resume" @drop="pageDraft.drop" />
 </template>
 
 <script setup>
@@ -94,6 +101,9 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { loadGatewayModels, callChat, assistantText, explainGatewayError } from '../studio-call'
 import { loadMappedModels, loadMappedPrices } from '../mapped-models'
 import { session } from '../auth'
+import DraftDock from '../components/DraftDock.vue'
+import DraftFormModal from '../components/DraftFormModal.vue'
+import { useDraftPage } from '../composables/formDraft'
 import { millionPriceLabel } from '../token-price'
 
 function scopeId() {
@@ -113,6 +123,39 @@ const callable = ref(null)
 const runningId = ref('')
 const prices = ref([])
 const form = reactive({ name: '', desc: '', model: '', apiKey: '', hours: 24, lines: [] })
+const pageDraft = useDraftPage('batch-jobs')
+const formDrafts = pageDraft.drafts
+const formResumed = pageDraft.resumed
+const formAnyOpen = pageDraft.anyOpen
+const record = pageDraft.track({
+  kind: 'job',
+  open,
+  slot: () => 'job:new',
+  payload: () => ({
+    name: form.name,
+    desc: form.desc,
+    model: form.model,
+    apiKey: form.apiKey,
+    hours: form.hours,
+    lines: [...form.lines],
+  }),
+  title: () => '新建批量推理任务',
+  hint: () => form.name || '',
+  secret: true,
+  apply(payload) {
+    form.name = payload.name || ''
+    form.desc = payload.desc || ''
+    form.model = payload.model || ''
+    form.apiKey = ''
+    form.hours = payload.hours || 24
+    form.lines = Array.isArray(payload.lines) ? [...payload.lines] : []
+  },
+})
+const recordDirty = record.dirty
+
+function startJob() {
+  record.openFresh(() => {})
+}
 
 const price = computed(() => {
   const row = prices.value.find((item) => item.public_model === form.model)
@@ -205,6 +248,7 @@ function create() {
     createdAt: Date.now(),
   })
   persist()
+  record.settle()
   open.value = false
   form.name = ''
   form.desc = ''

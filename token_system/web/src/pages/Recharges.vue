@@ -40,7 +40,20 @@
         <button type="button" :class="{ on: payTab === 'transfer' }" @click="payTab = 'transfer'">对公转账汇款</button>
       </div>
       <p v-if="portal && payTab !== 'online'" class="muted">该方式尚未开通，请使用在线充值。确认支付仍走现有充值单。</p>
-      <form v-if="!portal || payTab === 'online'" class="inset-form" @submit.prevent="create">
+      <div v-if="!portal || payTab === 'online'" class="toolbar">
+        <button class="btn" type="button" @click="startCreate">创建充值单</button>
+      </div>
+      <DraftFormModal
+        v-if="!portal || payTab === 'online'"
+        :track="record"
+        :open="creating"
+        title="创建充值单"
+        subtitle="创建后在列表里确认支付。模拟支付不会打开微信或支付宝。"
+        label="充值"
+        :dirty="recordDirty"
+        :resumed="formResumed"
+      >
+      <form class="inset-form" @submit.prevent="create">
         <div class="grid2">
           <div v-if="canPickTenant">
             <label>租户</label>
@@ -74,9 +87,12 @@
           我已知晓充值资金不支持直接退款，确认支付即代表同意充值协议。
         </label>
         <div class="actions" style="margin-top: 14px;">
+          <button class="btn secondary" type="button" @click="record.askClose()">取消</button>
           <button class="btn" type="submit" :disabled="saving || (portal && !agreed)">创建充值单</button>
         </div>
       </form>
+      </DraftFormModal>
+      <DraftDock :drafts="formDrafts" :hidden="formAnyOpen" @open="pageDraft.resume" @drop="pageDraft.drop" />
     </Can>
 
     <div v-if="paying && paying.status !== 'confirmed'" class="inset-form" style="margin-top:16px;">
@@ -182,6 +198,9 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { api } from '../api'
 import { hasCap, isTenantScope, session } from '../auth'
 import Can from '../components/Can.vue'
+import DraftDock from '../components/DraftDock.vue'
+import DraftFormModal from '../components/DraftFormModal.vue'
+import { useDraftPage } from '../composables/formDraft'
 import TenantSelect from '../components/TenantSelect.vue'
 import SearchSelect from '../components/SearchSelect.vue'
 import PspMark from '../components/PspMark.vue'
@@ -200,6 +219,7 @@ const tenants = ref([])
 const error = ref('')
 const loading = ref(false)
 const saving = ref(false)
+const creating = ref(false)
 const busy = ref('')
 const paying = ref(null)
 const payTab = ref('online')
@@ -208,6 +228,29 @@ const wallets = ref([])
 const presets = [10, 50, 100, 1000, 2000, 5000, 10000]
 const filters = reactive({ tenant_id: '', status: '' })
 const form = reactive({ tenant_id: '', amount: '', psp: 'wechat' })
+const pageDraft = useDraftPage('recharges')
+const formDrafts = pageDraft.drafts
+const formResumed = pageDraft.resumed
+const formAnyOpen = pageDraft.anyOpen
+const record = pageDraft.track({
+  kind: 'recharge',
+  open: creating,
+  slot: () => 'recharge:new',
+  payload: () => ({ tenant_id: form.tenant_id, amount: form.amount, psp: form.psp, agreed: agreed.value }),
+  title: () => '创建充值单',
+  hint: () => form.amount ? `¥ ${form.amount}` : '',
+  apply(payload) {
+    form.tenant_id = payload.tenant_id || ''
+    form.amount = payload.amount || ''
+    form.psp = payload.psp || 'wechat'
+    agreed.value = !!payload.agreed
+  },
+})
+const recordDirty = record.dirty
+
+function startCreate() {
+  record.openFresh(() => {})
+}
 const pspOptions = PSP_OPTIONS
 
 const portal = computed(() => isTenantScope())
@@ -303,6 +346,8 @@ async function create() {
   try {
     const tenantId = Number(form.tenant_id || session.data_scope?.tenant_id)
     const row = await api.createRecharge({ tenant_id: tenantId, amount: form.amount, psp: form.psp })
+    record.settle()
+    creating.value = false
     form.amount = ''
     paying.value = row
     toast.success(`已创建 ${row.recharge_no}。请确认支付，到账后余额增加。`)

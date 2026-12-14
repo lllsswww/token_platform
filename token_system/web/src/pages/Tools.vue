@@ -9,7 +9,17 @@
       </Can>
     </div>
 
-    <form v-if="editing" class="inset-form" @submit.prevent="save">
+    <DraftFormModal
+      :track="record"
+      :open="editing"
+      :title="form.id ? '编辑工具' : '新建工具'"
+      subtitle="名称保存后不能改。Schema 按 required 和 properties 校验 Agent 参数。"
+      label="工具"
+      wide
+      :dirty="recordDirty"
+      :resumed="formResumed"
+    >
+    <form class="inset-form" @submit.prevent="save">
       <div class="grid2">
         <div>
           <label>名称</label>
@@ -29,10 +39,11 @@
         </div>
       </div>
       <div class="actions" style="margin-top: 14px;">
-        <button class="btn secondary" type="button" @click="editing = false">取消</button>
+        <button class="btn secondary" type="button" @click="record.askClose()">取消</button>
         <button class="btn" type="submit" :disabled="saving || schemaHint.bad">保存</button>
       </div>
     </form>
+    </DraftFormModal>
 
     <div class="table-wrap">
       <table>
@@ -63,6 +74,7 @@
         </tbody>
       </table>
     </div>
+    <DraftDock :drafts="formDrafts" :hidden="formAnyOpen" @open="pageDraft.resume" @drop="pageDraft.drop" />
   </section>
 </template>
 
@@ -71,6 +83,9 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { api } from '../api'
 import { hasCap } from '../auth'
 import Can from '../components/Can.vue'
+import DraftDock from '../components/DraftDock.vue'
+import DraftFormModal from '../components/DraftFormModal.vue'
+import { useDraftPage } from '../composables/formDraft'
 
 const items = ref([])
 const error = ref('')
@@ -78,6 +93,25 @@ const notice = ref('')
 const editing = ref(false)
 const saving = ref(false)
 const form = reactive({ id: 0, name: '', status: 'enabled', schema_text: '' })
+const pageDraft = useDraftPage('tools')
+const formDrafts = pageDraft.drafts
+const formResumed = pageDraft.resumed
+const formAnyOpen = pageDraft.anyOpen
+const record = pageDraft.track({
+  kind: 'tool',
+  open: editing,
+  slot: () => (form.id ? `tool:${form.id}` : 'tool:new'),
+  payload: () => ({ id: form.id, name: form.name, status: form.status, schema_text: form.schema_text }),
+  title: () => (form.id ? '编辑工具' : '新建工具'),
+  hint: () => form.name || '',
+  apply(payload) {
+    form.id = payload.id || 0
+    form.name = payload.name || ''
+    form.status = payload.status || 'enabled'
+    form.schema_text = payload.schema_text || ''
+  },
+})
+const recordDirty = record.dirty
 const canWrite = computed(() => hasCap('tool.write'))
 const schemaHint = computed(() => {
   try {
@@ -108,7 +142,7 @@ function describe(item) {
   }
 }
 
-function startCreate() {
+function blankTool() {
   form.id = 0
   form.name = ''
   form.status = 'enabled'
@@ -118,20 +152,24 @@ function startCreate() {
     properties: {},
     additionalProperties: false,
   }, null, 2)
-  editing.value = true
+}
+
+function startCreate() {
+  record.openFresh(blankTool)
 }
 
 function startEdit(item) {
-  form.id = item.id
-  form.name = item.name
-  form.status = item.status
-  try {
-    const obj = typeof item.schema_json === 'string' ? JSON.parse(item.schema_json) : item.schema_json
-    form.schema_text = JSON.stringify(obj, null, 2)
-  } catch {
-    form.schema_text = String(item.schema_json || '{}')
-  }
-  editing.value = true
+  record.openFresh(() => {
+    form.id = item.id
+    form.name = item.name
+    form.status = item.status
+    try {
+      const obj = typeof item.schema_json === 'string' ? JSON.parse(item.schema_json) : item.schema_json
+      form.schema_text = JSON.stringify(obj, null, 2)
+    } catch {
+      form.schema_text = String(item.schema_json || '{}')
+    }
+  })
 }
 
 async function save() {
@@ -143,6 +181,7 @@ async function save() {
     if (form.id) await api.updateTool(form.id, body)
     else await api.createTool(body)
     notice.value = '工具已保存。没有 tool.write 的人不能改 schema，但仍可在 Agent 页勾选。'
+    record.settle()
     editing.value = false
     await load()
   } catch (e) {

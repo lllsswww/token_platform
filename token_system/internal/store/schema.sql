@@ -1466,3 +1466,45 @@ CREATE TABLE IF NOT EXISTS provisioning_step (
   INDEX idx_prov_step_job (provisioning_id, seq),
   UNIQUE KEY uk_prov_step (provisioning_id, seq)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- Login records. Not part of admin_audit: login, SMS and registration have no admin
+-- actor. No foreign key on purpose: a failed attempt may name no account at all, and
+-- deleting a tenant's users must not erase the trail.
+CREATE TABLE IF NOT EXISTS auth_login_log (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  user_id BIGINT NOT NULL DEFAULT 0,
+  login_name VARCHAR(128) NOT NULL DEFAULT '',
+  entry VARCHAR(16) NOT NULL DEFAULT '',
+  method VARCHAR(16) NOT NULL DEFAULT '',
+  result VARCHAR(16) NOT NULL,
+  reason VARCHAR(32) NOT NULL DEFAULT '',
+  ip VARCHAR(64) NOT NULL DEFAULT '',
+  request_id VARCHAR(64) NOT NULL DEFAULT '',
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  INDEX idx_login_log_user (user_id, id),
+  INDEX idx_login_log_created (created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- Which agreement version a user accepted at sign-up. One row per user and version.
+CREATE TABLE IF NOT EXISTS user_agreement (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  user_id BIGINT NOT NULL,
+  tenant_id BIGINT NOT NULL DEFAULT 0,
+  doc_version VARCHAR(32) NOT NULL,
+  ip VARCHAR(64) NOT NULL DEFAULT '',
+  accepted_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  UNIQUE KEY uk_user_agreement (user_id, doc_version)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- One-time link for a portal user who forgot the password and has a verified email.
+-- Plaintext is only handed to the mailer. Deleted together with the user.
+CREATE TABLE IF NOT EXISTS password_reset_token (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  user_id BIGINT NOT NULL,
+  token_hash CHAR(64) NOT NULL,
+  expire_at DATETIME(3) NOT NULL,
+  consumed_at DATETIME(3) NULL,
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  UNIQUE KEY uk_password_reset_hash (token_hash),
+  INDEX idx_password_reset_user (user_id, created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

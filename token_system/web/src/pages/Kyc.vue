@@ -31,20 +31,38 @@
       </div>
       <p v-if="record.reject_reason" class="alert err">驳回原因：{{ record.reject_reason }}</p>
       <p v-else-if="record.verify_method === 'manual'" class="muted tiny">材料已提交，等待平台人工审核。通过后刷新身份，即可管理子账号和额度。</p>
-      <form v-if="record.payment && record.status === 'reviewing'" class="field-stack" @submit.prevent="confirmPay">
-        <p>请向以下账户打入页面上的金额，再回填同一金额。</p>
-        <div class="kyc-grid">
-          <div><span>收款户名</span>{{ record.payment.account_name }}</div>
-          <div><span>开户行</span>{{ record.payment.bank }}</div>
-          <div><span>账号</span>{{ record.payment.account_no }}</div>
-          <div><span>金额</span>{{ record.payment.expected_amount }}</div>
-        </div>
-        <div>
-          <label>回填金额</label>
-          <input v-model="paidAmount" required inputmode="decimal" placeholder="例如 0.37" />
-        </div>
-        <button class="btn" type="submit" :disabled="saving">确认打款</button>
-      </form>
+      <p v-if="record.payment && record.status === 'reviewing' && !payOpen" class="muted tiny">
+        请完成对公打款并回填金额。
+        <button class="btn link" type="button" @click="payOpen = true">继续填写</button>
+      </p>
+      <DraftFormModal
+        v-if="record.payment && record.status === 'reviewing'"
+        :track="payTrack"
+        :open="record.payment && record.status === 'reviewing' && payOpen"
+        title="确认对公打款"
+        subtitle="向页面上的账户打入相同金额，再在此处回填。"
+        label="打款"
+        :dirty="payDirty"
+        :resumed="formResumed"
+      >
+        <form class="field-stack" @submit.prevent="confirmPay">
+          <p>请向以下账户打入页面上的金额，再回填同一金额。</p>
+          <div class="kyc-grid">
+            <div><span>收款户名</span>{{ record.payment.account_name }}</div>
+            <div><span>开户行</span>{{ record.payment.bank }}</div>
+            <div><span>账号</span>{{ record.payment.account_no }}</div>
+            <div><span>金额</span>{{ record.payment.expected_amount }}</div>
+          </div>
+          <div>
+            <label>回填金额</label>
+            <input v-model="paidAmount" required inputmode="decimal" placeholder="例如 0.37" />
+          </div>
+          <div class="actions" style="margin-top:12px;">
+            <button class="btn secondary" type="button" @click="payTrack.askClose()">取消</button>
+            <button class="btn" type="submit" :disabled="saving">确认打款</button>
+          </div>
+        </form>
+      </DraftFormModal>
       <div v-if="record.verify_method === 'face' && record.status !== 'rejected'" class="actions">
         <button class="btn secondary" type="button" :disabled="saving" @click="startFace">发起人脸核验</button>
         <p class="muted tiny">人脸核验通道尚未接入。申请会保持审核中，平台仍可人工处理。</p>
@@ -66,76 +84,117 @@
 
     <p v-if="record.subject !== 'enterprise' && (record.status === 'submitted' || record.status === 'reviewing')" class="muted">个人实名已提交，等待审核。</p>
 
-    <form v-if="showEnterpriseForm" class="field-stack" @submit.prevent="submitEnterprise">
-      <h2>{{ isAdmin ? '补交企业证件' : '申请企业管理员' }}</h2>
-      <p v-if="isAdmin" class="muted tiny">主账号已开通。补交证件并通过后，才能后付、提额、对公和开放邮箱域。</p>
-      <p v-else class="muted tiny">提交营业执照。不是法定代表人时，还要上传授权书。审核通过后，这个账号成为企业管理员。</p>
-      <div>
-        <label>企业名称</label>
-        <input v-model="form.company_name" required maxlength="128" />
-      </div>
-      <div>
-        <label>统一社会信用代码</label>
-        <input v-model="form.credit_code" required maxlength="18" autocomplete="off" placeholder="18 位" />
-      </div>
-      <div>
-        <label>法定代表人</label>
-        <input v-model="form.legal_person" required maxlength="64" />
-      </div>
-      <div>
-        <label>申请人身份</label>
-        <select v-model="form.applicant_role">
-          <option value="legal">法定代表人</option>
-          <option value="authorized">被授权人</option>
-        </select>
-      </div>
-      <div>
-        <label>营业执照</label>
-        <input type="file" accept="image/jpeg,image/png,image/webp,application/pdf" @change="onFile($event, 'license')" />
-        <p v-if="form.license_object_key" class="muted tiny">已上传</p>
-      </div>
-      <div v-if="form.applicant_role === 'authorized'">
-        <label>授权书</label>
-        <input type="file" accept="image/jpeg,image/png,image/webp,application/pdf" @change="onFile($event, 'authorization')" />
-        <p v-if="form.auth_object_key" class="muted tiny">已上传</p>
-      </div>
-      <div>
-        <label>核验方式</label>
-        <select v-model="form.verify_method">
-          <option value="manual">人工审核</option>
-          <option value="corporate_payment">对公打款</option>
-          <option value="face">人脸核验</option>
-        </select>
-      </div>
-      <button class="btn" type="submit" :disabled="saving || !canWrite">提交申请</button>
-    </form>
+    <p v-if="showEnterpriseForm && !enterpriseOpen" class="muted tiny">
+      企业管理员申请未关闭。
+      <button class="btn link" type="button" @click="enterpriseOpen = true">继续填写</button>
+    </p>
+    <DraftFormModal
+      v-if="showEnterpriseForm"
+      :track="enterpriseTrack"
+      :open="showEnterpriseForm && enterpriseOpen"
+      :title="isAdmin ? '补交企业证件' : '申请企业管理员'"
+      subtitle="提交营业执照等材料；非法定代表人时需上传授权书。"
+      label="企业认证"
+      :dirty="enterpriseDirty"
+      :resumed="formResumed"
+    >
+      <form class="field-stack" @submit.prevent="submitEnterprise">
+        <p v-if="isAdmin" class="muted tiny">主账号已开通。补交证件并通过后，才能后付、提额、对公和开放邮箱域。</p>
+        <p v-else class="muted tiny">提交营业执照。不是法定代表人时，还要上传授权书。审核通过后，这个账号成为企业管理员。</p>
+        <div>
+          <label>企业名称</label>
+          <input v-model="form.company_name" required maxlength="128" />
+        </div>
+        <div>
+          <label>统一社会信用代码</label>
+          <input v-model="form.credit_code" required maxlength="18" autocomplete="off" placeholder="18 位" />
+        </div>
+        <div>
+          <label>法定代表人</label>
+          <input v-model="form.legal_person" required maxlength="64" />
+        </div>
+        <div>
+          <label>申请人身份</label>
+          <select v-model="form.applicant_role">
+            <option value="legal">法定代表人</option>
+            <option value="authorized">被授权人</option>
+          </select>
+        </div>
+        <div>
+          <label>营业执照</label>
+          <input type="file" accept="image/jpeg,image/png,image/webp,application/pdf" @change="onFile($event, 'license')" />
+          <p v-if="form.license_object_key" class="muted tiny">已上传</p>
+        </div>
+        <div v-if="form.applicant_role === 'authorized'">
+          <label>授权书</label>
+          <input type="file" accept="image/jpeg,image/png,image/webp,application/pdf" @change="onFile($event, 'authorization')" />
+          <p v-if="form.auth_object_key" class="muted tiny">已上传</p>
+        </div>
+        <div>
+          <label>核验方式</label>
+          <select v-model="form.verify_method">
+            <option value="manual">人工审核</option>
+            <option value="corporate_payment">对公打款</option>
+            <option value="face">人脸核验</option>
+          </select>
+        </div>
+        <div class="actions" style="margin-top:12px;">
+          <button class="btn secondary" type="button" @click="enterpriseTrack.askClose()">取消</button>
+          <button class="btn" type="submit" :disabled="saving || !canWrite">提交申请</button>
+        </div>
+      </form>
+    </DraftFormModal>
 
-    <form v-if="showPersonal && canWrite" class="field-stack" @submit.prevent="submitPersonal">
-      <h2>个人实名</h2>
-      <p class="muted tiny">用于提额。不会把账号变成企业管理员。</p>
-      <div>
-        <label>证件类型</label>
-        <input v-model="personal.id_type" required placeholder="身份证" />
-      </div>
-      <div>
-        <label>证件号码</label>
-        <input v-model="personal.id_number" required autocomplete="off" />
-      </div>
-      <button class="btn secondary" type="submit" :disabled="saving">提交个人实名</button>
-    </form>
+    <p v-if="showPersonal && canWrite && !personalOpen" class="muted tiny">
+      个人实名表单已收起。
+      <button class="btn link" type="button" @click="personalOpen = true">继续填写</button>
+    </p>
+    <DraftFormModal
+      v-if="showPersonal && canWrite"
+      :track="personalTrack"
+      :open="showPersonal && personalOpen"
+      title="个人实名"
+      subtitle="用于提额，不会把账号变成企业管理员。"
+      label="个人实名"
+      :dirty="personalDirty"
+      :resumed="formResumed"
+    >
+      <form class="field-stack" @submit.prevent="submitPersonal">
+        <div>
+          <label>证件类型</label>
+          <input v-model="personal.id_type" required placeholder="身份证" />
+        </div>
+        <div>
+          <label>证件号码</label>
+          <input v-model="personal.id_number" required autocomplete="off" />
+        </div>
+        <div class="actions" style="margin-top:12px;">
+          <button class="btn secondary" type="button" @click="personalTrack.askClose()">取消</button>
+          <button class="btn secondary" type="submit" :disabled="saving">提交个人实名</button>
+        </div>
+      </form>
+    </DraftFormModal>
+
+    <DraftDock :drafts="formDrafts" :hidden="formAnyOpen" @open="pageDraft.resume" @drop="pageDraft.drop" />
   </section>
 </template>
 
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { api } from '../api'
 import { applyIdentity, hasCap, session } from '../auth'
+import DraftDock from '../components/DraftDock.vue'
+import DraftFormModal from '../components/DraftFormModal.vue'
+import { useDraftPage } from '../composables/formDraft'
 
 const record = ref({ status: 'none' })
 const error = ref('')
 const notice = ref('')
 const saving = ref(false)
 const paidAmount = ref('')
+const payOpen = ref(true)
+const enterpriseOpen = ref(true)
+const personalOpen = ref(true)
 const form = reactive({
   company_name: '',
   credit_code: '',
@@ -146,6 +205,84 @@ const form = reactive({
   verify_method: 'manual',
 })
 const personal = reactive({ id_type: '', id_number: '' })
+
+const pageDraft = useDraftPage('kyc')
+const formDrafts = pageDraft.drafts
+const formResumed = pageDraft.resumed
+const formAnyOpen = pageDraft.anyOpen
+
+function enterprisePayload() {
+  return {
+    company_name: form.company_name,
+    credit_code: form.credit_code,
+    legal_person: form.legal_person,
+    applicant_role: form.applicant_role,
+    license_object_key: form.license_object_key,
+    auth_object_key: form.auth_object_key,
+    verify_method: form.verify_method,
+  }
+}
+
+const payTrack = pageDraft.track({
+  kind: 'pay',
+  open: payOpen,
+  isOpen: () => !!(record.value.payment && record.value.status === 'reviewing' && payOpen.value),
+  setOpen(on) {
+    payOpen.value = !!on
+  },
+  slot: () => `pay:${record.value.id || 'new'}`,
+  payload: () => ({ paidAmount: paidAmount.value }),
+  title: () => '确认对公打款',
+  hint: () => paidAmount.value,
+  apply(payload) {
+    paidAmount.value = payload.paidAmount || ''
+  },
+})
+const payDirty = payTrack.dirty
+
+const enterpriseTrack = pageDraft.track({
+  kind: 'enterprise',
+  open: enterpriseOpen,
+  isOpen: () => showEnterpriseForm.value && enterpriseOpen.value,
+  setOpen(on) {
+    enterpriseOpen.value = !!on
+  },
+  slot: () => 'enterprise:new',
+  payload: enterprisePayload,
+  title: () => (isAdmin.value ? '补交企业证件' : '申请企业管理员'),
+  hint: () => form.company_name,
+  apply(payload) {
+    Object.assign(form, {
+      company_name: '',
+      credit_code: '',
+      legal_person: '',
+      applicant_role: 'legal',
+      license_object_key: '',
+      auth_object_key: '',
+      verify_method: 'manual',
+    }, payload)
+  },
+})
+const enterpriseDirty = enterpriseTrack.dirty
+
+const personalTrack = pageDraft.track({
+  kind: 'personal',
+  open: personalOpen,
+  isOpen: () => showPersonal.value && canWrite.value && personalOpen.value,
+  setOpen(on) {
+    personalOpen.value = !!on
+  },
+  slot: () => 'personal:new',
+  payload: () => ({ id_type: personal.id_type, id_number: personal.id_number }),
+  title: () => '个人实名',
+  hint: () => personal.id_type,
+  apply(payload) {
+    personal.id_type = payload.id_type || ''
+    personal.id_number = payload.id_number || ''
+  },
+})
+const personalDirty = personalTrack.dirty
+
 const canWrite = computed(() => hasCap('kyc.write'))
 const isAdmin = computed(() => (session.roles || []).includes('tenant_admin'))
 const waiting = computed(() => ['submitted', 'reviewing', 'rejected'].includes(record.value.status) && record.value.subject === 'enterprise')
@@ -158,6 +295,16 @@ const showEnterpriseForm = computed(() => {
 const showPersonal = computed(() => {
   if (isAdmin.value || record.value.subject === 'enterprise') return false
   return record.value.status !== 'verified' && record.value.status !== 'submitted' && record.value.status !== 'reviewing'
+})
+
+watch(showEnterpriseForm, (on) => {
+  if (on) enterpriseOpen.value = true
+})
+watch(showPersonal, (on) => {
+  if (on) personalOpen.value = true
+})
+watch(() => record.value.payment && record.value.status === 'reviewing', (on) => {
+  if (on) payOpen.value = true
 })
 
 function formatTime(v) {
@@ -238,6 +385,7 @@ async function submitEnterprise() {
       auth_object_key: form.applicant_role === 'authorized' ? form.auth_object_key : '',
       verify_method: form.verify_method,
     })
+    enterpriseTrack.settle()
     notice.value = form.verify_method === 'corporate_payment' ? '请按下面的账户和金额完成对公打款' : '已提交，等待审核'
   } catch (e) {
     error.value = explain(e)
@@ -253,6 +401,7 @@ async function submitPersonal() {
   try {
     record.value = await api.submitKYC({ ...personal })
     personal.id_number = ''
+    personalTrack.settle()
     notice.value = '已提交，等待审核'
   } catch (e) {
     error.value = explain(e)
@@ -267,6 +416,7 @@ async function confirmPay() {
   notice.value = ''
   try {
     record.value = await api.confirmKYCPayment(record.value.id, paidAmount.value.trim())
+    payTrack.settle()
     if (record.value.status === 'verified') {
       const me = await api.me()
       applyIdentity(me)
@@ -297,6 +447,9 @@ async function startFace() {
 onMounted(async () => {
   try {
     await load()
+    if (showEnterpriseForm.value) enterpriseTrack.present(false)
+    if (showPersonal.value && canWrite.value) personalTrack.present(false)
+    if (record.value.payment && record.value.status === 'reviewing') payTrack.present(false)
   } catch (e) {
     error.value = explain(e)
   }

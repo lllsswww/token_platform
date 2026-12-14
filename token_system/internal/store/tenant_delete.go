@@ -209,6 +209,7 @@ func deletePortalUsers(tx *sql.Tx, ids []int64) error {
 	}
 	stmts := []string{
 		`DELETE FROM email_verify_token WHERE user_id IN (` + in + `)`,
+		`DELETE FROM password_reset_token WHERE user_id IN (` + in + `)`,
 		`DELETE FROM admin_user_role WHERE user_id IN (` + in + `)`,
 		`DELETE FROM notify_inbox WHERE user_id IN (` + in + `)`,
 		`DELETE FROM notify_delivery WHERE user_id IN (` + in + `)`,

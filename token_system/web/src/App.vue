@@ -8,7 +8,10 @@
       <div class="layer layer-mesh"><span class="mesh"></span></div>
       <span class="sheen"></span>
     </div>
-  <div v-if="isPublic || mustChangePassword" class="auth-shell">
+  <!-- Before the first navigation settles there is no route yet. Drawing the console shell then
+       flashed an empty menu and a logout button on every refresh of a login page. -->
+  <div v-if="booting" class="auth-shell" aria-busy="true"></div>
+  <div v-else-if="isPublic || mustChangePassword" class="auth-shell">
     <router-view />
   </div>
   <div v-else-if="portal" class="shell portal-shell">
@@ -73,6 +76,7 @@
             <router-link v-if="hasCap('order.read')" to="/billing-details?section=orders" role="menuitem" @click="menuOpen = false">订单</router-link>
             <router-link v-if="hasCap('token.read')" to="/tokens" role="menuitem" @click="menuOpen = false">API Key</router-link>
             <router-link to="/account/email" role="menuitem" @click="menuOpen = false">绑定企业邮箱</router-link>
+            <router-link to="/account/login-log" role="menuitem" @click="menuOpen = false">登录记录</router-link>
             <router-link v-if="hasCap('notify.read')" to="/inbox" role="menuitem" @click="menuOpen = false">通知<span v-if="unread > 0" class="nav-count">{{ unreadLabel }}</span></router-link>
             <button type="button" role="menuitem" @click="onLogout">退出</button>
           </div>
@@ -167,7 +171,7 @@
 
 <script setup>
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { START_LOCATION, useRoute, useRouter } from 'vue-router'
 import { api } from './api'
 import { session, hasAny, hasCap, clearSession, accountName, scopeLabel, loginPath } from './auth'
 import { sessionRoleLabel } from './role-hints'
@@ -220,6 +224,8 @@ function stopUnread() {
   unreadPoll.stop()
 }
 
+const booting = ref(router.currentRoute.value === START_LOCATION)
+if (booting.value) router.isReady().then(() => { booting.value = false }, () => { booting.value = false })
 const isPublic = computed(() => !!route.meta.public)
 const mustChangePassword = computed(() => session.mustChangePassword)
 const portal = computed(() => session.data_scope?.type === 'tenant')
@@ -228,7 +234,8 @@ const portalGroups = computed(() => buildGroups(menuItems.value, { portal: true,
 const pageTitle = computed(() => {
   if (route.path === '/home') return '概览'
   const page = currentPage.value
-  return page?.portalName || page?.name || ''
+  // account pages are not in the page registry; their route carries the title
+  return page?.portalName || page?.name || route.meta?.title || ''
 })
 const menuGroups = computed(() => buildGroups(menuItems.value))
 const currentPage = computed(() => pageByPath(route.path))

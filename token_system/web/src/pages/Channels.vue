@@ -1,6 +1,6 @@
 <template>
   <section class="card">
-    <div v-if="error" class="alert err">{{ error }}</div>
+    <div v-if="error && !anyOpen" class="alert err">{{ error }}</div>
 
     <div v-if="providers.length" class="provider-pick">
       <label for="provider-pick">厂商</label>
@@ -14,68 +14,6 @@
         empty-label="请选择厂商"
         @change="onPickProvider"
       />
-    </div>
-
-    <form v-if="provider && canWrite" class="inset-form" @submit.prevent="saveProvider">
-      <p class="psp-inline">
-        <VendorMark :code="provider.code" />
-        <span>{{ provider.name }}</span>
-        <span class="badge" :class="provider.channel ? statusClass(provider.channel.status) : 'off'">{{ provider.channel ? statusLabel(provider.channel.status) : '未接入' }}</span>
-      </p>
-      <p v-if="provider.protocol === 'litellm'" class="muted tiny">内部协议转换。厂商密钥留在集群内的转换服务，这里只填网关访问它的内部跳转 Key。上游模型须写成 {{ provider.alias_prefix }}/模型名。价目仍挂在对外模型名上。</p>
-      <p v-else class="muted tiny">{{ provider.site }}。探活和超时由模板带上。{{ providerForm.channelId ? '密钥留空表示不修改。' : '请填写密钥。' }}</p>
-      <p v-if="provider.protocol === 'litellm' && !provider.configured" class="alert err">内部协议转换未配置，请先设置 LITELLM_BASE_URL。</p>
-      <p v-if="sameHostText" class="muted">已有指向该厂商的渠道，可停用以免重复分流：{{ sameHostText }}</p>
-      <div class="grid2">
-        <div style="grid-column: 1 / -1;">
-          <label>Base URL</label>
-          <input class="mono" :value="provider.base_url" readonly tabindex="-1" />
-        </div>
-        <div>
-          <label>名称</label>
-          <input v-model="providerForm.name" required />
-        </div>
-        <div v-if="providerForm.channelId">
-          <label>状态</label>
-          <select v-model="providerForm.status">
-            <option value="enabled">启用</option>
-            <option value="disabled">停用</option>
-            <option v-if="providerForm.status === 'offline'" value="offline">下架</option>
-          </select>
-        </div>
-        <div>
-          <label>{{ provider.protocol === 'litellm' ? '内部跳转 Key' : '密钥' }}{{ providerForm.channelId ? '（留空则不修改）' : '' }}</label>
-          <input v-model="providerForm.credential" :required="!providerForm.channelId" type="password" autocomplete="new-password" />
-        </div>
-      </div>
-      <div style="margin-top: 12px;">
-        <label>模型名称</label>
-        <p v-if="provider.protocol === 'litellm'" class="muted tiny">对外模型名给客户和价目使用。上游模型填写转换别名，不能留空。</p>
-        <p v-else class="muted tiny">上游模型留空则与模型名称相同。保存后写成公共映射。</p>
-        <div v-for="(row, i) in modelRows" :key="i" class="grid2" style="margin-top: 8px;">
-          <input v-model="row.id" placeholder="模型名称" />
-          <input v-model="row.upstream" :placeholder="provider.protocol === 'litellm' ? provider.alias_prefix + '/模型名' : '上游模型，可空'" />
-        </div>
-        <button class="btn link" type="button" @click="modelRows.push({ id: '', upstream: '' })">添加一行</button>
-      </div>
-      <div class="actions" style="margin-top: 10px;">
-        <button class="btn secondary" type="button" :disabled="testing" @click="testProvider">测试连接</button>
-        <span v-if="testResult" class="muted tiny">{{ testResult }}</span>
-      </div>
-      <div class="actions" style="margin-top: 14px;">
-        <button class="btn secondary" type="button" @click="clearProvider">取消</button>
-        <button v-if="providerForm.channelId" class="btn secondary" type="button" @click="removeProvider(provider)">移除</button>
-        <button class="btn" type="submit" :disabled="saving || (provider.protocol === 'litellm' && !provider.configured)">保存</button>
-      </div>
-    </form>
-    <div v-else-if="provider" class="inset-form">
-      <p class="psp-inline">
-        <VendorMark :code="provider.code" />
-        <span>{{ provider.name }}</span>
-        <span class="badge" :class="provider.channel ? statusClass(provider.channel.status) : 'off'">{{ provider.channel ? statusLabel(provider.channel.status) : '未接入' }}</span>
-      </p>
-      <p class="muted tiny">{{ provider.site }}</p>
-      <p class="mono">{{ provider.base_url }}</p>
     </div>
 
     <DataTable
@@ -95,93 +33,11 @@
         </Can>
       </template>
 
-      <template #above>
-        <form v-if="editing" class="inset-form" @submit.prevent="save">
-          <div class="grid2">
-            <div>
-              <label>名称</label>
-              <input v-model="form.name" required placeholder="local-vllm" />
-            </div>
-            <div>
-              <label>状态</label>
-              <select v-model="form.status">
-                <option value="enabled">启用</option>
-                <option value="offline">下架</option>
-                <option value="disabled">停用</option>
-              </select>
-            </div>
-            <div style="grid-column: 1 / -1;">
-              <label>Base URL</label>
-              <input v-model="form.base_url" required :readonly="form.adapter === 'litellm'" :placeholder="form.adapter === 'litellm' ? '由 LITELLM_BASE_URL 填入' : 'https://api.example.com/v1'" />
-              <p v-if="form.adapter === 'litellm'" class="muted tiny">只指向内部协议转换服务。厂商地址写在该服务自己的配置里。</p>
-            </div>
-            <div>
-              <label>上游密钥{{ form.id ? '（留空则不修改）' : '' }}</label>
-              <textarea v-if="form.adapter === 'volc_visual'" v-model="form.credential" rows="3" :required="!form.id" :placeholder="form.id ? '留空则不修改' : '第一行 Access Key ID\n第二行 Secret Access Key'" autocomplete="new-password"></textarea>
-              <input v-else v-model="form.credential" :required="!form.id" :placeholder="form.id ? '••••••••' : (form.adapter === 'litellm' ? '内部跳转 Key' : 'sk-...')" type="password" autocomplete="new-password" />
-            </div>
-            <div v-if="form.id && !portal" style="grid-column: 1 / -1;">
-              <label>附加密钥</label>
-              <p class="muted tiny">最多 8 把。保存后只显示掩码。进程未打开轮换时，网关仍只用主密钥。</p>
-              <ul v-if="extraKeys.length">
-                <li v-for="row in extraKeys" :key="row.slot">槽 {{ row.slot }} {{ row.credential_mask || '••••••••' }}
-                  <button class="btn link" type="button" @click="removeExtraKey(row)">删除</button>
-                </li>
-              </ul>
-              <div class="grid2">
-                <input v-model="extraKey" type="password" autocomplete="new-password" placeholder="新的附加密钥，只在提交时发送" />
-                <button class="btn secondary" type="button" :disabled="extraSaving || !extraKey.trim()" @click="addExtraKey">保存附加密钥</button>
-              </div>
-            </div>
-            <div>
-              <label>探活路径</label>
-              <input v-model="form.health_path" placeholder="/healthz ，留空则探活站点根路径" />
-            </div>
-            <div>
-              <label>协议适配</label>
-              <select v-model="form.adapter" @change="onAdapter">
-                <option value="">OpenAI 兼容透传</option>
-                <option value="litellm">内部协议转换</option>
-                <option value="volc_visual">即梦视觉 volc_visual</option>
-              </select>
-              <p v-if="form.adapter === 'volc_visual'" class="muted tiny">即梦走火山引擎签名，不接受单个 Bearer 密钥。密钥分两行：Access Key ID，Secret Access Key。不探测站点根路径。超时为 0 时保存为 300 秒。</p>
-              <p v-else-if="form.adapter === 'litellm'" class="muted tiny">网关仍做鉴权、冻结和计量。这里的密钥是内部跳转 Key，不是厂商密钥。转发超时必须大于转换服务访问厂商的超时。</p>
-            </div>
-            <div>
-              <label>{{ form.adapter === 'litellm' ? '转发超时（毫秒，必填）' : '转发超时（毫秒，0 用全局默认）' }}</label>
-              <input v-model.number="form.timeout_ms" type="number" min="0" max="300000" step="100" />
-            </div>
-            <div style="grid-column: 1 / -1;">
-              <label>额外请求头 JSON（可选）</label>
-              <input v-model="form.extra_headers_text" placeholder="{&quot;X-Foo&quot;:&quot;bar&quot;}" />
-            </div>
-            <div style="grid-column: 1 / -1;">
-              <label>熔断策略 JSON（可选，留空用全局默认）</label>
-              <input v-model="form.breaker_text" placeholder="{&quot;fail_rate&quot;:0.5,&quot;min_requests&quot;:5,&quot;open_seconds&quot;:30}" />
-            </div>
-            <div v-if="!form.id" style="grid-column: 1 / -1;">
-              <label>模型名称</label>
-              <p v-if="form.adapter === 'litellm'" class="muted tiny">对外模型名给客户和价目。上游模型填写转换别名，例如 anthropic/claude-sonnet，一家渠道只用同一前缀。</p>
-              <p v-else class="muted tiny">上游模型留空则与模型名称相同。保存后写成公共映射，即可调用。</p>
-              <div v-for="(row, i) in form.models" :key="i" class="grid2" style="margin-top: 8px;">
-                <input v-model="row.id" placeholder="模型名称" />
-                <input v-model="row.upstream" placeholder="上游模型，可空" />
-              </div>
-              <button class="btn link" type="button" @click="form.models.push({ id: '', upstream: '' })">添加一行</button>
-            </div>
-          </div>
-          <div class="actions" style="margin-top: 14px;">
-            <button class="btn secondary" type="button" @click="editing = false">取消</button>
-            <button class="btn" type="submit" :disabled="saving">保存</button>
-          </div>
-        </form>
-      </template>
-
       <template #cell-name="{ row: item }">
         <span class="name-with-dot">
           <VendorMark v-if="item.provider_code" :code="item.provider_code" />
           <span class="dot" :class="item.health?.color || 'gray'" :title="healthTitle(item)"></span>
-          {{ item.name }}
+          <button class="link-name" type="button" @click="openChannelDetail(item)">{{ item.name }}</button>
         </span>
       </template>
       <template #cell-access="{ row: item }">{{ accessText(item) }}</template>
@@ -197,26 +53,232 @@
         </span>
       </template>
       <template #cell-actions="{ row: item }">
+        <button class="btn link" type="button" @click="openChannelDetail(item)">详情</button>
         <button class="btn link" type="button" @click="startEdit(item)">编辑</button>
         <button class="btn link" type="button" @click="remove(item)">删除</button>
       </template>
     </DataTable>
+
+    <FormModal
+      :open="!!channelDetail"
+      :title="channelDetail?.name || '渠道'"
+      label="渠道详情"
+      :guard="false"
+      wide
+      @close="channelDetail = null"
+    >
+      <template v-if="channelDetail">
+        <div v-if="error" class="alert err">{{ error }}</div>
+        <dl class="prov-dl">
+          <dt>名称</dt><dd>{{ channelDetail.name }}</dd>
+          <dt>接入方式</dt><dd>{{ accessText(channelDetail) }}</dd>
+          <dt>Base URL</dt><dd class="mono">{{ channelDetail.base_url || '—' }}</dd>
+          <dt>探活</dt><dd class="mono">{{ probeLabel(channelDetail) }}</dd>
+          <dt>状态</dt><dd>{{ statusLabel(channelDetail.status) }}</dd>
+          <dt>健康</dt><dd>{{ healthText(channelDetail) }}</dd>
+        </dl>
+      </template>
+      <template v-if="channelDetail" #footer>
+        <button v-if="canWrite" class="btn" type="button" @click="startEdit(channelDetail)">编辑</button>
+      </template>
+    </FormModal>
+
+    <FormModal
+      ref="providerModal"
+      :open="!!provider"
+      :title="provider ? provider.name : '接入渠道'"
+      :subtitle="provider ? provider.site : ''"
+      label="接入渠道"
+      wide
+      secret-note
+      :dirty="providerDirty"
+      :guard="canWrite"
+      :resumed="formResumed"
+      @close="onProviderClose"
+      @draft="onProviderDraft"
+      @stay="leave.stay"
+    >
+      <template v-if="provider">
+        <div v-if="error" class="alert err">{{ error }}</div>
+        <p class="psp-inline">
+          <VendorMark :code="provider.code" />
+          <span>{{ provider.name }}</span>
+          <span class="badge" :class="provider.channel ? statusClass(provider.channel.status) : 'off'">{{ provider.channel ? statusLabel(provider.channel.status) : '未接入' }}</span>
+        </p>
+        <template v-if="canWrite">
+          <form id="channel-provider-form" @submit.prevent="saveProvider">
+            <p v-if="provider.protocol === 'litellm'" class="muted tiny">内部协议转换。厂商密钥留在集群内的转换服务，这里只填网关访问它的内部跳转 Key。上游模型须写成 {{ provider.alias_prefix }}/模型名。价目仍挂在对外模型名上。</p>
+            <p v-else class="muted tiny">{{ provider.site }}。探活和超时由模板带上。{{ providerForm.channelId ? '密钥留空表示不修改。' : '请填写密钥。' }}</p>
+            <p v-if="provider.protocol === 'litellm' && !provider.configured" class="alert err">内部协议转换未配置，请先设置 LITELLM_BASE_URL。</p>
+            <p v-if="sameHostText" class="muted">已有指向该厂商的渠道，可停用以免重复分流：{{ sameHostText }}</p>
+            <div class="grid2">
+              <div style="grid-column: 1 / -1;">
+                <label>Base URL</label>
+                <input class="mono" :value="provider.base_url" readonly tabindex="-1" />
+              </div>
+              <div>
+                <label>名称</label>
+                <input v-model="providerForm.name" required />
+              </div>
+              <div v-if="providerForm.channelId">
+                <label>状态</label>
+                <select v-model="providerForm.status">
+                  <option value="enabled">启用</option>
+                  <option value="disabled">停用</option>
+                  <option v-if="providerForm.status === 'offline'" value="offline">下架</option>
+                </select>
+              </div>
+              <div>
+                <label>{{ provider.protocol === 'litellm' ? '内部跳转 Key' : '密钥' }}{{ providerForm.channelId ? '（留空则不修改）' : '' }}</label>
+                <input v-model="providerForm.credential" :required="!providerForm.channelId" type="password" autocomplete="new-password" />
+              </div>
+            </div>
+            <div style="margin-top: 12px;">
+              <label>模型名称</label>
+              <p v-if="provider.protocol === 'litellm'" class="muted tiny">对外模型名给客户和价目使用。上游模型填写转换别名，不能留空。</p>
+              <p v-else class="muted tiny">上游模型留空则与模型名称相同。保存后写成公共映射。</p>
+              <div v-for="(row, i) in modelRows" :key="i" class="grid2" style="margin-top: 8px;">
+                <input v-model="row.id" placeholder="模型名称" />
+                <input v-model="row.upstream" :placeholder="provider.protocol === 'litellm' ? provider.alias_prefix + '/模型名' : '上游模型，可空'" />
+              </div>
+              <button class="btn link" type="button" @click="modelRows.push({ id: '', upstream: '' })">添加一行</button>
+            </div>
+            <div class="actions" style="margin-top: 10px;">
+              <button class="btn secondary" type="button" :disabled="testing" @click="testProvider">测试连接</button>
+              <span v-if="testResult" class="muted tiny">{{ testResult }}</span>
+            </div>
+          </form>
+        </template>
+        <template v-else>
+          <p class="muted tiny">{{ provider.site }}</p>
+          <p class="mono">{{ provider.base_url }}</p>
+        </template>
+      </template>
+      <template v-if="provider && canWrite" #footer="{ requestClose }">
+        <button class="btn secondary" type="button" @click="requestClose">取消</button>
+        <button v-if="providerForm.channelId" class="btn secondary" type="button" @click="removeProvider(provider)">移除</button>
+        <button class="btn" type="submit" form="channel-provider-form" :disabled="saving || (provider.protocol === 'litellm' && !provider.configured)">保存</button>
+      </template>
+    </FormModal>
+
+    <FormModal
+      ref="channelModal"
+      :open="editing"
+      :title="form.id ? '编辑渠道' : '导入渠道'"
+      :subtitle="form.id ? '密钥留空表示不修改。' : '保存后写成公共映射，即可调用。'"
+      label="渠道"
+      wide
+      secret-note
+      :dirty="channelDirty"
+      :resumed="formResumed"
+      @close="onChannelClose"
+      @draft="onChannelDraft"
+      @stay="leave.stay"
+    >
+      <div v-if="error" class="alert err">{{ error }}</div>
+      <form id="channel-import-form" @submit.prevent="save">
+        <div class="grid2">
+          <div>
+            <label>名称</label>
+            <input v-model="form.name" required placeholder="local-vllm" />
+          </div>
+          <div>
+            <label>状态</label>
+            <select v-model="form.status">
+              <option value="enabled">启用</option>
+              <option value="offline">下架</option>
+              <option value="disabled">停用</option>
+            </select>
+          </div>
+          <div style="grid-column: 1 / -1;">
+            <label>Base URL</label>
+            <input v-model="form.base_url" required :readonly="form.adapter === 'litellm'" :placeholder="form.adapter === 'litellm' ? '由 LITELLM_BASE_URL 填入' : 'https://api.example.com/v1'" />
+            <p v-if="form.adapter === 'litellm'" class="muted tiny">只指向内部协议转换服务。厂商地址写在该服务自己的配置里。</p>
+          </div>
+          <div>
+            <label>上游密钥{{ form.id ? '（留空则不修改）' : '' }}</label>
+            <textarea v-if="form.adapter === 'volc_visual'" v-model="form.credential" rows="3" :required="!form.id" :placeholder="form.id ? '留空则不修改' : '第一行 Access Key ID\n第二行 Secret Access Key'" autocomplete="new-password"></textarea>
+            <input v-else v-model="form.credential" :required="!form.id" :placeholder="form.id ? '••••••••' : (form.adapter === 'litellm' ? '内部跳转 Key' : 'sk-...')" type="password" autocomplete="new-password" />
+          </div>
+          <div v-if="form.id && !portal" style="grid-column: 1 / -1;">
+            <label>附加密钥</label>
+            <p class="muted tiny">最多 8 把。保存后只显示掩码。进程未打开轮换时，网关仍只用主密钥。</p>
+            <ul v-if="extraKeys.length">
+              <li v-for="row in extraKeys" :key="row.slot">槽 {{ row.slot }} {{ row.credential_mask || '••••••••' }}
+                <button class="btn link" type="button" @click="removeExtraKey(row)">删除</button>
+              </li>
+            </ul>
+            <div class="grid2">
+              <input v-model="extraKey" type="password" autocomplete="new-password" placeholder="新的附加密钥，只在提交时发送" />
+              <button class="btn secondary" type="button" :disabled="extraSaving || !extraKey.trim()" @click="addExtraKey">保存附加密钥</button>
+            </div>
+          </div>
+          <div>
+            <label>探活路径</label>
+            <input v-model="form.health_path" placeholder="/healthz ，留空则探活站点根路径" />
+          </div>
+          <div>
+            <label>协议适配</label>
+            <select v-model="form.adapter" @change="onAdapter">
+              <option value="">OpenAI 兼容透传</option>
+              <option value="litellm">内部协议转换</option>
+              <option value="volc_visual">即梦视觉 volc_visual</option>
+            </select>
+            <p v-if="form.adapter === 'volc_visual'" class="muted tiny">即梦走火山引擎签名，不接受单个 Bearer 密钥。密钥分两行：Access Key ID，Secret Access Key。不探测站点根路径。超时为 0 时保存为 300 秒。</p>
+            <p v-else-if="form.adapter === 'litellm'" class="muted tiny">网关仍做鉴权、冻结和计量。这里的密钥是内部跳转 Key，不是厂商密钥。转发超时必须大于转换服务访问厂商的超时。</p>
+          </div>
+          <div>
+            <label>{{ form.adapter === 'litellm' ? '转发超时（毫秒，必填）' : '转发超时（毫秒，0 用全局默认）' }}</label>
+            <input v-model.number="form.timeout_ms" type="number" min="0" max="300000" step="100" />
+          </div>
+          <div style="grid-column: 1 / -1;">
+            <label>额外请求头 JSON（可选）</label>
+            <input v-model="form.extra_headers_text" placeholder="{&quot;X-Foo&quot;:&quot;bar&quot;}" />
+          </div>
+          <div style="grid-column: 1 / -1;">
+            <label>熔断策略 JSON（可选，留空用全局默认）</label>
+            <input v-model="form.breaker_text" placeholder="{&quot;fail_rate&quot;:0.5,&quot;min_requests&quot;:5,&quot;open_seconds&quot;:30}" />
+          </div>
+          <div v-if="!form.id" style="grid-column: 1 / -1;">
+            <label>模型名称</label>
+            <p v-if="form.adapter === 'litellm'" class="muted tiny">对外模型名给客户和价目。上游模型填写转换别名，例如 anthropic/claude-sonnet，一家渠道只用同一前缀。</p>
+            <p v-else class="muted tiny">上游模型留空则与模型名称相同。保存后写成公共映射，即可调用。</p>
+            <div v-for="(row, i) in form.models" :key="i" class="grid2" style="margin-top: 8px;">
+              <input v-model="row.id" placeholder="模型名称" />
+              <input v-model="row.upstream" placeholder="上游模型，可空" />
+            </div>
+            <button class="btn link" type="button" @click="form.models.push({ id: '', upstream: '' })">添加一行</button>
+          </div>
+        </div>
+      </form>
+      <template #footer="{ requestClose }">
+        <button class="btn secondary" type="button" @click="requestClose">取消</button>
+        <button class="btn" type="submit" form="channel-import-form" :disabled="saving">保存</button>
+      </template>
+    </FormModal>
+
+    <DraftDock :drafts="formDrafts" :hidden="anyOpen" @open="resumeDraft" @drop="dropDraft" />
   </section>
 </template>
 
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue'
+import { onBeforeRouteLeave, useRouter } from 'vue-router'
 import { api } from '../api'
 import { hasCap, isTenantScope } from '../auth'
 import Can from '../components/Can.vue'
 import SearchSelect from '../components/SearchSelect.vue'
 import VendorMark from '../components/VendorMark.vue'
 import DataTable from '../components/DataTable.vue'
+import FormModal from '../components/FormModal.vue'
+import DraftDock from '../components/DraftDock.vue'
 import { usePagedList } from '../composables/usePagedList'
 import { useConfirm } from '../composables/useConfirm'
 import { useToast } from '../composables/useToast'
+import { splitDraftSlot, useDraftSession, useLeaveGuard } from '../composables/formDraft'
 import { FormError, isInputProblem } from '../form-error'
 
+const router = useRouter()
 const { ask: askConfirm } = useConfirm()
 const toast = useToast()
 
@@ -225,6 +287,13 @@ const list = usePagedList((params) => api.listChannels(params))
 const providers = ref([])
 const routes = ref([])
 const routesReady = ref(false)
+const sessionDraft = useDraftSession('channels')
+const formDrafts = sessionDraft.book.drafts
+const formResumed = sessionDraft.resumed
+const leave = useLeaveGuard()
+const providerModal = ref(null)
+const channelModal = ref(null)
+const channelDetail = ref(null)
 const error = ref('')
 const editing = ref(false)
 const saving = ref(false)
@@ -259,6 +328,151 @@ const providerOptions = computed(() => providers.value.map((p) => ({
 })))
 
 const sameHostText = computed(() => (provider.value?.same_host_channels || []).map((c) => c.name).join('、'))
+const anyOpen = computed(() => !!(channelDetail.value || provider.value || editing.value))
+
+function channelPayload() {
+  return {
+    id: form.id,
+    name: form.name,
+    base_url: form.base_url,
+    credential: form.credential,
+    status: form.status,
+    extra_headers_text: form.extra_headers_text,
+    health_path: form.health_path,
+    timeout_ms: form.timeout_ms,
+    adapter: form.adapter,
+    breaker_text: form.breaker_text,
+    models: (form.models || []).map((row) => ({ id: row.id, upstream: row.upstream })),
+    extraKey: extraKey.value,
+  }
+}
+
+function providerPayload() {
+  return {
+    code: provider.value?.code || '',
+    name: providerForm.name,
+    credential: providerForm.credential,
+    status: providerForm.status,
+    channelId: providerForm.channelId,
+    models: modelRows.value.map((row) => ({ id: row.id, upstream: row.upstream })),
+  }
+}
+
+const channelDirty = computed(() => editing.value && sessionDraft.dirty(channelPayload()))
+const providerDirty = computed(() => !!provider.value && canWrite.value && sessionDraft.dirty(providerPayload()))
+
+function channelSlot() {
+  return form.id ? `channel:${form.id}` : 'channel:new'
+}
+
+function providerSlot() {
+  return `provider:${provider.value?.code || selectedCode.value || ''}`
+}
+
+function requestLeave(action) {
+  if (provider.value && providerDirty.value) {
+    leave.requestLeave(true, () => providerModal.value?.requestClose(), action)
+    return
+  }
+  if (editing.value && channelDirty.value) {
+    leave.requestLeave(true, () => channelModal.value?.requestClose(), action)
+    return
+  }
+  action()
+}
+
+onBeforeRouteLeave((to) => {
+  if (!(providerDirty.value || channelDirty.value)) return true
+  requestLeave(() => router.push(to.fullPath))
+  return false
+})
+
+function onChannelClose(reason) {
+  if (reason === 'discard') sessionDraft.abandon(channelSlot())
+  editing.value = false
+  leave.finish()
+}
+
+function onChannelDraft() {
+  const ok = sessionDraft.keep(channelSlot(), {
+    title: form.id ? '编辑渠道' : '导入渠道',
+    hint: form.name || '未命名',
+    payload: channelPayload(),
+  })
+  if (!ok) {
+    toast.error('草稿没有保存下来，请稍后再试')
+    leave.stay()
+    return
+  }
+  editing.value = false
+  leave.finish()
+}
+
+function onProviderClose(reason) {
+  if (reason === 'discard') sessionDraft.abandon(providerSlot())
+  clearProvider()
+  leave.finish()
+}
+
+function onProviderDraft() {
+  const ok = sessionDraft.keep(providerSlot(), {
+    title: '接入渠道',
+    hint: providerForm.name || provider.value?.name || '',
+    payload: providerPayload(),
+  })
+  if (!ok) {
+    toast.error('草稿没有保存下来，请稍后再试')
+    leave.stay()
+    return
+  }
+  clearProvider()
+  leave.finish()
+}
+
+function dropDraft(entry) {
+  sessionDraft.book.drop(entry.slot)
+}
+
+function resumeDraft(entry) {
+  requestLeave(() => applyDraft(entry))
+}
+
+function applyDraft(entry) {
+  const payload = entry?.payload || {}
+  const { kind, id } = splitDraftSlot(entry.slot)
+  channelDetail.value = null
+  if (kind === 'provider') {
+    const found = providers.value.find((row) => row.code === (payload.code || id))
+    if (!found) {
+      toast.error('这条草稿对应的厂商已经不在列表里')
+      sessionDraft.book.drop(entry.slot)
+      return
+    }
+    editing.value = false
+    selectedCode.value = found.code
+    applyProvider(found)
+    providerForm.name = payload.name || providerForm.name
+    providerForm.status = payload.status || providerForm.status
+    if (Array.isArray(payload.models) && payload.models.length) {
+      modelRows.value = payload.models.map((row) => ({ id: row.id || '', upstream: row.upstream || '' }))
+    }
+    providerForm.credential = ''
+    sessionDraft.arm(providerPayload(), true)
+    return
+  }
+  if (kind === 'channel') {
+    clearProvider()
+    resetForm({
+      ...payload,
+      id: payload.id || null,
+      credential: '',
+      models: Array.isArray(payload.models) && payload.models.length ? payload.models : [{ id: '', upstream: '' }],
+    })
+    extraKey.value = ''
+    sessionDraft.arm(channelPayload(), true)
+    editing.value = true
+  }
+}
 
 function emptyForm() {
   return {
@@ -369,43 +583,65 @@ function clearProvider() {
   testResult.value = ''
 }
 
-function startCreate() {
-  clearProvider()
-  resetForm()
+function openChannelDetail(item) {
+  requestLeave(() => {
+    editing.value = false
+    clearProvider()
+    channelDetail.value = item
+  })
+}
+
+function presentChannel(fromDraft) {
+  sessionDraft.arm(channelPayload(), fromDraft)
   editing.value = true
 }
 
-function startEdit(item) {
-  if (item.provider_code) {
-    const p = providers.value.find((row) => row.code === item.provider_code)
-    if (p) {
-      editing.value = false
-      selectedCode.value = p.code
-      applyProvider(p)
-      return
-    }
-  }
-  clearProvider()
-  resetForm({
-    id: item.id,
-    name: item.name,
-    base_url: item.base_url,
-    credential: '',
-    status: item.status,
-    extra_headers_text: item.extra_headers && Object.keys(item.extra_headers).length
-      ? JSON.stringify(item.extra_headers)
-      : '',
-    health_path: item.health_path || '',
-    timeout_ms: item.timeout_ms || 0,
-    adapter: item.adapter || '',
-    breaker_text: item.breaker_policy ? JSON.stringify(item.breaker_policy) : '',
+function startCreate() {
+  requestLeave(() => {
+    clearProvider()
+    channelDetail.value = null
+    resetForm()
+    extraKey.value = ''
+    extraKeys.value = []
+    presentChannel(false)
   })
-  editing.value = true
-  extraKey.value = ''
-  extraKeys.value = []
-  if (!portal.value && hasCap('channel.read')) {
-    api.listChannelCredentials(item.id).then((data) => { extraKeys.value = data.items || [] }).catch(() => { extraKeys.value = [] })
-  }
+}
+
+function startEdit(item) {
+  requestLeave(() => {
+    channelDetail.value = null
+    if (item.provider_code) {
+      const p = providers.value.find((row) => row.code === item.provider_code)
+      if (p) {
+        editing.value = false
+        selectedCode.value = p.code
+        applyProvider(p)
+        sessionDraft.arm(providerPayload(), false)
+        return
+      }
+    }
+    clearProvider()
+    resetForm({
+      id: item.id,
+      name: item.name,
+      base_url: item.base_url,
+      credential: '',
+      status: item.status,
+      extra_headers_text: item.extra_headers && Object.keys(item.extra_headers).length
+        ? JSON.stringify(item.extra_headers)
+        : '',
+      health_path: item.health_path || '',
+      timeout_ms: item.timeout_ms || 0,
+      adapter: item.adapter || '',
+      breaker_text: item.breaker_policy ? JSON.stringify(item.breaker_policy) : '',
+    })
+    extraKey.value = ''
+    extraKeys.value = []
+    presentChannel(false)
+    if (!portal.value && hasCap('channel.read')) {
+      api.listChannelCredentials(item.id).then((data) => { extraKeys.value = data.items || [] }).catch(() => { extraKeys.value = [] })
+    }
+  })
 }
 
 function fillModels(p) {
@@ -437,15 +673,27 @@ function applyProvider(p) {
   fillModels(p)
 }
 
-function onPickProvider() {
-  error.value = ''
+function openProviderCode(code) {
+  channelDetail.value = null
   editing.value = false
-  const p = providers.value.find((row) => row.code === selectedCode.value)
+  error.value = ''
+  const p = providers.value.find((row) => row.code === code)
   if (!p) {
-    provider.value = null
+    clearProvider()
     return
   }
+  selectedCode.value = code
   applyProvider(p)
+  sessionDraft.arm(providerPayload(), false)
+}
+
+function onPickProvider() {
+  const code = selectedCode.value
+  const prev = provider.value?.code || ''
+  if (code === prev && provider.value) return
+  const blocked = (provider.value && providerDirty.value) || (editing.value && channelDirty.value)
+  if (blocked) selectedCode.value = prev
+  requestLeave(() => openProviderCode(code))
 }
 
 async function testProvider() {
@@ -516,9 +764,13 @@ async function saveProvider() {
       })
     }
     await load()
+    sessionDraft.settle(`provider:${code}`)
     selectedCode.value = code
     const p = providers.value.find((row) => row.code === code)
-    if (p) applyProvider(p)
+    if (p) {
+      applyProvider(p)
+      sessionDraft.arm(providerPayload(), false)
+    }
     toast.success(resultNote(res, created))
   } catch (e) {
     if (isInputProblem(e)) error.value = e.message
@@ -635,6 +887,7 @@ async function save() {
       }
       toast.success('已导入，可通过映射调用。')
     }
+    sessionDraft.settle(channelSlot())
     editing.value = false
     await load()
   } catch (e) {

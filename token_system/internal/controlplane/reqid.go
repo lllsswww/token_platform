@@ -16,6 +16,7 @@ import (
 const (
 	headerRequestID = "X-Request-Id"
 	ctxRequestID    = "cpRequestID"
+	ctxErrCode      = "cpErrCode"
 
 	// genericServerError is what the browser sees for every 5xx that did not
 	// come with a deliberate, user-facing message.
@@ -75,6 +76,8 @@ func errPayload(c *gin.Context, status int, msg, code string, deliberate bool) g
 	body := gin.H{"error": msg}
 	if code != "" {
 		body["code"] = code
+		// The login record reads the code back; the response stays as it was.
+		c.Set(ctxErrCode, code)
 	}
 	body["request_id"] = rid
 	return body

@@ -12,13 +12,22 @@
         @click="switchMode(tab.id)"
       >{{ tab.label }}</button>
       <Can cap="token.write">
-        <button class="btn" type="button" @click="editing = !editing">
+        <button class="btn" type="button" @click="toggleForm">
           {{ mode === 'token' ? '登记前缀/哈希' : '登记 IP/CIDR' }}
         </button>
       </Can>
     </div>
 
-    <form v-if="editing && mode === 'token'" class="inset-form" @submit.prevent="saveToken">
+    <DraftFormModal
+      :track="tokenRecord"
+      :open="editing && mode === 'token'"
+      title="登记前缀或哈希"
+      subtitle="写入后新请求立即拒绝。草稿不保存完整密钥。"
+      label="Token 黑名单"
+      :dirty="tokenDirty"
+      :resumed="formResumed"
+    >
+    <form v-if="mode === 'token'" class="inset-form" @submit.prevent="saveToken">
       <div class="grid2">
         <div>
           <label>类型</label>
@@ -42,12 +51,22 @@
         </div>
       </div>
       <div class="actions" style="margin-top: 14px;">
-        <button class="btn secondary" type="button" @click="editing = false">取消</button>
+        <button class="btn secondary" type="button" @click="tokenRecord.askClose()">取消</button>
         <button class="btn" type="submit" :disabled="saving">写入</button>
       </div>
     </form>
+    </DraftFormModal>
 
-    <form v-if="editing && mode === 'ip'" class="inset-form" @submit.prevent="saveIP">
+    <DraftFormModal
+      :track="ipRecord"
+      :open="editing && mode === 'ip'"
+      title="登记 IP 或 CIDR"
+      subtitle="写入后网关约数秒内生效。"
+      label="IP 黑名单"
+      :dirty="ipDirty"
+      :resumed="formResumed"
+    >
+    <form v-if="mode === 'ip'" class="inset-form" @submit.prevent="saveIP">
       <div class="grid2">
         <div>
           <label>IP 或 CIDR</label>
@@ -63,10 +82,11 @@
         </div>
       </div>
       <div class="actions" style="margin-top: 14px;">
-        <button class="btn secondary" type="button" @click="editing = false">取消</button>
+        <button class="btn secondary" type="button" @click="ipRecord.askClose()">取消</button>
         <button class="btn" type="submit" :disabled="saving">写入</button>
       </div>
     </form>
+    </DraftFormModal>
 
     <table v-if="mode === 'token'">
       <thead>
@@ -123,6 +143,7 @@
         </tr>
       </tbody>
     </table>
+    <DraftDock :drafts="formDrafts" :hidden="formAnyOpen" @open="pageDraft.resume" @drop="pageDraft.drop" />
   </section>
 </template>
 
@@ -131,6 +152,9 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { api } from '../api'
 import { hasCap } from '../auth'
 import Can from '../components/Can.vue'
+import DraftDock from '../components/DraftDock.vue'
+import DraftFormModal from '../components/DraftFormModal.vue'
+import { useDraftPage } from '../composables/formDraft'
 import { useConfirm } from '../composables/useConfirm'
 import { useToast } from '../composables/useToast'
 
@@ -150,6 +174,53 @@ const saving = ref(false)
 const canWrite = computed(() => hasCap('token.write'))
 const tokenForm = reactive({ kind: 'prefix', token_hash: '', token_prefix: '', reason: '', ttl_sec: '' })
 const ipForm = reactive({ cidr: '', reason: '', ttl_sec: '' })
+const pageDraft = useDraftPage('blacklist')
+const formDrafts = pageDraft.drafts
+const formResumed = pageDraft.resumed
+const formAnyOpen = pageDraft.anyOpen
+const tokenRecord = pageDraft.track({
+  kind: 'token',
+  open: editing,
+  isOpen: () => editing.value && mode.value === 'token',
+  slot: () => 'token:new',
+  payload: () => ({ ...tokenForm }),
+  title: () => '登记前缀或哈希',
+  hint: () => tokenForm.token_prefix || tokenForm.token_hash || '',
+  apply(payload) {
+    mode.value = 'token'
+    Object.assign(tokenForm, { kind: 'prefix', token_hash: '', token_prefix: '', reason: '', ttl_sec: '' }, payload)
+  },
+})
+const tokenDirty = tokenRecord.dirty
+const ipRecord = pageDraft.track({
+  kind: 'ip',
+  open: editing,
+  isOpen: () => editing.value && mode.value === 'ip',
+  slot: () => 'ip:new',
+  payload: () => ({ ...ipForm }),
+  title: () => '登记 IP 或 CIDR',
+  hint: () => ipForm.cidr || '',
+  apply(payload) {
+    mode.value = 'ip'
+    Object.assign(ipForm, { cidr: '', reason: '', ttl_sec: '' }, payload)
+  },
+})
+const ipDirty = ipRecord.dirty
+
+function resetToken() {
+  Object.assign(tokenForm, { kind: 'prefix', token_hash: '', token_prefix: '', reason: '', ttl_sec: '' })
+}
+function resetIP() {
+  Object.assign(ipForm, { cidr: '', reason: '', ttl_sec: '' })
+}
+function toggleForm() {
+  if (editing.value) {
+    ;(mode.value === 'token' ? tokenRecord : ipRecord).askClose()
+    return
+  }
+  if (mode.value === 'token') tokenRecord.openFresh(resetToken)
+  else ipRecord.openFresh(resetIP)
+}
 
 function formatTime(v) {
   if (!v) return '—'
@@ -157,9 +228,12 @@ function formatTime(v) {
 }
 
 function switchMode(id) {
-  mode.value = id
-  editing.value = false
-  error.value = ''
+  if (id === mode.value) return
+  pageDraft.requestLeave(() => {
+    mode.value = id
+    editing.value = false
+    error.value = ''
+  })
 }
 
 async function loadToken() {
@@ -188,6 +262,7 @@ async function saveToken() {
     if (tokenForm.kind === 'hash') body.token_hash = tokenForm.token_hash.trim()
     else body.token_prefix = tokenForm.token_prefix.trim()
     await api.addTokenBlacklist(body)
+    tokenRecord.settle()
     editing.value = false
     tokenForm.token_hash = ''
     tokenForm.token_prefix = ''
@@ -210,6 +285,7 @@ async function saveIP() {
       reason: ipForm.reason,
       ttl_sec: ipForm.ttl_sec ? Number(ipForm.ttl_sec) : 0,
     })
+    ipRecord.settle()
     editing.value = false
     ipForm.cidr = ''
     ipForm.reason = ''

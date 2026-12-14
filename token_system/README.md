@@ -349,6 +349,8 @@ go run ./cmd/aiplatform
 | `FAILOVER_MAX_ATTEMPTS` / `FAILOVER_TOTAL_BUDGET` | 同一请求最多试几个渠道，默认 `1`（不切换），可取 `1`/`2`/`3`；大于 1 时才按优先级切换，且只切换拨号失败、超时、408、429、502、503、504、529 |
 | `STICKY_ROUTE` / `STICKY_ROUTE_TTL` | `off`（默认）；`user` 按请求里的 `user` 字段粘滞同一渠道。TTL 默认 `10m` |
 | `CHANNEL_KEY_ROTATION` | `off`（默认）；`on` 时同一渠道内附加密钥轮换，遇 429 或 401 换下一把 |
+| `PORTAL_AGREEMENT_VERSION` | 空（默认）注册不要求勾选协议；填版本号后注册请求必须带 `agree=true`，并写入 `user_agreement` |
+| `PORTAL_AGREEMENT_URL` | 协议正文地址，只用于注册页上的链接 |
 
 ### 4.4 核心运行参数（`configs/example.env`）
 

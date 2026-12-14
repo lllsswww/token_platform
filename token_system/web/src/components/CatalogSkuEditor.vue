@@ -1,4 +1,14 @@
 <template>
+  <DraftFormModal
+    :track="record"
+    :open="open"
+    :title="form.id ? '修改单品' : '上架一件单品'"
+    subtitle="单价在商品卡片的「定价」里按商品编码发布。"
+    label="单品"
+    wide
+    :dirty="recordDirty"
+    :resumed="formResumed"
+  >
   <form class="inset-form" @submit.prevent="save">
     <h2 class="section-label" style="margin-top:0;">{{ form.id ? '修改单品' : '上架一件单品' }}</h2>
     <div class="grid2">
@@ -122,16 +132,19 @@
     </div>
     <p class="muted tiny" style="margin-top:10px;">{{ linkHint }} 单价不在这里填，在商品卡片的「定价」里按商品编码发布。</p>
     <div class="actions" style="margin-top:14px;">
-      <button class="btn secondary" type="button" @click="emit('cancel')">取消</button>
+      <button class="btn secondary" type="button" @click="record.askClose()">取消</button>
       <button class="btn" type="submit" :disabled="saving">保存</button>
     </div>
   </form>
+  </DraftFormModal>
 </template>
 
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { api } from '../api'
+import DraftFormModal from './DraftFormModal.vue'
 import SearchSelect from './SearchSelect.vue'
+import { useDraftPage } from '../composables/formDraft'
 import { BILL_UNITS, defaultBillUnit } from '../bill-unit'
 import { sellableRows, specOf } from '../catalog-util'
 import { priceStatusLabel, priceStatusOf } from '../sku-pricing'
@@ -145,6 +158,7 @@ const props = defineProps({
   item: { type: Object, default: null },
   targets: { type: Object, default: () => ({ models: [], pools: [] }) },
   priceStatus: { type: String, default: '' },
+  draft: { type: Object, default: null },
 })
 const emit = defineEmits(['start', 'fail', 'saved', 'cancel', 'pricing'])
 
@@ -197,7 +211,33 @@ function formFromItem(item) {
 }
 
 const form = ref(props.item ? formFromItem(props.item) : emptyForm())
+const open = ref(true)
 const saving = ref(false)
+
+const pageDraft = useDraftPage('catalog')
+const formResumed = pageDraft.resumed
+const record = pageDraft.track({
+  kind: 'sku',
+  open,
+  slot: () => (form.value.id ? `sku:${form.value.id}` : 'sku:new'),
+  payload: () => ({ ...form.value }),
+  title: () => (form.value.id ? '修改单品' : '上架一件单品'),
+  hint: () => form.value.name || form.value.sku_code,
+  apply(payload) {
+    const lockShape = form.value.lockShape
+    form.value = { ...emptyForm(), ...payload }
+    if (payload.lockShape === undefined) form.value.lockShape = lockShape
+  },
+  afterClose() {
+    emit('cancel')
+  },
+})
+const recordDirty = record.dirty
+
+onMounted(() => {
+  if (props.draft?.payload) record.apply(props.draft.payload)
+  else record.present(false)
+})
 
 // A subscription SKU can only go on sale with a price in force. The server
 // checks this at the moment it goes on sale (create as on_sale, or off_sale ->
@@ -344,9 +384,11 @@ async function save() {
     }
     if (form.value.id) {
       await api.updateSKU(form.value.id, body)
+      record.settle()
       emit('saved', '单品已保存。在售商品会按模型、资源池或容量规格开通。')
     } else {
       await api.createSKU(body)
+      record.settle()
       emit('saved', body.status === 'on_sale'
         ? '单品已上架。这里显示的是已按同一编码发布的价格。'
         : '单品已保存，目前是下架状态。到卡片的「定价」发布价格后，再重新上架。')

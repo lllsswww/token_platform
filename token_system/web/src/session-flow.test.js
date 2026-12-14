@@ -8,7 +8,7 @@ vi.mock('./api', () => ({
 import { api } from './api'
 import { applyIdentity, session, setLoginSurface } from './auth'
 import { bootSession, resetBootForTests } from './boot'
-import { expireIdleSession, guardLoginRedirect, installSessionFlow } from './session-flow'
+import { dropPhoneOnLoad, expireIdleSession, guardLoginRedirect, installSessionFlow } from './session-flow'
 import { currentTabId, listenLogout, resetChannelForTests } from './session-channel'
 import { LOGOUT_REASONS, reasonText } from './session-reason'
 
@@ -109,6 +109,35 @@ describe('guardLoginRedirect', () => {
   it('goes to the portal login when that is the entrance in use', () => {
     setLoginSurface('portal')
     expect(guardLoginRedirect({ fullPath: '/home' }, { path: '/x' }).path).toBe('/portal/login')
+  })
+})
+
+describe('dropPhoneOnLoad: a refresh does not bring the phone number back', () => {
+  const login = (query) => ({ path: '/portal/login', query, hash: '', meta: { login: 'portal', public: true } })
+
+  it('the first navigation of a page load loses ?phone and keeps the rest', () => {
+    const r = dropPhoneOnLoad(login({ view: 'password', phone: '18169909679', redirect: '/home' }), START_LOCATION)
+    expect(r).toEqual({ path: '/portal/login', query: { view: 'password', redirect: '/home' }, hash: '', replace: true })
+  })
+
+  it('moving between views inside the page keeps it', () => {
+    expect(dropPhoneOnLoad(login({ view: 'password', phone: '18169909679' }), { path: '/portal/login' })).toBeNull()
+  })
+
+  it('nothing to do without a phone, or on a page that is not a login page', () => {
+    expect(dropPhoneOnLoad(login({ view: 'sms' }), START_LOCATION)).toBeNull()
+    expect(dropPhoneOnLoad({ path: '/tenants', query: { phone: '1' }, meta: {} }, START_LOCATION)).toBeNull()
+  })
+
+  it('the router ends on the login URL without the phone (the redirect is not repeated)', async () => {
+    const Blank = { template: '<div />' }
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/portal/login', component: Blank, meta: { public: true, login: 'portal' } }],
+    })
+    router.beforeEach((to, from) => dropPhoneOnLoad(to, from) || true)
+    await router.push('/portal/login?view=password&phone=18169909679')
+    expect(router.currentRoute.value.fullPath).toBe('/portal/login?view=password')
   })
 })
 

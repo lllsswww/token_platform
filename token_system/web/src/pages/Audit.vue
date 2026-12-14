@@ -93,6 +93,9 @@
       <span class="muted">{{ page }} / {{ pages }}</span>
       <button class="btn secondary btn-sm" type="button" :disabled="page >= pages" @click="page++; load()">下一页</button>
     </div>
+    <h2 class="section-label">登录记录</h2>
+    <p class="muted tiny">门户和控制台的登录、失败尝试和注册。与上面的操作审计分开保存，只用于查看。</p>
+    <LoginLogPanel staff />
   </section>
 </template>
 
@@ -102,6 +105,7 @@ import { api } from '../api'
 import { hasCap } from '../auth'
 import SearchSelect from '../components/SearchSelect.vue'
 import CsvExportButton from '../components/CsvExportButton.vue'
+import LoginLogPanel from '../components/LoginLogPanel.vue'
 import { namedOptions, stringOptions } from '../select-options'
 
 const exportColumns = [

@@ -13,6 +13,18 @@ export function guardLoginRedirect(to, from) {
   return { path: loginPath(), query }
 }
 
+// The login page carries the phone number in its URL while the visitor moves between its
+// views (phone, code, password, sign-up). A page load is not such a move: after a refresh or
+// a re-opened tab the number must not come back, so the first navigation of a page load
+// returns the same login URL without `phone`. Later in-page navigation keeps it.
+export function dropPhoneOnLoad(to, from) {
+  if (from !== START_LOCATION || !to.meta?.login) return null
+  if (!Object.prototype.hasOwnProperty.call(to.query, 'phone')) return null
+  const query = { ...to.query }
+  delete query.phone
+  return { path: to.path, query, hash: to.hash, replace: true }
+}
+
 // Leave the current page for the login page, remembering where we were.
 export function goToLogin(router, reason, extraQuery = {}) {
   const cur = router.currentRoute.value

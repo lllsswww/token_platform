@@ -196,13 +196,22 @@
   <section v-if="reporting" class="card" data-report-panel>
     <h3 class="inv-title">手工上报</h3>
     <p class="muted tiny">用于联调。每一类都是对该集群的<strong>整体快照</strong>：没有出现在列表里的目标会被标为不可达或不健康；不勾选的类别保持原样。数据只在 1 分钟内算新鲜，之后需要重新上报。</p>
+    <button v-if="!reportOpen" class="btn" type="button" @click="reportOpen = true">继续上报</button>
+    <DraftFormModal
+      :track="record"
+      :open="reportOpen"
+      title="手工上报"
+      subtitle="每一类都是对该集群的整体快照。数据只在 1 分钟内算新鲜。"
+      label="手工上报"
+      wide
+      :dirty="recordDirty"
+      :resumed="formResumed"
+    >
     <div v-if="formError" class="alert err" role="alert" data-form-error>{{ formError }}</div>
-
     <div class="kind-switch" role="tablist" aria-label="上报方式">
       <button type="button" role="tab" :class="{ 'is-on': mode === 'form' }" data-mode="form" @click="setMode('form')">表单</button>
       <button type="button" role="tab" :class="{ 'is-on': mode === 'json' }" data-mode="json" @click="setMode('json')">JSON</button>
     </div>
-
     <form class="inset-form" @submit.prevent="submitReport">
       <template v-if="mode === 'form'">
         <div class="grid2">
@@ -263,18 +272,23 @@
       </template>
 
       <div class="actions inv-actions">
-        <button class="btn secondary" type="button" @click="reporting = false">取消</button>
+        <button class="btn secondary" type="button" @click="record.askClose()">取消</button>
         <button class="btn" type="submit" :disabled="submitting" data-submit-report>提交上报</button>
       </div>
     </form>
+    </DraftFormModal>
+    <DraftDock :drafts="formDrafts" :hidden="formAnyOpen" @open="pageDraft.resume" @drop="pageDraft.drop" />
   </section>
 </template>
 
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref } from 'vue'
 import { api } from '../api'
 import { hasCap } from '../auth'
 import Can from '../components/Can.vue'
+import DraftDock from '../components/DraftDock.vue'
+import DraftFormModal from '../components/DraftFormModal.vue'
+import { useDraftPage } from '../composables/formDraft'
 import { usePolling } from '../composables/usePolling'
 import { useConfirm } from '../composables/useConfirm'
 import { useToast } from '../composables/useToast'
@@ -414,9 +428,37 @@ function formatTime(iso) {
 
 // ---- manual report ----
 const reporting = ref(false)
+const reportOpen = ref(true)
 const mode = ref('form')
 const form = reactive(emptyReportForm())
 const jsonText = ref('')
+const pageDraft = useDraftPage('inventory')
+const formDrafts = pageDraft.drafts
+const formResumed = pageDraft.resumed
+const formAnyOpen = pageDraft.anyOpen
+const record = pageDraft.track({
+  kind: 'report',
+  open: reportOpen,
+  isOpen: () => reporting.value && reportOpen.value,
+  slot: () => 'report:new',
+  payload: () => ({
+    mode: mode.value,
+    jsonText: jsonText.value,
+    form: JSON.parse(JSON.stringify(form)),
+  }),
+  title: () => '手工上报',
+  hint: () => form.cluster_ref || '',
+  apply(payload) {
+    reporting.value = true
+    mode.value = payload.mode || 'form'
+    jsonText.value = payload.jsonText || ''
+    Object.assign(form, emptyReportForm(), payload.form || {})
+  },
+  afterClose() {
+    reporting.value = false
+  },
+})
+const recordDirty = record.dirty
 const formError = ref('')
 const submitting = ref(false)
 
@@ -428,8 +470,14 @@ const TEMPLATE = {
 }
 
 function toggleReport() {
-  reporting.value = !reporting.value
   formError.value = ''
+  if (reporting.value) {
+    record.askClose()
+    return
+  }
+  reportOpen.value = true
+  reporting.value = true
+  nextTick(() => record.present(false))
 }
 
 function setMode(next) {
@@ -474,6 +522,9 @@ async function submitReport() {
   try {
     await api.postInventory(report)
     toast.success(`已上报集群 ${report.cluster_ref}`)
+    record.settle()
+    reportOpen.value = false
+    reporting.value = false
     await reload()
   } catch (e) {
     toast.error(e)

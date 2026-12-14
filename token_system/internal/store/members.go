@@ -409,6 +409,9 @@ func (s *Store) DeleteUnreadySubAccount(tenantID, userID int64) ([]string, error
 		if _, err := tx.Exec(`DELETE FROM email_verify_token WHERE user_id = ?`, userID); err != nil {
 			return nil, err
 		}
+		if _, err := tx.Exec(`DELETE FROM password_reset_token WHERE user_id = ?`, userID); err != nil {
+			return nil, err
+		}
 		if _, err := tx.Exec(`DELETE FROM notify_inbox WHERE user_id = ?`, userID); err != nil {
 			return nil, err
 		}

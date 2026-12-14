@@ -40,7 +40,7 @@
       <p v-if="notice" class="auth-note">{{ notice }}</p>
       <p v-if="view === 'register'" class="auth-lead">用手机号注册你的账号。注册完成即建立，名称就是账号名。个人账号不能创建子账号；企业认证通过后，同一账号可以创建子账号，费用记在主账号上。</p>
       <p v-if="view === 'join'" class="auth-lead">已有门户账号请登录后接受邀请。还没有账号时，用邀请链接设置密码加入；邮箱域注册后需管理员启用。</p>
-      <p v-if="devCode && (view === 'sms' || view === 'register')" class="auth-note">开发环境验证码 {{ devCode }}</p>
+      <p v-if="devCode && (view === 'sms' || view === 'register' || view === 'reset')" class="auth-note">开发环境验证码 {{ devCode }}</p>
       <div v-if="error" class="alert err">
         <span>{{ error }}</span>
         <button v-if="errorHint === 'help'" type="button" class="auth-link" @click="helpOpen = true">登录遇到困难</button>
@@ -52,7 +52,7 @@
       <form v-if="view === 'register'" class="field-stack" @submit.prevent="register">
         <div>
           <label for="reg-phone">手机号</label>
-          <input id="reg-phone" v-model="phone" type="tel" inputmode="numeric" required autocomplete="tel" placeholder="11 位手机号" />
+          <input id="reg-phone" v-model="phone" type="tel" inputmode="numeric" required autocomplete="off" placeholder="11 位手机号" />
         </div>
         <div>
           <label for="reg-account">账号名</label>
@@ -63,8 +63,8 @@
           <label for="reg-code">验证码</label>
           <div class="code-row">
             <input id="reg-code" v-model="smsCode" inputmode="numeric" autocomplete="one-time-code" required maxlength="6" placeholder="6 位验证码" />
-            <button class="btn secondary" type="button" :disabled="saving || cooldown > 0" @click="sendCode('register')">
-              {{ cooldown > 0 ? `${cooldown}s` : '获取验证码' }}
+            <button class="btn secondary" type="button" :disabled="saving || coolLeft > 0" @click="sendCode('register')">
+              {{ coolLeft > 0 ? `${coolLeft}s` : '获取验证码' }}
             </button>
           </div>
         </div>
@@ -99,6 +99,10 @@
             />
           </div>
         </div>
+        <label v-if="agreement" class="check agree-row">
+          <input id="reg-agree" v-model="agreed" type="checkbox" />
+          <span>我已阅读并同意<a v-if="agreement.url" :href="agreement.url" target="_blank" rel="noopener noreferrer">《用户协议》</a><template v-else>《用户协议》</template>（版本 {{ agreement.version }}）</span>
+        </label>
         <button class="btn btn-cta" type="submit" :disabled="saving">
           <span>{{ saving ? '提交中…' : '注册并进入' }}</span>
           <span class="btn-ico" aria-hidden="true"><ArrowIcon /></span>
@@ -131,8 +135,74 @@
             </button>
           </div>
         </div>
+        <label v-if="agreement" class="check agree-row">
+          <input id="join-agree" v-model="agreed" type="checkbox" />
+          <span>我已阅读并同意<a v-if="agreement.url" :href="agreement.url" target="_blank" rel="noopener noreferrer">《用户协议》</a><template v-else>《用户协议》</template>（版本 {{ agreement.version }}）</span>
+        </label>
         <button class="btn btn-cta" type="submit" :disabled="saving">
           <span>{{ saving ? '提交中…' : '加入' }}</span>
+          <span class="btn-ico" aria-hidden="true"><ArrowIcon /></span>
+        </button>
+      </form>
+
+      <form v-else-if="view === 'reset'" class="field-stack" @submit.prevent="submitReset">
+        <div class="auth-seg" role="tablist" aria-label="找回方式">
+          <button type="button" role="tab" :aria-selected="resetMode === 'sms'" @click="resetMode = 'sms'">手机验证码</button>
+          <button type="button" role="tab" :aria-selected="resetMode === 'email'" @click="resetMode = 'email'">邮箱重置码</button>
+        </div>
+        <template v-if="resetMode === 'sms'">
+          <div>
+            <label for="reset-phone">手机号</label>
+            <input id="reset-phone" v-model="phone" type="tel" inputmode="numeric" required autocomplete="off" placeholder="11 位手机号" />
+          </div>
+          <div>
+            <label for="reset-code">验证码</label>
+            <div class="code-row">
+              <input id="reset-code" v-model="smsCode" inputmode="numeric" autocomplete="one-time-code" required maxlength="6" placeholder="6 位验证码" />
+              <button class="btn secondary" type="button" :disabled="saving || coolLeft > 0" @click="sendCode('reset')">
+                {{ coolLeft > 0 ? `${coolLeft}s` : '获取验证码' }}
+              </button>
+            </div>
+          </div>
+        </template>
+        <template v-else>
+          <div>
+            <label for="reset-email">邮箱</label>
+            <div class="code-row">
+              <input id="reset-email" v-model="email" type="email" autocomplete="email" placeholder="注册并验证过的邮箱" />
+              <button class="btn secondary" type="button" :disabled="saving || !email.trim()" @click="sendResetMail">发送重置码</button>
+            </div>
+            <p class="auth-quiet">只有已验证的邮箱会收到重置码，30 分钟内有效，只能使用一次。</p>
+          </div>
+          <div>
+            <label for="reset-token">重置码</label>
+            <input id="reset-token" v-model="resetToken" required autocomplete="off" placeholder="邮件里的重置码" />
+          </div>
+        </template>
+        <div>
+          <label for="reset-password">新密码</label>
+          <div class="pwd-field">
+            <input
+              id="reset-password"
+              v-model="password"
+              :type="reveal ? 'text' : 'password'"
+              required
+              minlength="6"
+              autocomplete="new-password"
+              placeholder="至少 6 位"
+            />
+            <button type="button" class="pwd-toggle" :aria-label="reveal ? '隐藏密码' : '显示密码'" :aria-pressed="reveal" @click="reveal = !reveal">
+              <PwdEye :open="reveal" />
+            </button>
+          </div>
+        </div>
+        <div>
+          <label for="reset-password-2">再次输入新密码</label>
+          <input id="reset-password-2" v-model="passwordConfirm" :type="reveal ? 'text' : 'password'" required minlength="6" autocomplete="new-password" placeholder="再输入一次" />
+        </div>
+        <p class="auth-quiet">重置后，这个账号在所有设备上的登录都会退出。</p>
+        <button class="btn btn-cta" type="submit" :disabled="saving">
+          <span>{{ saving ? '提交中…' : '重置密码' }}</span>
           <span class="btn-ico" aria-hidden="true"><ArrowIcon /></span>
         </button>
       </form>
@@ -140,7 +210,7 @@
       <form v-else-if="view === 'login' && portalEntry" class="field-stack" @submit.prevent="continuePhone">
         <div>
           <label for="login-phone">手机号</label>
-          <input id="login-phone" v-model="phone" type="tel" inputmode="numeric" required autocomplete="tel" placeholder="11 位手机号" />
+          <input id="login-phone" v-model="phone" type="tel" inputmode="numeric" required autocomplete="off" placeholder="11 位手机号" />
         </div>
         <button class="btn btn-cta" type="submit" :disabled="saving">
           <span>{{ saving ? '查询中…' : '继续' }}</span>
@@ -155,14 +225,14 @@
         </div>
         <div>
           <label for="sms-phone">手机号</label>
-          <input id="sms-phone" v-model="phone" type="tel" inputmode="numeric" required autocomplete="tel" />
+          <input id="sms-phone" v-model="phone" type="tel" inputmode="numeric" required autocomplete="off" placeholder="11 位手机号" />
         </div>
         <div>
           <label for="sms-code">验证码</label>
           <div class="code-row">
             <input id="sms-code" v-model="smsCode" inputmode="numeric" autocomplete="one-time-code" required maxlength="6" placeholder="6 位验证码" />
-            <button class="btn secondary" type="button" :disabled="saving || cooldown > 0" @click="sendCode('login')">
-              {{ cooldown > 0 ? `${cooldown}s` : '获取验证码' }}
+            <button class="btn secondary" type="button" :disabled="saving || coolLeft > 0" @click="sendCode('login')">
+              {{ coolLeft > 0 ? `${coolLeft}s` : '获取验证码' }}
             </button>
           </div>
         </div>
@@ -184,7 +254,7 @@
             v-model="loginName"
             required
             :type="view === 'employee' ? 'email' : (portalEntry ? 'tel' : 'text')"
-            :autocomplete="view === 'employee' ? 'email' : (portalEntry ? 'tel' : 'username')"
+            :autocomplete="view === 'employee' ? 'email' : (portalEntry ? 'off' : 'username')"
             :placeholder="view === 'employee' ? 'name@company.com' : (portalEntry ? '11 位手机号' : '平台账号，或邮箱')"
           />
         </div>
@@ -234,18 +304,21 @@
         <template v-if="view === 'sms' || view === 'password'">
           <button type="button" class="auth-link" @click="goView('login')">换一个手机号</button>
         </template>
+        <template v-if="view === 'reset'">
+          <button type="button" class="auth-link" @click="goView('login')">想起来了？去登录</button>
+        </template>
         <template v-if="view === 'login' || view === 'employee' || view === 'sms' || view === 'password'">
           <p v-if="view === 'login' && portalEntry" class="auth-quiet">未注册的手机号会自动进入注册</p>
           <p class="auth-quiet">刷新或重新打开页面后需要重新登录</p>
           <p v-if="!portalEntry" class="auth-quiet">仅限平台内部账号，忘记密码请联系平台管理员</p>
-          <p v-else-if="view !== 'employee'" class="auth-quiet">忘记密码时改用手机验证码登录</p>
+          <button v-else type="button" class="auth-link" @click="goReset(view === 'employee' ? 'email' : 'sms')">忘记密码</button>
           <button type="button" class="auth-link" @click="helpOpen = !helpOpen">{{ helpOpen ? '收起' : '登录遇到困难' }}</button>
         </template>
       </div>
       <div v-if="helpOpen && (view === 'login' || view === 'employee' || view === 'sms' || view === 'password')" class="auth-help">
         <template v-if="portalEntry">
           <p>未注册的手机号会进入注册页。注册后即建立个人账号，不能创建子账号。需要企业身份时，登录后提交企业认证，通过后同一账号可以创建子账号，费用记在主账号上。</p>
-          <p>登录可以用验证码，也可以用密码。忘记密码时改用验证码登录。</p>
+          <p>登录可以用验证码，也可以用密码。忘记密码时点「忘记密码」，用手机验证码或已验证邮箱收到的重置码设置新密码，重置后所有设备上的登录都会退出。</p>
           <p>企业员工用企业邮箱走员工登录，加入后需企业管理员启用。</p>
           <p>调用模型使用已签发的 sk- Key，不在这个页面登录。</p>
         </template>
@@ -312,6 +385,7 @@ const titles = {
   employee: '员工登录',
   register: '注册账号',
   join: '员工加入',
+  reset: '重置密码',
 }
 
 const route = useRoute()
@@ -325,7 +399,16 @@ const password = ref('')
 const passwordConfirm = ref('')
 const smsCode = ref('')
 const devCode = ref('')
+const resetMode = ref('sms')
+const resetToken = ref('')
+// Set from /auth/methods only while the sign-up agreement is switched on.
+const agreement = ref(null)
+const agreed = ref(false)
 const cooldown = ref(0)
+// The server limits codes per phone number, so the countdown belongs to the number it was
+// started for. Another number is not held back by it.
+const cooldownPhone = ref('')
+const coolLeft = computed(() => (cooldown.value > 0 && cooldownPhone.value === phone.value.trim() ? cooldown.value : 0))
 const error = ref('')
 const errorCode = ref('')
 const notice = ref('')
@@ -341,7 +424,7 @@ const view = computed(() => {
   if (!portalEntry.value) return 'login'
   const raw = route.query.view
   if (raw === 'enterprise' || raw === 'personal' || raw === 'register') return 'register'
-  if (raw === 'sms' || raw === 'password' || raw === 'employee' || raw === 'join') return raw
+  if (raw === 'sms' || raw === 'password' || raw === 'employee' || raw === 'join' || raw === 'reset') return raw
   return 'login'
 })
 const title = computed(() => (portalEntry.value ? titles[view.value] : '登录控制台') || '登录账号')
@@ -407,6 +490,11 @@ function loginError(e) {
   if (e.code === 'INVITE_USED') return '邀请已经使用过'
   if (e.code === 'DOMAIN_UNVERIFIED') return '这个邮箱域尚未验证，不能注册'
   if (e.code === 'DOMAIN_CONFLICT') return '企业邮箱域冲突'
+  if (e.code === 'AGREEMENT_REQUIRED') return '请先阅读并同意用户协议'
+  if (e.code === 'AGREEMENT_CHANGED') return '用户协议已更新，请重新阅读后再勾选'
+  if (e.code === 'RESET_UNAVAILABLE') return '这个账号不能自助重置密码，请联系主账号或平台管理员'
+  if (e.code === 'RESET_TOKEN_INVALID') return '重置码无效或已过期，请重新获取'
+  if (e.code === 'SESSION_REVOKE_FAILED') return '密码已更新，但旧登录未能全部退出，请联系管理员'
   if (e.code === 'WRONG_ENTRY') return wrongEntryText()
   if (e.status === 429 || e.code === 'LOGIN_LOCKED') return '密码错误次数过多，请 15 分钟后再试'
   if (e.message === 'invalid credentials') {
@@ -481,16 +569,23 @@ function applyFailure(e) {
   if (e.code === 'PHONE_UNKNOWN') {
     notice.value = ''
     error.value = '这个手机号还没有注册'
-    goView('register')
+    // on the reset page an unknown number stays there; the sign-in pages send it to sign-up
+    // (and say why: moving to another view clears the message above)
+    if (view.value !== 'reset') goView('register', { notice: 'unregistered' })
     return
+  }
+  if (e.code === 'AGREEMENT_CHANGED') {
+    // the page was opened on an older agreement: read it again
+    agreed.value = false
+    loadMethods()
   }
   notice.value = ''
   error.value = loginError(e)
 }
 
-function goView(next) {
+function goView(next, extra = {}) {
   if (!portalEntry.value) return
-  const query = {}
+  const query = { ...extra }
   if (typeof route.query.redirect === 'string' && route.query.redirect.startsWith('/') && !route.query.redirect.startsWith('//')) {
     query.redirect = route.query.redirect
   }
@@ -501,6 +596,54 @@ function goView(next) {
   }
   if (next !== 'login') query.view = next
   router.push({ path: '/portal/login', query })
+}
+
+function goReset(mode) {
+  if (!portalEntry.value) return
+  const query = { view: 'reset', mode: mode === 'email' ? 'email' : 'sms' }
+  if (phone.value) query.phone = phone.value.trim()
+  router.push({ path: '/portal/login', query })
+}
+
+// The reply is the same whether or not the address is known, so the text says "if".
+async function sendResetMail() {
+  saving.value = true
+  error.value = ''
+  errorCode.value = ''
+  devCode.value = ''
+  try {
+    const data = await api.forgotPassword(email.value.trim())
+    notice.value = '如果这个邮箱已验证并属于可自助重置的账号，重置码已发送，30 分钟内有效。'
+    if (data?.reset_token) devCode.value = data.reset_token
+  } catch (e) {
+    applyFailure(e)
+  } finally {
+    saving.value = false
+  }
+}
+
+async function submitReset() {
+  saving.value = true
+  error.value = ''
+  errorCode.value = ''
+  notice.value = ''
+  try {
+    if (password.value !== passwordConfirm.value) {
+      error.value = '两次输入的密码不一致'
+      return
+    }
+    const bySms = resetMode.value === 'sms'
+    await api.resetPassword(bySms
+      ? { phone: phone.value.trim(), code: smsCode.value.trim(), new_password: password.value }
+      : { token: resetToken.value.trim(), new_password: password.value })
+    const query = { view: bySms ? 'password' : 'employee', notice: 'updated' }
+    if (bySms && phone.value) query.phone = phone.value.trim()
+    router.replace({ path: '/portal/login', query })
+  } catch (e) {
+    applyFailure(e)
+  } finally {
+    saving.value = false
+  }
 }
 
 async function continuePhone() {
@@ -525,8 +668,13 @@ async function sendCode(purpose) {
   errorCode.value = ''
   devCode.value = ''
   try {
+    if (!phone.value.trim()) {
+      error.value = '请先填写手机号'
+      return
+    }
     const data = await api.sendLoginCode(phone.value.trim(), purpose)
     if (data?.dev_code) devCode.value = data.dev_code
+    cooldownPhone.value = phone.value.trim()
     cooldown.value = 60
     window.clearInterval(cooldownTimer)
     cooldownTimer = window.setInterval(() => {
@@ -550,6 +698,11 @@ async function register() {
       error.value = '两次输入的密码不一致'
       return
     }
+    if (agreement.value && !agreed.value) {
+      error.value = '请先阅读并同意用户协议'
+      errorCode.value = 'AGREEMENT_REQUIRED'
+      return
+    }
     const body = view.value === 'register'
       ? {
           path: 'personal',
@@ -565,6 +718,10 @@ async function register() {
           email: email.value,
           password: password.value,
         }
+    if (agreement.value) {
+      body.agree = true
+      body.agreement_version = agreement.value.version
+    }
     const data = await api.register(body)
     if (data?.verify_token) sessionStorage.setItem('portal_verify_token', data.verify_token)
     if (view.value === 'register') await enterPortal(data, true)
@@ -623,6 +780,10 @@ async function loadMethods() {
     if (seq !== methodsSeq) return
     localEnabled.value = data.local_enabled !== false
     idps.value = data.items || []
+    const next = data.agreement && data.agreement.version ? data.agreement : null
+    // a new version has to be agreed to again
+    if (!next || next.version !== agreement.value?.version) agreed.value = false
+    agreement.value = next
   } catch {
     if (seq !== methodsSeq) return
     localEnabled.value = true
@@ -653,15 +814,28 @@ function applyQuery() {
   if (why && !error.value) notice.value = why
   if (route.query.notice === 'updated') {
     notice.value = '密码已更新，请用新密码登录'
+  } else if (route.query.notice === 'unregistered') {
+    notice.value = '这个手机号还没有注册，请先完成注册'
   }
   if (typeof route.query.invite === 'string') invite.value = route.query.invite
   if (typeof route.query.phone === 'string' && route.query.phone) phone.value = route.query.phone
+  if (view.value === 'reset') resetMode.value = route.query.mode === 'email' ? 'email' : 'sms'
 }
 
 watch(methodsEntry, () => { loadMethods() }, { immediate: true })
-watch(view, () => {
+watch(view, (next) => {
   reveal.value = false
   helpOpen.value = false
+  // One component serves every view, so what was typed would otherwise follow the user to
+  // the next page (a sign-up password showing up in the login box). Passwords and codes
+  // never cross a view change. The phone number travels in the URL instead.
+  password.value = ''
+  passwordConfirm.value = ''
+  smsCode.value = ''
+  if (next === 'reset') {
+    resetToken.value = ''
+    devCode.value = ''
+  }
 })
 watch(() => route.fullPath, () => { applyQuery() }, { immediate: true })
 
