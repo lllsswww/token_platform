@@ -62,7 +62,7 @@
         <PanelState :panel="channels" label="渠道" :lines="3">
           <DonutChart :slices="channelSlices" center="渠道" aria="渠道状态分布" />
         </PanelState>
-        <router-link v-if="hasCap('channel.health.read')" class="usage-link" to="/routing">打开路由观察</router-link>
+        <router-link v-if="hasCap('channel.health.read')" class="usage-link" to="/channels?panel=observe">打开路由状态</router-link>
       </section>
 
       <section v-if="canUsage" class="dash-panel span-6" data-panel="usage-model">

@@ -1,4 +1,12 @@
 <template>
+  <div class="toolbar">
+    <div class="kind-switch" role="tablist" aria-label="计算资源">
+      <button type="button" role="tab" :aria-selected="panel !== 'inventory'" :class="{ 'is-on': panel !== 'inventory' }" @click="panel = 'pools'">计算池</button>
+      <button type="button" role="tab" :aria-selected="panel === 'inventory'" :class="{ 'is-on': panel === 'inventory' }" @click="panel = 'inventory'">库存</button>
+    </div>
+  </div>
+  <Inventory v-if="panel === 'inventory'" />
+  <template v-else>
   <section class="hero-row hero-4">
     <article class="hero-card">
       <div class="stat-kicker">GPU 余量</div>
@@ -22,7 +30,7 @@
       <p v-if="invState === 'ok' && health.state !== 'none'" class="muted tiny" data-gpu-health-detail>
         空闲 {{ health.idle }} · 占用 {{ health.allocated }} · 异常 {{ health.unhealthy }} · 排空 {{ health.draining }}
         · 最近上报 {{ ageText(health.ageSec) }}<template v-if="health.staleNodes"> · {{ health.staleNodes }} 个节点的上报已过期</template>
-        <router-link v-if="canSeeInventory" class="usage-link" to="/compute/inventory">查看库存</router-link>
+        <button v-if="canSeeInventory" class="usage-link" type="button" @click="panel = 'inventory'">查看库存</button>
       </p>
       <p v-else-if="invState === 'ok'" class="muted tiny">还没有任何 GPU 上报。上报到达后，这里显示每张卡的状态。</p>
       <p v-else-if="invState === 'off'" class="muted tiny">没有配置库存上报，看不到设备状态。</p>
@@ -166,7 +174,7 @@
           <span class="badge" :class="item.reported ? 'on' : 'off'">{{ item.reported ? '上报' : '手工' }}</span>
           <template v-if="item.reported">
             · 最近一次上报 {{ reportedAtText(item.reported_at) }}
-            <router-link v-if="canSeeInventory" class="usage-link" to="/compute/inventory">查看库存</router-link>
+            <button v-if="canSeeInventory" class="usage-link" type="button" @click="panel = 'inventory'">查看库存</button>
           </template>
         </div>
         <div v-if="refsKnown" class="muted tiny pool-refs" data-pool-refs>
@@ -187,6 +195,7 @@
     </div>
     <DraftDock :drafts="formDrafts" :hidden="formAnyOpen" @open="pageDraft.resume" @drop="pageDraft.drop" />
   </section>
+  </template>
 </template>
 
 <script setup>
@@ -194,6 +203,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { api } from '../api'
 import { hasCap } from '../auth'
 import Can from '../components/Can.vue'
+import Inventory from './Inventory.vue'
 import DraftDock from '../components/DraftDock.vue'
 import DraftFormModal from '../components/DraftFormModal.vue'
 import { useDraftPage } from '../composables/formDraft'
@@ -222,6 +232,7 @@ const canWrite = computed(() => hasCap('compute.pool.write'))
 const canSeeInstances = computed(() => hasCap('compute.instance.read'))
 const canWriteChannel = computed(() => hasCap('channel.write'))
 const canSeeInventory = computed(() => hasCap('compute.pool.read'))
+const panel = ref('pools')
 const form = reactive(emptyForm())
 const pageDraft = useDraftPage('compute-pools')
 const formDrafts = pageDraft.drafts

@@ -622,12 +622,12 @@ describe('Prices overview', () => {
 })
 
 describe('menu entry', () => {
-  it('registers the price overview for the console with price.read, not for customers', () => {
+  it('keeps the price overview registered but out of both menus', () => {
     const entry = registry.find((p) => p.path === '/prices')
     expect(entry).toBeTruthy()
     expect(entry.caps).toEqual(['price.read'])
-    expect(entry.menu).toBe(true)
-    expect(menuVisible(entry, 'platform')).toBe(true)
+    expect(entry.menu).toBe(false)
+    expect(menuVisible(entry, 'platform')).toBe(false)
     expect(menuVisible(entry, 'tenant')).toBe(false)
   })
 })

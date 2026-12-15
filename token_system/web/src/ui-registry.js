@@ -28,7 +28,7 @@ export const registry = [
     group: '接入与路由',
     blurb: '最近一次探活与熔断中的渠道。不是全量日志。',
     caps: ['channel.health.read'],
-    menu: true,
+    menu: false,
   },
   {
     path: '/tenants',
@@ -143,7 +143,7 @@ export const registry = [
     group: '计量与计费',
     blurb: '按租户计量窗口聚合用量（默认小时），可下钻到 request_id。给报表用，不是扣款指令，也不会按格子出账单。',
     caps: ['metering.read'],
-    menu: true,
+    menu: false,
   },
   {
     path: '/pipeline',
@@ -167,7 +167,7 @@ export const registry = [
     group: '计量与计费',
     blurb: '尚未释放的冻结，以及过期时间。进程挂了会由回收器退回。',
     caps: ['hold.read'],
-    menu: true,
+    menu: false,
   },
   {
     path: '/recharges',
@@ -182,7 +182,7 @@ export const registry = [
     path: '/orders',
     name: '订单',
     group: '计量与计费',
-    blurb: '在商品广场下单后到这里支付或关闭。预付入账走充值。资源单开通成功后自动完成。',
+    blurb: '在商品广场下单后到这里支付或关闭。资源单开通成功后自动完成。',
     caps: ['order.read'],
     menu: false,
   },
@@ -223,7 +223,7 @@ export const registry = [
     path: '/catalog',
     name: '商品管理',
     portalName: '商品广场',
-    group: '商品与定价',
+    group: '资源与库存',
     blurb: '套餐、单品，以及 GPU、存储、网络的自由搭配。运营在这里上架、定价、编排，也可以替租户下单。价格只认已发布的生效价。',
     caps: ['sku.read'],
     menu: true,
@@ -250,15 +250,15 @@ export const registry = [
     group: '资源与库存',
     blurb: '平台看全部租户的资源实例：筛出失败、补偿中的异常行，重试开通或核对后强制释放。强制释放要写原因、记审计、通知租户，不自动退款。',
     caps: ['provisioning.read'],
-    menu: true,
+    menu: false,
   },
   {
     path: '/prices',
     name: '价格总览',
-    group: '商品与定价',
+    group: '资源与库存',
     blurb: '现在生效的模型价和商品价。只读；商品价在商品管理里定价，模型价在映射里改。',
     caps: ['price.read'],
-    menu: true,
+    menu: false,
   },
   {
     path: '/health',
@@ -288,7 +288,7 @@ export const registry = [
     path: '/audit',
     name: '审计',
     group: '观测与审计',
-    blurb: '配置变更、吊销 Key、调价、确认充值、能力映射。只追加，不可改。',
+    blurb: '配置变更、吊销 Key、调价、能力映射。只追加，不可改。',
     caps: ['audit.read'],
     menu: true,
   },
@@ -330,7 +330,7 @@ export const registry = [
     group: '资源与库存',
     blurb: 'GPU、存储、网络的上报数据和可售量。可售量 = 物理空闲 − 已预占 − 水位线，过期的上报不参与分配。',
     caps: ['compute.pool.read'],
-    menu: true,
+    menu: false,
   },
   {
     path: '/compute/instances',
@@ -402,7 +402,7 @@ export const registry = [
     group: '风控与准入',
     blurb: '只读当前窗口与本月已用。不要把这里当成账单。',
     caps: ['ratelimit.read', 'quota.read'],
-    menu: true,
+    menu: false,
   },
   {
     path: '/users',
@@ -434,7 +434,7 @@ export const registry = [
     group: '权限',
     blurb: '先看角色给谁用，再勾能力码。码来自目录，不能手填。改完后重新登录，菜单立即按新清单变化。',
     caps: ['iam.write'],
-    menu: true,
+    menu: false,
   },
   {
     path: '/kyc',
@@ -462,7 +462,7 @@ const surfaces = {
   '/tenants': 'console',
   '/tokens': 'both',
   '/token-blacklist': 'console',
-  '/models': 'both',
+  '/models': 'portal',
   '/batch': 'portal',
   '/studio/chat': 'portal',
   '/studio/image': 'portal',
@@ -476,7 +476,7 @@ const surfaces = {
   '/pipeline': 'console',
   '/ledger': 'both',
   '/holds': 'console',
-  '/recharges': 'both',
+  '/recharges': 'portal',
   '/orders': 'both',
   '/bills': 'both',
   '/invoices': 'both',
@@ -484,7 +484,7 @@ const surfaces = {
   '/billing-guide': 'both',
   '/catalog': 'both',
   '/provisioning': 'both',
-  '/prices': 'console',
+  '/prices': 'off',
   '/resources': 'portal',
   '/resource-overview': 'console',
   '/health': 'console',
@@ -504,7 +504,7 @@ const surfaces = {
   '/account-center': 'both',
   '/validate': 'console',
   '/safety': 'console',
-  '/counters': 'console',
+  '/counters': 'off',
   '/users': 'console',
   '/idps': 'console',
   '/roles': 'console',
@@ -547,6 +547,7 @@ for (const item of registry) {
 
 export function menuVisible(item, scopeType) {
   const surface = item?.surface || 'both'
+  if (surface === 'off') return false
   const tenant = scopeType === 'tenant'
   if (surface === 'console' && tenant) return false
   if (surface === 'portal' && !tenant) return false

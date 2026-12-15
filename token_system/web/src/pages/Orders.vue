@@ -47,7 +47,8 @@
             <div class="muted tiny mono">{{ row.order_no }} · {{ skuOf(row) }}</div>
             <div v-if="purchaseLabel(row)" class="muted tiny">{{ purchaseLabel(row) }}</div>
             <div class="muted tiny" v-if="isResource(row)">资源单：支付结清后开通，成功后自动完成。</div>
-            <div class="muted tiny" v-else>历史预付订单。新的入账请走充值。</div>
+            <div class="muted tiny" v-else-if="portal">历史预付订单。新的入账请走充值。</div>
+            <div class="muted tiny" v-else>历史预付订单。</div>
           </div>
           <div class="order-amount">
             <div class="stat-kicker">{{ statusLabel(row.status) }}</div>

@@ -20,6 +20,27 @@ describe('menuVisible', () => {
     expect(menuVisible(undefined, 'platform')).toBe(true)
   })
 
+  it('keeps the folded console pages out of the menu and leaves the identity source', () => {
+    const consoleMenu = registry.filter((p) => p.menu && menuVisible(p, 'platform')).map((p) => p.path)
+    for (const path of ['/models', '/prices', '/counters', '/routing', '/metering', '/holds', '/capabilities', '/compute/inventory', '/resource-overview']) {
+      expect(consoleMenu, path).not.toContain(path)
+    }
+    expect(menuVisible(pageByPath('/models'), 'tenant')).toBe(true)
+    expect(menuVisible(pageByPath('/prices'), 'platform')).toBe(false)
+    expect(menuVisible(pageByPath('/counters'), 'tenant')).toBe(false)
+    expect(consoleMenu).toContain('/idps')
+    expect(consoleMenu).toContain('/channels')
+    expect(consoleMenu).toContain('/pipeline')
+  })
+
+  it('keeps recharge on the portal and out of the console menu', () => {
+    const page = pageByPath('/recharges')
+    expect(menuVisible(page, 'platform')).toBe(false)
+    expect(menuVisible(page, 'tenant')).toBe(true)
+    const consoleMenu = registry.filter((p) => p.menu && menuVisible(p, 'platform')).map((p) => p.path)
+    expect(consoleMenu).not.toContain('/recharges')
+  })
+
   it('hides platform-scoped pages from tenants even on shared surfaces', () => {
     expect(menuVisible({ surface: 'both', scope: 'platform' }, 'tenant')).toBe(false)
     expect(menuVisible({ surface: 'both', scope: 'platform' }, 'platform')).toBe(true)
@@ -115,7 +136,7 @@ describe('menu groups', () => {
     const page = pageByPath('/catalog')
     expect(page.name).toBe('商品管理')
     expect(page.portalName).toBe('商品广场')
-    expect(page.group).toBe('商品与定价')
+    expect(page.group).toBe('资源与库存')
   })
 
   it('the customer portal keeps its own seven groups', () => {

@@ -70,7 +70,7 @@ afterEach(() => {
 })
 
 describe('console sidebar groups', () => {
-  it('shows the eight groups, none of them a folder around one page', async () => {
+  it('shows every console group, none of them a folder around one page', async () => {
     await boot('/home', platform)
     const names = w.findAll('.nav-group').map((g) => g.attributes('data-nav-group'))
     expect(names).toEqual(CONSOLE_GROUPS)
@@ -98,9 +98,9 @@ describe('console sidebar groups', () => {
   it('keeps earlier groups open while you move on, and opens the new one', async () => {
     await boot('/tenants', platform)
     expect(openGroups()).toEqual(['租户与账户'])
-    await router.push('/prices')
+    await router.push('/catalog')
     await flushPromises()
-    expect(openGroups().sort()).toEqual(['商品与定价', '租户与账户'].sort())
+    expect(openGroups().sort()).toEqual(['资源与库存', '租户与账户'].sort())
   })
 
   it('a group the user closed by hand stays closed until a page of it is opened again', async () => {
@@ -156,10 +156,13 @@ describe('console sidebar groups', () => {
     expect(crumb.find('[aria-current="page"]').text()).toBe('计算池')
   })
 
-  it('product management is one entry under 商品与定价', async () => {
+  it('product management sits with resources, and the price overview is not a menu entry', async () => {
     await boot('/catalog', platform)
-    const links = group('商品与定价').findAll('.nav-group-items a').map((a) => a.text())
-    expect(links).toEqual(['商品管理', '价格总览'])
+    const links = group('资源与库存').findAll('.nav-group-items a').map((a) => a.text())
+    expect(links).toContain('商品管理')
+    expect(links).not.toContain('价格总览')
+    expect(links).not.toContain('资源库存')
+    expect(links).not.toContain('资源总览')
     expect(w.find('.crumb').text()).toContain('商品管理')
   })
 })

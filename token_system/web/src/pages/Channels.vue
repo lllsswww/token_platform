@@ -1,5 +1,12 @@
 <template>
-  <section class="card">
+  <div v-if="canObserve" class="toolbar">
+    <div class="kind-switch" role="tablist" aria-label="渠道页面">
+      <button type="button" role="tab" :aria-selected="panel !== 'observe'" :class="{ 'is-on': panel !== 'observe' }" @click="panel = 'list'">渠道</button>
+      <button type="button" role="tab" :aria-selected="panel === 'observe'" :class="{ 'is-on': panel === 'observe' }" @click="panel = 'observe'">路由状态</button>
+    </div>
+  </div>
+  <RouteObserve v-if="canObserve && panel === 'observe'" />
+  <section v-else class="card">
     <div v-if="error && !anyOpen" class="alert err">{{ error }}</div>
 
     <div v-if="providers.length" class="provider-pick">
@@ -262,8 +269,9 @@
 </template>
 
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue'
-import { onBeforeRouteLeave, useRouter } from 'vue-router'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
+import RouteObserve from './RouteObserve.vue'
 import { api } from '../api'
 import { hasCap, isTenantScope } from '../auth'
 import Can from '../components/Can.vue'
@@ -278,7 +286,17 @@ import { useToast } from '../composables/useToast'
 import { splitDraftSlot, useDraftSession, useLeaveGuard } from '../composables/formDraft'
 import { FormError, isInputProblem } from '../form-error'
 
+const route = useRoute()
 const router = useRouter()
+const canObserve = computed(() => hasCap('channel.health.read'))
+const panel = ref('list')
+watch(() => route.query.panel, (value) => {
+  if (!canObserve.value) {
+    panel.value = 'list'
+    return
+  }
+  if (value === 'observe') panel.value = 'observe'
+}, { immediate: true })
 const { ask: askConfirm } = useConfirm()
 const toast = useToast()
 

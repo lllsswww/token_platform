@@ -7,7 +7,6 @@ import { reactive } from 'vue'
 export const CONSOLE_GROUPS = [
   '接入与路由',
   '租户与账户',
-  '商品与定价',
   '资源与库存',
   '计量与计费',
   '风控与准入',

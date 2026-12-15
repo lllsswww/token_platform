@@ -40,9 +40,9 @@ describe('buildGroups', () => {
     expect(groupNameOf(undefined, true)).toBe('其它')
   })
 
-  it('knows eight console groups', () => {
-    expect(CONSOLE_GROUPS).toHaveLength(8)
-    expect(new Set(CONSOLE_GROUPS).size).toBe(8)
+  it('knows the console groups', () => {
+    expect(CONSOLE_GROUPS).toHaveLength(7)
+    expect(new Set(CONSOLE_GROUPS).size).toBe(7)
   })
 })
 

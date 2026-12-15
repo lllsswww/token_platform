@@ -53,7 +53,7 @@
         </thead>
         <tbody>
           <tr v-if="items.length === 0">
-            <td colspan="5" class="muted">没有审计记录。改渠道、吊销 Key、发布价格、确认充值或改能力映射后会出现。</td>
+            <td colspan="5" class="muted">没有审计记录。改渠道、吊销 Key、发布价格或改能力映射后会出现。</td>
           </tr>
           <template v-for="row in items" :key="row.id">
             <tr>

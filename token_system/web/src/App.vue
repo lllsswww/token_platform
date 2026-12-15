@@ -72,7 +72,7 @@
               <span v-if="portal" class="muted tiny">{{ scopeText }}</span>
               <span class="muted tiny">{{ session.user?.phone || session.user?.email || '未填写联系方式' }}</span>
             </div>
-            <router-link v-if="hasCap('recharge.read')" to="/recharges" role="menuitem" @click="menuOpen = false">余额充值</router-link>
+            <router-link v-if="portal && hasCap('recharge.read')" to="/recharges" role="menuitem" @click="menuOpen = false">余额充值</router-link>
             <router-link v-if="hasCap('order.read')" to="/billing-details?section=orders" role="menuitem" @click="menuOpen = false">订单</router-link>
             <router-link v-if="hasCap('token.read')" to="/tokens" role="menuitem" @click="menuOpen = false">API Key</router-link>
             <router-link to="/account/email" role="menuitem" @click="menuOpen = false">绑定企业邮箱</router-link>

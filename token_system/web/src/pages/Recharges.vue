@@ -1,5 +1,5 @@
 <template>
-  <section v-if="portal" class="hero-row">
+  <section class="hero-row">
     <article class="hero-card">
       <div class="stat-kicker">账户余额</div>
       <div class="hero-money amt-available">{{ formatMoney(spendableSum) }}</div>
@@ -11,40 +11,23 @@
       <p class="muted tiny">有效赠送 {{ giftCount }} 笔，先于账户余额扣费</p>
     </article>
   </section>
-  <section v-else class="hero-row">
-    <article class="hero-card">
-      <div class="stat-kicker">可用余额合计</div>
-      <div class="hero-money amt-available">{{ formatMoney(spendableSum) }}</div>
-      <p v-if="!portal" class="muted tiny">支付成功后入账。</p>
-    </article>
-    <article class="hero-card">
-      <div class="stat-kicker">待支付</div>
-      <div class="hero-money">{{ pendingCount }}</div>
-      <p v-if="!portal" class="muted tiny">客户在本页确认支付。超时可补单。</p>
-    </article>
-    <article class="hero-card">
-      <div class="stat-kicker">{{ portal ? '已入账' : '已入账笔数' }}</div>
-      <div class="hero-money">{{ confirmedCount }}</div>
-      <p v-if="!portal" class="muted tiny">对应流水中的 TOPUP。</p>
-    </article>
-  </section>
 
   <section class="card">
     <div v-if="emailUnverified" class="alert err">邮箱尚未验证，验证后才能充值。</div>
     <div v-if="error" class="alert err">{{ error }}</div>
 
     <Can cap="recharge.write">
-      <div v-if="portal" class="asset-tabs">
+      <div class="asset-tabs">
         <button type="button" :class="{ on: payTab === 'online' }" @click="payTab = 'online'">在线充值</button>
         <button type="button" :class="{ on: payTab === 'auto' }" @click="payTab = 'auto'">自动充值</button>
         <button type="button" :class="{ on: payTab === 'transfer' }" @click="payTab = 'transfer'">对公转账汇款</button>
       </div>
-      <p v-if="portal && payTab !== 'online'" class="muted">该方式尚未开通，请使用在线充值。确认支付仍走现有充值单。</p>
-      <div v-if="!portal || payTab === 'online'" class="toolbar">
+      <p v-if="payTab !== 'online'" class="muted">该方式尚未开通，请使用在线充值。确认支付仍走现有充值单。</p>
+      <div v-if="payTab === 'online'" class="toolbar">
         <button class="btn" type="button" @click="startCreate">创建充值单</button>
       </div>
       <DraftFormModal
-        v-if="!portal || payTab === 'online'"
+        v-if="payTab === 'online'"
         :track="record"
         :open="creating"
         title="创建充值单"
@@ -55,40 +38,28 @@
       >
       <form class="inset-form" @submit.prevent="create">
         <div class="grid2">
-          <div v-if="canPickTenant">
-            <label>租户</label>
-            <TenantSelect v-model="form.tenant_id" :tenants="tenants" required placeholder="选择要充值的租户" />
-          </div>
           <div>
             <label>金额</label>
             <input v-model="form.amount" required inputmode="decimal" placeholder="例如 100.00" />
-            <div v-if="portal" class="amount-picks">
+            <div class="amount-picks">
               <button v-for="n in presets" :key="n" type="button" :class="{ on: form.amount === String(n) }" @click="form.amount = String(n)">¥ {{ n }}</button>
             </div>
           </div>
           <div>
             <label>支付渠道</label>
-            <div v-if="portal" class="amount-picks">
+            <div class="amount-picks">
               <button v-for="opt in pspOptions" :key="opt.value" type="button" :class="{ on: form.psp === opt.value }" @click="form.psp = opt.value">{{ opt.label }}</button>
             </div>
-            <SearchSelect
-              v-else
-              v-model="form.psp"
-              :options="pspOptions"
-              required
-              placeholder="选择支付渠道"
-              search-placeholder="搜索微信 / 支付宝 / 人工"
-            />
           </div>
         </div>
         <p class="muted tiny" style="margin-top:10px;">创建后在下面确认支付。模拟支付成功后余额增加，不会打开微信或支付宝。</p>
-        <label v-if="portal" class="check">
+        <label class="check">
           <input v-model="agreed" type="checkbox" />
           我已知晓充值资金不支持直接退款，确认支付即代表同意充值协议。
         </label>
         <div class="actions" style="margin-top: 14px;">
           <button class="btn secondary" type="button" @click="record.askClose()">取消</button>
-          <button class="btn" type="submit" :disabled="saving || (portal && !agreed)">创建充值单</button>
+          <button class="btn" type="submit" :disabled="saving || !agreed">创建充值单</button>
         </div>
       </form>
       </DraftFormModal>
@@ -104,17 +75,13 @@
       </p>
       <p class="muted tiny">确认后立即入账。</p>
       <div class="actions" style="margin-top: 10px;">
-        <button class="btn btn-sm" type="button" :disabled="busy === paying.recharge_no || (portal && !agreed)" @click="payRecharge(paying)">
+        <button class="btn btn-sm" type="button" :disabled="busy === paying.recharge_no || !agreed" @click="payRecharge(paying)">
           {{ busy === paying.recharge_no ? '支付中…' : '确认支付' }}
         </button>
       </div>
     </div>
 
     <form class="filter-board" @submit.prevent="reload">
-      <label v-if="canPickTenant">
-        租户
-        <TenantSelect v-model="filters.tenant_id" :tenants="tenants" clearable empty-label="全部租户" placeholder="全部租户" />
-      </label>
       <label>
         状态
         <select v-model="filters.status">
@@ -160,31 +127,13 @@
             <td class="muted tiny">{{ formatTime(row.confirmed_at || row.created_at) }}</td>
             <td>
               <button
-                v-if="portal && row.status === 'created' && row.payment?.payment_no"
+                v-if="row.status === 'created' && row.payment?.payment_no"
                 class="btn btn-sm"
                 type="button"
                 :disabled="busy === row.recharge_no || !agreed"
                 @click="payRecharge(row)"
               >确认支付</button>
-              <Can cap="payment.settle">
-                <button
-                  v-if="!portal && row.status === 'created'"
-                  class="btn btn-sm"
-                  type="button"
-                  :disabled="busy === row.recharge_no"
-                  @click="confirmRow(row)"
-                >补单</button>
-              </Can>
-              <Can cap="payment.refund">
-                <button
-                  v-if="!portal && row.status === 'confirmed' && row.payment?.status === 'PAID' && row.payment?.refund_status !== 'success'"
-                  class="btn secondary btn-sm"
-                  type="button"
-                  :disabled="busy === row.recharge_no"
-                  @click="refundRow(row)"
-                >退款</button>
-              </Can>
-              <span v-if="row.status !== 'created' && (portal || row.payment?.refund_status === 'success')" class="muted tiny">{{ row.payment?.refund_status === 'success' ? '已退回' : '—' }}</span>
+              <span v-else class="muted tiny">—</span>
             </td>
           </tr>
         </tbody>
@@ -196,26 +145,21 @@
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue'
 import { api } from '../api'
-import { hasCap, isTenantScope, session } from '../auth'
+import { hasCap, session } from '../auth'
 import Can from '../components/Can.vue'
 import DraftDock from '../components/DraftDock.vue'
 import DraftFormModal from '../components/DraftFormModal.vue'
 import { useDraftPage } from '../composables/formDraft'
-import TenantSelect from '../components/TenantSelect.vue'
-import SearchSelect from '../components/SearchSelect.vue'
 import PspMark from '../components/PspMark.vue'
 import CsvExportButton from '../components/CsvExportButton.vue'
 import { dateTimeText, inclusiveWindow, overrideWindow } from '../export-range'
 import { PSP_OPTIONS, pspLabel } from '../psp-options'
-import { useConfirm } from '../composables/useConfirm'
 import { useToast } from '../composables/useToast'
 
-const { ask: askConfirm } = useConfirm()
 const toast = useToast()
 
 const items = ref([])
 const accounts = ref([])
-const tenants = ref([])
 const error = ref('')
 const loading = ref(false)
 const saving = ref(false)
@@ -226,8 +170,8 @@ const payTab = ref('online')
 const agreed = ref(false)
 const wallets = ref([])
 const presets = [10, 50, 100, 1000, 2000, 5000, 10000]
-const filters = reactive({ tenant_id: '', status: '' })
-const form = reactive({ tenant_id: '', amount: '', psp: 'wechat' })
+const filters = reactive({ status: '' })
+const form = reactive({ amount: '', psp: 'wechat' })
 const pageDraft = useDraftPage('recharges')
 const formDrafts = pageDraft.drafts
 const formResumed = pageDraft.resumed
@@ -236,11 +180,10 @@ const record = pageDraft.track({
   kind: 'recharge',
   open: creating,
   slot: () => 'recharge:new',
-  payload: () => ({ tenant_id: form.tenant_id, amount: form.amount, psp: form.psp, agreed: agreed.value }),
+  payload: () => ({ amount: form.amount, psp: form.psp, agreed: agreed.value }),
   title: () => '创建充值单',
   hint: () => form.amount ? `¥ ${form.amount}` : '',
   apply(payload) {
-    form.tenant_id = payload.tenant_id || ''
     form.amount = payload.amount || ''
     form.psp = payload.psp || 'wechat'
     agreed.value = !!payload.agreed
@@ -253,8 +196,6 @@ function startCreate() {
 }
 const pspOptions = PSP_OPTIONS
 
-const portal = computed(() => isTenantScope())
-const canPickTenant = computed(() => hasCap('tenant.read') && session.data_scope?.type !== 'tenant')
 const emailUnverified = computed(() => session.requireVerifiedEmail && session.user?.email_status === 'unverified')
 
 const spendableSum = computed(() => accounts.value.reduce((n, a) => n + Number(a.spendable || 0), 0))
@@ -268,8 +209,6 @@ function walletUsable(row) {
 const giftRows = computed(() => wallets.value.filter((row) => row.kind === 'gift' && walletUsable(row)))
 const giftCount = computed(() => giftRows.value.length)
 const giftSum = computed(() => giftRows.value.reduce((n, row) => n + Number(row.remaining || 0), 0))
-const pendingCount = computed(() => items.value.filter((x) => x.status === 'created').length)
-const confirmedCount = computed(() => items.value.filter((x) => x.status === 'confirmed').length)
 
 function formatMoney(v) {
   const n = Number(v)
@@ -299,7 +238,6 @@ function statusClass(s) {
 
 function query() {
   const q = new URLSearchParams()
-  if (filters.tenant_id) q.set('tenant_id', filters.tenant_id)
   if (filters.status) q.set('status', filters.status)
   q.set('page_size', '50')
   return q.toString()
@@ -344,7 +282,7 @@ async function reload() {
 async function create() {
   saving.value = true
   try {
-    const tenantId = Number(form.tenant_id || session.data_scope?.tenant_id)
+    const tenantId = Number(session.data_scope?.tenant_id)
     const row = await api.createRecharge({ tenant_id: tenantId, amount: form.amount, psp: form.psp })
     record.settle()
     creating.value = false
@@ -381,53 +319,6 @@ async function payRecharge(row) {
   }
 }
 
-async function confirmRow(row) {
-  const ok = await askConfirm({
-    level: 'caution',
-    title: '确认充值已到账',
-    message: `充值 ${row.recharge_no}，金额 ${formatMoney(row.amount)} ${row.currency || ''}。`,
-    impact: ['确认后余额增加，不能撤销（只能走退回）', '该操作会写入审计'],
-    confirmText: '确认到账',
-  })
-  if (!ok) return
-  busy.value = row.recharge_no
-  try {
-    const out = await api.confirmRecharge(row.recharge_no)
-    toast.success(out.status === 'confirmed' ? `${row.recharge_no} 已入账` : `${row.recharge_no} 仍待支付`)
-    await reload()
-    await loadAccounts()
-  } catch (e) {
-    toast.error(e)
-  } finally {
-    busy.value = ''
-  }
-}
-
-async function refundRow(row) {
-  const no = row.payment?.payment_no
-  if (!no) return
-  const ok = await askConfirm({
-    level: 'danger',
-    title: '退回充值',
-    message: `充值 ${row.recharge_no}，金额 ${formatMoney(row.amount)} ${row.currency || ''}。`,
-    impact: ['对应金额会从余额扣回', '该操作会写入审计'],
-    expect: row.recharge_no,
-    confirmText: '确认退回',
-  })
-  if (!ok) return
-  busy.value = row.recharge_no
-  try {
-    await api.refundPayment(no)
-    toast.success(`${row.recharge_no} 已退回。`)
-    await reload()
-    await loadAccounts()
-  } catch (e) {
-    toast.error(e)
-  } finally {
-    busy.value = ''
-  }
-}
-
 async function loadAccounts() {
   if (!hasCap('account.read')) return
   try { accounts.value = (await api.listAccounts()).items || [] } catch { accounts.value = [] }
@@ -435,7 +326,7 @@ async function loadAccounts() {
 
 onMounted(async () => {
   await Promise.all([reload(), loadAccounts()])
-  if (portal.value && hasCap('credit.read')) {
+  if (hasCap('credit.read')) {
     try { wallets.value = (await api.listCredits()).items || [] } catch { wallets.value = [] }
   }
 })

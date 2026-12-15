@@ -37,7 +37,8 @@
           </label>
           <button class="btn btn-sm" type="submit" :disabled="list.loading" data-ro-apply>筛选</button>
           <button class="btn secondary btn-sm" type="button" :disabled="list.loading" data-ro-reset @click="resetFilters">重置</button>
-          <router-link class="usage-link" to="/provisioning">开通任务</router-link>
+          <button v-if="embedded" class="usage-link" type="button" @click="emit('show-jobs')">开通任务</button>
+          <router-link v-else class="usage-link" to="/provisioning">开通任务</router-link>
         </form>
       </template>
 
@@ -172,6 +173,11 @@ import {
   emptyOverviewFilters, instanceStatusClass, instanceStatusLabel, isOverviewFiltered,
 } from '../force-release'
 import { formatFullTime, formatTime, jobClass, jobLabel, resourceTypeLabel } from '../provisioning-view'
+
+defineProps({
+  embedded: { type: Boolean, default: false },
+})
+const emit = defineEmits(['show-jobs'])
 
 const { ask } = useConfirm()
 const toast = useToast()

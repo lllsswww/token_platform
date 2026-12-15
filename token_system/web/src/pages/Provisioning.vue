@@ -1,4 +1,12 @@
 <template>
+  <div v-if="platformView" class="toolbar">
+    <div class="kind-switch" role="tablist" aria-label="开通页面">
+      <button type="button" role="tab" :aria-selected="panel !== 'instances'" :class="{ 'is-on': panel !== 'instances' }" @click="panel = 'jobs'">开通任务</button>
+      <button type="button" role="tab" :aria-selected="panel === 'instances'" :class="{ 'is-on': panel === 'instances' }" @click="panel = 'instances'">资源实例</button>
+    </div>
+  </div>
+  <ResourceOverview v-if="platformView && panel === 'instances'" embedded @show-jobs="panel = 'jobs'" />
+  <template v-else>
   <section class="hero-row">
     <article class="hero-card">
       <div class="stat-kicker">进行中</div>
@@ -232,6 +240,7 @@
   </FormModal>
 
   <ForceReleaseDialog v-if="force" :target="force" @close="force = null" @done="forceDone" />
+  </template>
 </template>
 
 <script setup>
@@ -244,6 +253,7 @@ import Can from '../components/Can.vue'
 import FormModal from '../components/FormModal.vue'
 import CsvExportButton from '../components/CsvExportButton.vue'
 import ForceReleaseDialog from '../components/ForceReleaseDialog.vue'
+import ResourceOverview from './ResourceOverview.vue'
 import TenantSelect from '../components/TenantSelect.vue'
 import { canOfferJobForceRelease } from '../force-release'
 import { dateTimeText } from '../export-range'
@@ -257,6 +267,8 @@ import {
 } from '../provisioning-view'
 
 const { ask } = useConfirm()
+const platformView = computed(() => session.data_scope?.type !== 'tenant')
+const panel = ref('jobs')
 const toast = useToast()
 
 const portal = computed(() => session.data_scope?.type === 'tenant')

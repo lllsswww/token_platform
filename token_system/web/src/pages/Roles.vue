@@ -1,5 +1,12 @@
 <template>
-  <section class="card">
+  <div v-if="canWrite" class="toolbar">
+    <div class="kind-switch" role="tablist" aria-label="角色页面">
+      <button type="button" role="tab" :aria-selected="panel !== 'caps'" :class="{ 'is-on': panel !== 'caps' }" @click="panel = 'roles'">角色</button>
+      <button type="button" role="tab" :aria-selected="panel === 'caps'" :class="{ 'is-on': panel === 'caps' }" @click="panel = 'caps'">能力映射</button>
+    </div>
+  </div>
+  <CapabilityMap v-if="canWrite && panel === 'caps'" />
+  <section v-else class="card">
     <div v-if="error" class="alert err">{{ error }}</div>
 
     <div class="toolbar">
@@ -12,7 +19,7 @@
       :track="record"
       :open="editing"
       title="新建角色"
-      subtitle="保存后到能力映射里勾选这个角色能用的能力码。"
+      subtitle="保存后在本页「能力映射」里勾选这个角色能用的能力码。"
       label="角色"
       :dirty="recordDirty"
       :resumed="formResumed"
@@ -82,6 +89,7 @@ import DraftDock from '../components/DraftDock.vue'
 import DraftFormModal from '../components/DraftFormModal.vue'
 import { useDraftPage } from '../composables/formDraft'
 import { hintFor } from '../role-hints'
+import CapabilityMap from './CapabilityMap.vue'
 import { useConfirm } from '../composables/useConfirm'
 import { useToast } from '../composables/useToast'
 
@@ -93,6 +101,7 @@ const error = ref('')
 const editing = ref(false)
 const saving = ref(false)
 const canWrite = computed(() => hasCap('iam.write'))
+const panel = ref('roles')
 const form = reactive({ code: '', name: '' })
 const pageDraft = useDraftPage('roles')
 const formDrafts = pageDraft.drafts
@@ -130,7 +139,7 @@ async function save() {
     await api.createRole({ code: form.code, name: form.name, status: 'active' })
     record.settle()
     editing.value = false
-    toast.success('已创建，可到「能力映射」勾选能力码')
+    toast.success('已创建，可在本页「能力映射」里勾选能力码')
     await load()
   } catch (e) {
     toast.error(e)

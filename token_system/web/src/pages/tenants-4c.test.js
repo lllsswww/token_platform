@@ -76,6 +76,47 @@ describe('/tenants?q= (opened from the quick search)', () => {
     expect(document.body.querySelector('.drawer')).toBeNull()
   })
 
+  it('shows this tenant balance when the session can read accounts', async () => {
+    applyIdentity({ user: { id: 1, name: 'ops' }, capabilities: ['tenant.read', 'account.read'], data_scope: { type: 'platform' } })
+    mocks.listAccounts = vi.fn(async () => ({
+      items: [{ tenant_id: 1, spendable: '12.5000', available_credit: '20.0000', frozen_credit: '7.5000', currency: 'CNY' }],
+    }))
+    await open()
+    await w.find('.tn-name').trigger('click')
+    await flushPromises()
+    expect(mocks.listAccounts).toHaveBeenCalledWith('tenant_id=1')
+    const detail = document.body.querySelector('[aria-label="客户详情"]')
+    expect(detail.textContent).toContain('可用余额')
+    expect(detail.textContent).toContain('12.5000')
+    expect(detail.textContent).toContain('账户余额')
+    expect(detail.textContent).toContain('20.0000')
+    expect(detail.textContent).toContain('冻结')
+    expect(detail.textContent).toContain('7.5000')
+    expect(detail.textContent).toContain('CNY')
+  })
+
+  it('says the tenant has no billing account', async () => {
+    applyIdentity({ user: { id: 1, name: 'ops' }, capabilities: ['tenant.read', 'account.read'], data_scope: { type: 'platform' } })
+    mocks.listAccounts = vi.fn(async () => ({ items: [] }))
+    await open()
+    await w.find('.tn-name').trigger('click')
+    await flushPromises()
+    const detail = document.body.querySelector('[aria-label="客户详情"]')
+    expect(detail.textContent).toContain('还没有计费账户')
+    expect(detail.textContent).not.toContain('可用余额')
+  })
+
+  it('does not request accounts without account.read', async () => {
+    mocks.listAccounts = vi.fn(async () => ({ items: [] }))
+    await open()
+    await w.find('.tn-name').trigger('click')
+    await flushPromises()
+    expect(mocks.listAccounts).not.toHaveBeenCalled()
+    const detail = document.body.querySelector('[aria-label="客户详情"]')
+    expect(detail.textContent).not.toContain('可用余额')
+    expect(detail.textContent).not.toContain('还没有计费账户')
+  })
+
   it('puts 删除 after 停用 when the operator can write', async () => {
     applyIdentity({ user: { id: 1, name: 'ops' }, capabilities: ['tenant.read', 'tenant.write'], data_scope: { type: 'platform' } })
     mocks.listTenants = vi.fn(async () => ({

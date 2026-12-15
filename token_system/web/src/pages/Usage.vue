@@ -1,5 +1,12 @@
 <template>
-  <section class="card">
+  <div v-if="canWindow" class="toolbar">
+    <div class="kind-switch" role="tablist" aria-label="用量视图">
+      <button type="button" role="tab" :aria-selected="view !== 'window'" :class="{ 'is-on': view !== 'window' }" @click="view = 'requests'">请求明细</button>
+      <button type="button" role="tab" :aria-selected="view === 'window'" :class="{ 'is-on': view === 'window' }" @click="view = 'window'">按窗口</button>
+    </div>
+  </div>
+  <Metering v-if="canWindow && view === 'window'" />
+  <section v-else class="card">
     <div v-if="error" class="alert err">{{ error }}</div>
 
     <form class="filter-board" @submit.prevent="applyFilters">
@@ -201,6 +208,7 @@ import SearchSelect from '../components/SearchSelect.vue'
 import CsvExportButton from '../components/CsvExportButton.vue'
 import { dateTimeText, inclusiveWindow, overrideWindow } from '../export-range'
 import { channelOptions, stringOptions } from '../select-options'
+import Metering from './Metering.vue'
 
 const props = defineProps({
   hideSummary: { type: Boolean, default: false },
@@ -223,6 +231,8 @@ const memberOptions = ref([])
 const summary = ref([])
 const summaryMonth = ref('')
 
+const canWindow = computed(() => hasCap('metering.read'))
+const view = ref('requests')
 const canPickTenant = computed(() => hasCap('tenant.read') && session.data_scope?.type !== 'tenant')
 const canFilterMember = computed(() => hasCap('member.read'))
 const canTrace = computed(() => hasCap('trace.read'))

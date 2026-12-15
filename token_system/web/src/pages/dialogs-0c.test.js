@@ -15,7 +15,6 @@ import { settleConfirm, settleText } from '../composables/useConfirm'
 import { clearToasts, toasts } from '../composables/useToast'
 import KycReview from './KycReview.vue'
 import Orders from './Orders.vue'
-import Recharges from './Recharges.vue'
 import Bills from './Bills.vue'
 
 // Page + the real global dialogs, the way App.vue mounts them.
@@ -224,68 +223,6 @@ describe('Orders', () => {
     expect(toasts).toHaveLength(1)
     expect(toasts[0]).toMatchObject({ kind: 'error', requestId: 'req-12345678' })
     expect(wrapper.find('.alert.err').exists()).toBe(false)
-  })
-})
-
-describe('Recharges', () => {
-  const waiting = { recharge_no: 'R-3001', tenant_id: 2, amount: '100', currency: 'CNY', status: 'created', payment: { payment_no: 'P-1', psp: 'wechat' } }
-  const done = { recharge_no: 'R-3002', tenant_id: 2, amount: '50', currency: 'CNY', status: 'confirmed', payment: { payment_no: 'P-2', psp: 'wechat', status: 'PAID', refund_status: '' } }
-  beforeEach(() => {
-    platform(['payment.settle', 'payment.refund'])
-    mocks.listRecharges = vi.fn(async () => ({ items: [waiting, done] }))
-    mocks.confirmRecharge = vi.fn(async () => ({ status: 'confirmed' }))
-    mocks.refundPayment = vi.fn(async () => ({}))
-  })
-
-  it('confirm: caution with number and amount; cancel sends nothing', async () => {
-    await mountPage(Recharges)
-    await clickButton('补单')
-    expect(dialog().classes()).toContain('dlg-caution')
-    expect(dialog().text()).toContain('R-3001')
-    expect(dialog().text()).toContain('100.0000')
-    await cancelBtn().trigger('click')
-    await flushPromises()
-    expect(mocks.confirmRecharge).toHaveBeenCalledTimes(0)
-    await clickButton('补单')
-    await confirmBtn().trigger('click')
-    await flushPromises()
-    expect(mocks.confirmRecharge).toHaveBeenCalledWith('R-3001')
-  })
-
-  it('refund: danger, must type the number; pays the right payment', async () => {
-    await mountPage(Recharges)
-    await clickButton('退款')
-    expect(dialog().classes()).toContain('dlg-danger')
-    expect(dialog().text()).toContain('R-3002')
-    expect(dialog().text()).toContain('50.0000')
-    expect(confirmBtn().attributes('disabled')).toBeDefined()
-    await typeInto('#dlg-typed', 'R-3002')
-    await confirmBtn().trigger('click')
-    await flushPromises()
-    expect(mocks.refundPayment).toHaveBeenCalledWith('P-2')
-  })
-
-  it.each([
-    ['补单', 'confirmRecharge', null],
-    ['退款', 'refundPayment', 'R-3002'],
-  ])('cancelled step-up on %s leaves no banner, no toast, button usable', async (label, apiName, typed) => {
-    mocks[apiName] = cancelledStepUp()
-    await mountPage(Recharges)
-    await clickButton(label)
-    if (typed) await typeInto('#dlg-typed', typed)
-    await confirmBtn().trigger('click')
-    await flushPromises()
-    expect(mocks[apiName]).toHaveBeenCalledTimes(1)
-    await expectNoTrace(label)
-  })
-
-  it('a real failure is a toast carrying the request id', async () => {
-    mocks.confirmRecharge = failing()
-    await mountPage(Recharges)
-    await clickButton('补单')
-    await confirmBtn().trigger('click')
-    await flushPromises()
-    expect(toasts[0]).toMatchObject({ kind: 'error', requestId: 'req-12345678' })
   })
 })
 

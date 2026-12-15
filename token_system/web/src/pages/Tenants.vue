@@ -104,6 +104,19 @@
             <h3 class="tn-section">计费</h3>
             <dl class="prov-dl">
               <dt>计费模式</dt><dd>{{ modeLabel(detail.billing_mode) }}</dd>
+              <template v-if="canAccount">
+                <template v-if="account">
+                  <dt>可用余额</dt><dd class="mono">{{ moneyText(account.spendable) }} {{ account.currency }}</dd>
+                  <dt>账户余额</dt><dd class="mono">{{ moneyText(account.available_credit) }} {{ account.currency }}</dd>
+                  <dt>冻结</dt><dd class="mono">{{ moneyText(account.frozen_credit) }} {{ account.currency }}</dd>
+                </template>
+                <template v-else-if="accountState === 'empty'">
+                  <dt>账户</dt><dd>还没有计费账户</dd>
+                </template>
+                <template v-else-if="accountState === 'error'">
+                  <dt>账户</dt><dd>余额暂时读不到</dd>
+                </template>
+              </template>
               <dt>币种</dt>
               <dd class="ccy-inline">
                 <FlagMark :code="currencyMeta(detail.settlement_currency).flag" />
@@ -371,6 +384,10 @@ const saving = ref(false)
 const canWrite = computed(() => hasCap('tenant.write'))
 const canBilling = computed(() => hasCap('tenant.billing.write'))
 const canMembers = computed(() => hasCap('member.read'))
+const canAccount = computed(() => hasCap('account.read'))
+const account = ref(null)
+const accountState = ref('')
+let accountSeq = 0
 const canCreate = computed(() => canWrite.value && session.data_scope?.type !== 'tenant')
 const columns = computed(() => [
   { key: 'name', title: '客户', sortable: true },
@@ -662,7 +679,16 @@ function formatUntil(v) {
   return d.toLocaleString()
 }
 
+function moneyText(v) {
+  const n = Number(v)
+  if (Number.isFinite(n)) return n.toFixed(4)
+  return v || '0.0000'
+}
+
 function closePanels() {
+  accountSeq += 1
+  account.value = null
+  accountState.value = ''
   editing.value = false
   billingEdit.value = false
   ownerEdit.value = null
@@ -670,10 +696,30 @@ function closePanels() {
   detail.value = null
 }
 
+async function loadAccount(id) {
+  const seq = ++accountSeq
+  account.value = null
+  if (!canAccount.value || !id) {
+    accountState.value = ''
+    return
+  }
+  accountState.value = 'loading'
+  try {
+    const data = await api.listAccounts('tenant_id=' + id)
+    if (seq !== accountSeq) return
+    account.value = (data.items || [])[0] || null
+    accountState.value = account.value ? 'ready' : 'empty'
+  } catch {
+    if (seq !== accountSeq) return
+    accountState.value = 'error'
+  }
+}
+
 function openDetail(item) {
   requestLeave(() => {
     closePanels()
     detail.value = item
+    loadAccount(item.id)
   })
 }
 
@@ -682,6 +728,7 @@ async function reloadList() {
   await list.reload()
   if (!id) return
   detail.value = list.items.find((row) => row.id === id) || null
+  if (detail.value) loadAccount(detail.value.id)
 }
 
 function startCreate() {
