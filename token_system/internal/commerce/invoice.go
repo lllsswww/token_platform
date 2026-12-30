@@ -11,41 +11,63 @@ import (
 	"github.com/shopspring/decimal"
 )
 
+const (
+	InvoiceGeneral = "general"
+	InvoiceSpecial = "special"
+)
+
 type RequestInvoiceIn struct {
 	TenantID int64    `json:"tenant_id"`
 	BillNos  []string `json:"bill_nos"`
 	Amount   string   `json:"amount,omitempty"`
+	Kind     string   `json:"kind,omitempty"`
 }
 
 type UpdateInvoiceProfileIn struct {
-	TenantID int64  `json:"tenant_id"`
-	Title    string `json:"title"`
-	TaxNo    string `json:"tax_no"`
-	Email    string `json:"email"`
+	TenantID    int64  `json:"tenant_id"`
+	Title       string `json:"title"`
+	TaxNo       string `json:"tax_no"`
+	Email       string `json:"email"`
+	Address     string `json:"address"`
+	Phone       string `json:"phone"`
+	BankName    string `json:"bank_name"`
+	BankAccount string `json:"bank_account"`
 }
 
 type InvoiceProfile struct {
-	TenantID  int64
-	Title     string
-	TaxNo     string
-	Email     string
-	UpdatedAt time.Time
+	TenantID    int64
+	Title       string
+	TaxNo       string
+	Email       string
+	Address     string
+	Phone       string
+	BankName    string
+	BankAccount string
+	UpdatedAt   time.Time
 }
 
 type InvoiceProfileDTO struct {
-	TenantID  int64  `json:"tenant_id"`
-	Title     string `json:"title"`
-	TaxNo     string `json:"tax_no"`
-	Email     string `json:"email"`
-	UpdatedAt string `json:"updated_at,omitempty"`
+	TenantID    int64  `json:"tenant_id"`
+	Title       string `json:"title"`
+	TaxNo       string `json:"tax_no"`
+	Email       string `json:"email"`
+	Address     string `json:"address"`
+	Phone       string `json:"phone"`
+	BankName    string `json:"bank_name"`
+	BankAccount string `json:"bank_account"`
+	UpdatedAt   string `json:"updated_at,omitempty"`
 }
 
 func (p InvoiceProfile) ToDTO() InvoiceProfileDTO {
 	dto := InvoiceProfileDTO{
-		TenantID: p.TenantID,
-		Title:    p.Title,
-		TaxNo:    p.TaxNo,
-		Email:    p.Email,
+		TenantID:    p.TenantID,
+		Title:       p.Title,
+		TaxNo:       p.TaxNo,
+		Email:       p.Email,
+		Address:     p.Address,
+		Phone:       p.Phone,
+		BankName:    p.BankName,
+		BankAccount: p.BankAccount,
 	}
 	if !p.UpdatedAt.IsZero() {
 		dto.UpdatedAt = p.UpdatedAt.Format(time.RFC3339Nano)
@@ -60,6 +82,7 @@ type Invoice struct {
 	Amount       decimal.Decimal
 	TaxNo        string
 	Title        string
+	Kind         string
 	Status       string
 	PDFObjectKey string
 	IssuedAt     time.Time
@@ -76,6 +99,7 @@ type InvoiceDTO struct {
 	Amount       string   `json:"amount"`
 	TaxNo        string   `json:"tax_no"`
 	Title        string   `json:"title"`
+	Kind         string   `json:"kind"`
 	Status       string   `json:"status"`
 	PDFObjectKey string   `json:"pdf_object_key,omitempty"`
 	IssuedAt     string   `json:"issued_at,omitempty"`
@@ -92,6 +116,7 @@ func (inv Invoice) ToDTO() InvoiceDTO {
 		Amount:       moneyString(inv.Amount),
 		TaxNo:        inv.TaxNo,
 		Title:        inv.Title,
+		Kind:         inv.Kind,
 		Status:       inv.Status,
 		PDFObjectKey: inv.PDFObjectKey,
 		CreatedAt:    inv.CreatedAt.Format(time.RFC3339Nano),
@@ -110,6 +135,38 @@ func RejectClientInvoiceAmount(amount string) error {
 		return ErrInvoiceAmountMismatch
 	}
 	return nil
+}
+
+// NormalizeInvoiceKind accepts an empty kind as a general invoice, which is what requests did before kinds existed.
+func NormalizeInvoiceKind(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", InvoiceGeneral:
+		return InvoiceGeneral, nil
+	case InvoiceSpecial:
+		return InvoiceSpecial, nil
+	default:
+		return "", ErrInvoiceKind
+	}
+}
+
+// usableTaxNo returns a tax number that can be printed on an invoice.
+// A masked credit code (containing *) is not a tax number and is dropped.
+func usableTaxNo(existing, creditCode string) string {
+	existing = strings.TrimSpace(existing)
+	if strings.Contains(existing, "*") {
+		existing = ""
+	}
+	if existing != "" {
+		return existing
+	}
+	return strings.TrimSpace(creditCode)
+}
+
+func specialProfileComplete(p InvoiceProfile) bool {
+	return strings.TrimSpace(p.Address) != "" &&
+		strings.TrimSpace(p.Phone) != "" &&
+		strings.TrimSpace(p.BankName) != "" &&
+		strings.TrimSpace(p.BankAccount) != ""
 }
 
 // CheckInvoiceTenantKind rejects personal tenants; enterprise must be KYC-verified.
@@ -159,6 +216,10 @@ func (s *Service) RequestInvoice(ctx context.Context, in RequestInvoiceIn) (Invo
 	if err := CheckInvoiceTenantKind(meta.Kind, meta.KYCVerified); err != nil {
 		return Invoice{}, err
 	}
+	kind, err := NormalizeInvoiceKind(in.Kind)
+	if err != nil {
+		return Invoice{}, err
+	}
 	profile, err := s.ensureInvoiceProfile(ctx, meta)
 	if err != nil {
 		return Invoice{}, err
@@ -170,6 +231,9 @@ func (s *Service) RequestInvoice(ctx context.Context, in RequestInvoiceIn) (Invo
 	taxNo := strings.TrimSpace(profile.TaxNo)
 	if taxNo == "" {
 		return Invoice{}, ErrInvoiceTaxRequired
+	}
+	if kind == InvoiceSpecial && !specialProfileComplete(profile) {
+		return Invoice{}, ErrInvoiceSpecialProfile
 	}
 
 	bills := make([]Bill, 0, len(billNos))
@@ -198,6 +262,7 @@ func (s *Service) RequestInvoice(ctx context.Context, in RequestInvoiceIn) (Invo
 		Amount:    total,
 		TaxNo:     taxNo,
 		Title:     title,
+		Kind:      kind,
 		Status:    InvRequested,
 		BillNos:   billNos,
 	}
@@ -332,10 +397,14 @@ func (s *Service) UpdateInvoiceProfile(ctx context.Context, in UpdateInvoiceProf
 		return InvoiceProfile{}, err
 	}
 	p := InvoiceProfile{
-		TenantID: in.TenantID,
-		Title:    strings.TrimSpace(in.Title),
-		TaxNo:    strings.TrimSpace(in.TaxNo),
-		Email:    strings.TrimSpace(in.Email),
+		TenantID:    in.TenantID,
+		Title:       strings.TrimSpace(in.Title),
+		TaxNo:       strings.TrimSpace(in.TaxNo),
+		Email:       strings.TrimSpace(in.Email),
+		Address:     strings.TrimSpace(in.Address),
+		Phone:       strings.TrimSpace(in.Phone),
+		BankName:    strings.TrimSpace(in.BankName),
+		BankAccount: strings.TrimSpace(in.BankAccount),
 	}
 	if p.Title == "" {
 		p.Title = strings.TrimSpace(meta.Name)
@@ -366,15 +435,15 @@ func (s *Service) SyncProfile(ctx context.Context, tenantID int64) (InvoiceProfi
 	if title == "" {
 		title = strings.TrimSpace(meta.Name)
 	}
-	taxNo := strings.TrimSpace(existing.TaxNo)
-	if taxNo == "" {
-		taxNo = strings.TrimSpace(meta.IDNumberMask)
-	}
 	p := InvoiceProfile{
-		TenantID: tenantID,
-		Title:    title,
-		TaxNo:    taxNo,
-		Email:    strings.TrimSpace(existing.Email),
+		TenantID:    tenantID,
+		Title:       title,
+		TaxNo:       usableTaxNo(existing.TaxNo, meta.CreditCode),
+		Email:       strings.TrimSpace(existing.Email),
+		Address:     strings.TrimSpace(existing.Address),
+		Phone:       strings.TrimSpace(existing.Phone),
+		BankName:    strings.TrimSpace(existing.BankName),
+		BankAccount: strings.TrimSpace(existing.BankAccount),
 	}
 	if err := s.Store.UpsertInvoiceProfile(ctx, p); err != nil {
 		return InvoiceProfile{}, err

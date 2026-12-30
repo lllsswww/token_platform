@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"token_system/internal/ai"
+	"token_system/internal/alipay"
 	"token_system/internal/appconf"
 	"token_system/internal/auth"
 	"token_system/internal/billing"
@@ -235,6 +236,8 @@ func main() {
 		AgreementURL:         cfg.PortalAgreementURL,
 		DisableLocalRegister: !cfg.AuthLocalEnabled,
 		FaceCallbackToken:    cfg.FaceCallbackToken,
+		Face:                 openFaceClient(cfg),
+		FaceReturnURL:        cfg.AlipayFaceReturnURL,
 		KYCPayeeName:         cfg.KYCPayeeName,
 		KYCPayeeBank:         cfg.KYCPayeeBank,
 		KYCPayeeAccount:      cfg.KYCPayeeAccount,
@@ -273,6 +276,17 @@ func main() {
 	if err := http.ListenAndServe(cfg.ControlPlaneAddr, srv.Engine()); err != nil {
 		log.Fatal(err)
 	}
+}
+
+func openFaceClient(cfg appconf.Conf) *alipay.Client {
+	client, err := alipay.NewFaceClient(cfg.AlipayAppID, cfg.AlipayPrivateKey, cfg.AlipayPublicKey, cfg.AlipayGateway)
+	if err != nil {
+		log.Fatal(err)
+	}
+	if client != nil {
+		log.Printf("kyc face: alipay")
+	}
+	return client
 }
 
 func openControlObjects(cfg appconf.Conf) objectstore.Store {

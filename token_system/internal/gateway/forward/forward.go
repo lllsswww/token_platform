@@ -144,11 +144,7 @@ func (f *Forwarder) forwardUpstream(c *gin.Context, opts forwardOpts) *sharedRes
 	}
 	upReq.Header.Set("X-Request-Id", rid)
 	upReq.Header.Set("X-Target-Channel", strconv.FormatInt(target.ChannelID, 10))
-	if target.Adapter == "litellm" {
-		upReq.Header.Del("X-Tenant-Id")
-	} else if tid := gwctx.TenantID(c); tid > 0 {
-		upReq.Header.Set("X-Tenant-Id", strconv.FormatInt(tid, 10))
-	}
+	setTenantHeader(upReq.Header, target.Adapter, gwctx.TenantID(c))
 	for k, v := range target.ExtraHeaders {
 		if k == "" {
 			continue
@@ -405,6 +401,14 @@ func prepareUpstreamBody(raw []byte, path, upstreamModel string) []byte {
 func streamUsagePath(path string) bool {
 	p := strings.ToLower(path)
 	return strings.Contains(p, "/chat/completions") || strings.HasSuffix(p, "/completions")
+}
+
+func setTenantHeader(h http.Header, adapter string, tenantID int64) {
+	h.Del("X-Tenant-Id")
+	if adapter == "litellm" || tenantID <= 0 {
+		return
+	}
+	h.Set("X-Tenant-Id", strconv.FormatInt(tenantID, 10))
 }
 
 func copyHeaders(src http.Header, dst http.Header) {

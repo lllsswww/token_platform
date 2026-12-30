@@ -11,6 +11,11 @@ import (
 
 var ErrKYCMethod = errors.New("kyc method")
 var ErrKYCPayment = errors.New("kyc payment closed")
+var ErrKYCNotDispatched = errors.New("kyc payment not dispatched")
+
+// kycPaymentMaxAttempts is how many wrong amounts close the application.
+// The amount itself is never returned to the applicant, and the range is 0.01–9.99.
+const kycPaymentMaxAttempts = 3
 
 // PaymentMiss is a wrong corporate-verification amount. Closed means the application was rejected.
 type PaymentMiss struct {
@@ -21,16 +26,22 @@ type PaymentMiss struct {
 func (e *PaymentMiss) Error() string { return "amount mismatch" }
 
 type EnterpriseKYC struct {
-	TenantID      int64
-	UserID        int64
-	CompanyName   string
-	CreditHash    string
-	CreditMask    string
-	LegalPerson   string
-	ApplicantRole string
-	LicenseKey    string
-	AuthKey       string
-	VerifyMethod  string
+	TenantID        int64
+	UserID          int64
+	CompanyName     string
+	CreditHash      string
+	CreditMask      string
+	LegalPerson     string
+	ApplicantRole   string
+	LicenseKey      string
+	AuthKey         string
+	VerifyMethod    string
+	CreditCode      string
+	LegalIDHash     string
+	LegalIDMask     string
+	BankAccountName string
+	BankName        string
+	BankAccountNo   string
 }
 
 func (s *Store) SubmitEnterpriseKYC(in EnterpriseKYC) (KYCRecord, error) {
@@ -64,11 +75,12 @@ func (s *Store) SubmitEnterpriseKYC(in EnterpriseKYC) (KYCRecord, error) {
 		INSERT INTO kyc_record (
 			tenant_id, user_id, subject, id_type, id_number_hash, id_number_mask,
 			doc_object_key, company_name, legal_person, applicant_role,
-			license_object_key, auth_object_key, verify_method, status)
-		VALUES (?, ?, 'enterprise', '营业执照', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			license_object_key, auth_object_key, verify_method, status,
+			credit_code, legal_id_hash, legal_id_mask)
+		VALUES (?, ?, 'enterprise', '营业执照', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		in.TenantID, in.UserID, in.CreditHash, in.CreditMask, nullIfEmpty(in.LicenseKey),
 		in.CompanyName, in.LegalPerson, in.ApplicantRole, in.LicenseKey, nullIfEmpty(in.AuthKey),
-		in.VerifyMethod, status)
+		in.VerifyMethod, status, nullIfEmpty(in.CreditCode), nullIfEmpty(in.LegalIDHash), nullIfEmpty(in.LegalIDMask))
 	if err != nil {
 		return KYCRecord{}, err
 	}
@@ -82,8 +94,10 @@ func (s *Store) SubmitEnterpriseKYC(in EnterpriseKYC) (KYCRecord, error) {
 			return KYCRecord{}, err
 		}
 		if _, err := tx.Exec(`
-			INSERT INTO kyc_payment_challenge (kyc_id, tenant_id, expected_amount, status)
-			VALUES (?, ?, ?, 'pending')`, id, in.TenantID, amount); err != nil {
+			INSERT INTO kyc_payment_challenge (
+				kyc_id, tenant_id, expected_amount, status, payee_name, payee_bank, payee_account)
+			VALUES (?, ?, ?, 'awaiting_dispatch', ?, ?, ?)`,
+			id, in.TenantID, amount, in.BankAccountName, in.BankName, in.BankAccountNo); err != nil {
 			return KYCRecord{}, err
 		}
 	}
@@ -96,7 +110,7 @@ func (s *Store) SubmitEnterpriseKYC(in EnterpriseKYC) (KYCRecord, error) {
 	return s.GetKYC(id)
 }
 
-func (s *Store) MarkKYCReviewing(id, tenantID int64) (KYCRecord, error) {
+func (s *Store) MarkKYCReviewing(id, tenantID int64, certifyID string) (KYCRecord, error) {
 	tx, err := s.DB.Begin()
 	if err != nil {
 		return KYCRecord{}, err
@@ -114,6 +128,11 @@ func (s *Store) MarkKYCReviewing(id, tenantID int64) (KYCRecord, error) {
 	}
 	if method != "face" {
 		return KYCRecord{}, ErrKYCMethod
+	}
+	if certify := strings.TrimSpace(certifyID); certify != "" {
+		if _, err := tx.Exec(`UPDATE kyc_record SET face_certify_id = ? WHERE id = ?`, certify, id); err != nil {
+			return KYCRecord{}, err
+		}
 	}
 	if status == "reviewing" || status == KYCVerified || status == "rejected" {
 		if err := tx.Commit(); err != nil {
@@ -169,12 +188,15 @@ func (s *Store) SettleKYCPayment(kycID, tenantID int64, amount string) (KYCRecor
 		FROM kyc_payment_challenge WHERE kyc_id = ? FOR UPDATE`, kycID).Scan(&expected, &attempts, &challengeStatus); err != nil {
 		return KYCRecord{}, err
 	}
+	if challengeStatus == "awaiting_dispatch" {
+		return KYCRecord{}, ErrKYCNotDispatched
+	}
 	if challengeStatus != "pending" {
 		return KYCRecord{}, ErrKYCPayment
 	}
 	if !MoneyEqual(expected, amount) {
 		attempts++
-		if attempts >= 5 {
+		if attempts >= kycPaymentMaxAttempts {
 			if _, err := tx.Exec(`
 				UPDATE kyc_payment_challenge SET attempts = ?, status = 'failed' WHERE kyc_id = ?`, attempts, kycID); err != nil {
 				return KYCRecord{}, err
@@ -218,13 +240,60 @@ func (s *Store) KYCPaymentOf(kycID int64) (KYCPayment, error) {
 	var p KYCPayment
 	var raw []byte
 	err := s.DB.QueryRow(`
-		SELECT expected_amount, status, attempts
-		FROM kyc_payment_challenge WHERE kyc_id = ?`, kycID).Scan(&raw, &p.Status, &p.Attempts)
+		SELECT expected_amount, status, attempts,
+		       IFNULL(payee_name, ''), IFNULL(payee_bank, ''), IFNULL(payee_account, '')
+		FROM kyc_payment_challenge WHERE kyc_id = ?`, kycID).Scan(
+		&raw, &p.Status, &p.Attempts, &p.AccountName, &p.Bank, &p.AccountNo)
 	if err != nil {
 		return KYCPayment{}, err
 	}
 	p.ExpectedAmount = strings.TrimSpace(string(raw))
 	return p, nil
+}
+
+// DispatchKYCPayment records that staff have sent the random amount to the enterprise account.
+// Repeating it after the transfer is already marked is a no-op.
+func (s *Store) DispatchKYCPayment(kycID int64) (KYCRecord, error) {
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return KYCRecord{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var method, status string
+	if err := tx.QueryRow(`
+		SELECT IFNULL(verify_method, ''), status FROM kyc_record WHERE id = ? FOR UPDATE`, kycID).Scan(&method, &status); err != nil {
+		return KYCRecord{}, err
+	}
+	if method != "corporate_payment" {
+		return KYCRecord{}, ErrKYCMethod
+	}
+	if status == KYCVerified || status == "rejected" {
+		return KYCRecord{}, ErrKYCPayment
+	}
+	var challengeStatus string
+	if err := tx.QueryRow(`
+		SELECT status FROM kyc_payment_challenge WHERE kyc_id = ? FOR UPDATE`, kycID).Scan(&challengeStatus); err != nil {
+		return KYCRecord{}, err
+	}
+	if challengeStatus == "pending" || challengeStatus == "matched" {
+		if err := tx.Commit(); err != nil {
+			return KYCRecord{}, err
+		}
+		return s.GetKYC(kycID)
+	}
+	if challengeStatus != "awaiting_dispatch" {
+		return KYCRecord{}, ErrKYCPayment
+	}
+	if _, err := tx.Exec(`
+		UPDATE kyc_payment_challenge
+		SET status = 'pending', dispatched_at = CURRENT_TIMESTAMP(3)
+		WHERE kyc_id = ?`, kycID); err != nil {
+		return KYCRecord{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return KYCRecord{}, err
+	}
+	return s.GetKYC(kycID)
 }
 
 func decideKYC(tx *sql.Tx, id, tenantID, userID int64, subject, company string, approve bool, reason string) error {
@@ -301,12 +370,12 @@ func kycIsOpen(tx *sql.Tx, tenantID int64) (bool, error) {
 }
 
 func newChallengeAmount() (string, error) {
-	var b [1]byte
+	var b [2]byte
 	if _, err := rand.Read(b[:]); err != nil {
 		return "", err
 	}
-	n := int(b[0])%99 + 1
-	return fmt.Sprintf("0.%02d", n), nil
+	n := (int(b[0])<<8|int(b[1]))%999 + 1
+	return fmt.Sprintf("%d.%02d", n/100, n%100), nil
 }
 
 // MoneyEqual compares decimal amounts to 4 places. 0.37 and 0.3700 match.

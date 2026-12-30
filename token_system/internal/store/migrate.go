@@ -1,6 +1,9 @@
 package store
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 // Adding a nullable column leaves existing channel rows untouched.
 // MySQL unique indexes allow many NULLs, so custom channels stay unconstrained.
@@ -534,6 +537,35 @@ func (s *Store) ensureInvoiceTables() error {
 			return fmt.Errorf("migrate invoice table: %w", err)
 		}
 	}
+	return s.migrateInvoiceColumns()
+}
+
+func (s *Store) migrateInvoiceColumns() error {
+	adds := []struct {
+		table  string
+		column string
+		ddl    string
+	}{
+		{"invoice", "kind", "ALTER TABLE invoice ADD COLUMN kind VARCHAR(16) NOT NULL DEFAULT 'general'"},
+		{"invoice_profile", "address", "ALTER TABLE invoice_profile ADD COLUMN address VARCHAR(255) NOT NULL DEFAULT ''"},
+		{"invoice_profile", "phone", "ALTER TABLE invoice_profile ADD COLUMN phone VARCHAR(32) NOT NULL DEFAULT ''"},
+		{"invoice_profile", "bank_name", "ALTER TABLE invoice_profile ADD COLUMN bank_name VARCHAR(128) NOT NULL DEFAULT ''"},
+		{"invoice_profile", "bank_account", "ALTER TABLE invoice_profile ADD COLUMN bank_account VARCHAR(64) NOT NULL DEFAULT ''"},
+	}
+	for _, a := range adds {
+		ok, err := s.hasColumn(a.table, a.column)
+		if err != nil {
+			return err
+		}
+		if ok {
+			continue
+		}
+		if _, err := s.DB.Exec(a.ddl); err != nil {
+			if !dupColumn(err) {
+				return fmt.Errorf("migrate %s.%s: %w", a.table, a.column, err)
+			}
+		}
+	}
 	return nil
 }
 
@@ -782,7 +814,10 @@ func (s *Store) ensureIdentityTables() error {
 	if err := s.ensureGatewayRouteTables(); err != nil {
 		return err
 	}
-	return s.migrateKYCColumns()
+	if err := s.migrateKYCColumns(); err != nil {
+		return err
+	}
+	return s.migrateKYCPaymentColumns()
 }
 
 func (s *Store) ensureGatewayRouteTables() error {
@@ -834,6 +869,10 @@ func (s *Store) migrateKYCColumns() error {
 		{"license_object_key", "ALTER TABLE kyc_record ADD COLUMN license_object_key VARCHAR(512) NULL"},
 		{"auth_object_key", "ALTER TABLE kyc_record ADD COLUMN auth_object_key VARCHAR(512) NULL"},
 		{"verify_method", "ALTER TABLE kyc_record ADD COLUMN verify_method VARCHAR(32) NULL"},
+		{"credit_code", "ALTER TABLE kyc_record ADD COLUMN credit_code VARCHAR(32) NULL"},
+		{"legal_id_hash", "ALTER TABLE kyc_record ADD COLUMN legal_id_hash CHAR(64) NULL"},
+		{"legal_id_mask", "ALTER TABLE kyc_record ADD COLUMN legal_id_mask VARCHAR(32) NULL"},
+		{"face_certify_id", "ALTER TABLE kyc_record ADD COLUMN face_certify_id VARCHAR(128) NULL"},
 	}
 	addedSubject := false
 	for _, a := range adds {
@@ -845,7 +884,9 @@ func (s *Store) migrateKYCColumns() error {
 			continue
 		}
 		if _, err := s.DB.Exec(a.ddl); err != nil {
-			return fmt.Errorf("migrate kyc_record.%s: %w", a.column, err)
+			if !dupColumn(err) {
+				return fmt.Errorf("migrate kyc_record.%s: %w", a.column, err)
+			}
 		}
 		if a.column == "subject" {
 			addedSubject = true
@@ -861,6 +902,33 @@ func (s *Store) migrateKYCColumns() error {
 		SET r.subject = 'enterprise'
 		WHERE t.kind = 'enterprise' AND r.subject = 'personal'`); err != nil {
 		return fmt.Errorf("migrate kyc_record subject: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) migrateKYCPaymentColumns() error {
+	adds := []struct {
+		column string
+		ddl    string
+	}{
+		{"payee_name", "ALTER TABLE kyc_payment_challenge ADD COLUMN payee_name VARCHAR(128) NOT NULL DEFAULT ''"},
+		{"payee_bank", "ALTER TABLE kyc_payment_challenge ADD COLUMN payee_bank VARCHAR(128) NOT NULL DEFAULT ''"},
+		{"payee_account", "ALTER TABLE kyc_payment_challenge ADD COLUMN payee_account VARCHAR(64) NOT NULL DEFAULT ''"},
+		{"dispatched_at", "ALTER TABLE kyc_payment_challenge ADD COLUMN dispatched_at DATETIME(3) NULL"},
+	}
+	for _, a := range adds {
+		ok, err := s.hasColumn("kyc_payment_challenge", a.column)
+		if err != nil {
+			return err
+		}
+		if ok {
+			continue
+		}
+		if _, err := s.DB.Exec(a.ddl); err != nil {
+			if !dupColumn(err) {
+				return fmt.Errorf("migrate kyc_payment_challenge.%s: %w", a.column, err)
+			}
+		}
 	}
 	return nil
 }
@@ -1324,6 +1392,10 @@ func (s *Store) hasIndex(table, index string) (bool, error) {
 		WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND INDEX_NAME = ?`,
 		table, index).Scan(&n)
 	return n > 0, err
+}
+
+func dupColumn(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "Duplicate column")
 }
 
 func (s *Store) hasColumn(table, column string) (bool, error) {

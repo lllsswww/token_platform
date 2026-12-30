@@ -15,6 +15,7 @@ import (
 
 	"token_system/internal/admission"
 	"token_system/internal/ai"
+	"token_system/internal/alipay"
 	"token_system/internal/auth"
 	"token_system/internal/billing"
 	"token_system/internal/catalog"
@@ -90,6 +91,8 @@ type Server struct {
 	AgreementURL         string
 	DisableLocalRegister bool
 	FaceCallbackToken    string
+	Face                 *alipay.Client
+	FaceReturnURL        string
 	KYCPayeeName         string
 	KYCPayeeBank         string
 	KYCPayeeAccount      string
@@ -491,7 +494,9 @@ func (s *Server) Engine() *gin.Engine {
 		priv.POST("/kyc/documents", s.requireCap("kyc.write"), s.requireTenantAudience(), s.uploadKYCDocument)
 		priv.GET("/kyc/documents", s.requireCap("kyc.read"), s.downloadKYCDocument)
 		priv.POST("/kyc/:id/payment", s.requireCap("kyc.write"), s.requireTenantAudience(), s.confirmKYCPayment)
+		priv.POST("/kyc/:id/payment/dispatch", s.requireCap("kyc.review"), s.requirePlatformAudience(), s.dispatchKYCPayment)
 		priv.POST("/kyc/:id/face/start", s.requireCap("kyc.write"), s.requireTenantAudience(), s.startFaceKYC)
+		priv.POST("/kyc/:id/face/query", s.requireCap("kyc.write"), s.requireTenantAudience(), s.queryFaceKYC)
 		priv.POST("/kyc/:id/review", s.requireCap("kyc.review"), s.requirePlatformAudience(), s.reviewKYC)
 		priv.POST("/resources/:id/release", s.requireCap("provisioning.release"), s.requireTenantAudience(), s.releaseResource)
 

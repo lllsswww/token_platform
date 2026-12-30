@@ -111,6 +111,48 @@ func TestLiteLLMDropsTenantAndUsesHopKey(t *testing.T) {
 	}
 }
 
+func TestSetTenantHeaderDropsClientValue(t *testing.T) {
+	h := make(http.Header)
+	h.Set("X-Tenant-Id", "99")
+	setTenantHeader(h, "", 0)
+	if h.Get("X-Tenant-Id") != "" {
+		t.Fatalf("unset tenant kept %q", h.Get("X-Tenant-Id"))
+	}
+	h.Set("X-Tenant-Id", "99")
+	setTenantHeader(h, "", 7)
+	if h.Get("X-Tenant-Id") != "7" {
+		t.Fatalf("authenticated tenant %q", h.Get("X-Tenant-Id"))
+	}
+	h.Set("X-Tenant-Id", "99")
+	setTenantHeader(h, "litellm", 7)
+	if h.Get("X-Tenant-Id") != "" {
+		t.Fatalf("litellm kept %q", h.Get("X-Tenant-Id"))
+	}
+}
+
+func TestExchangeDropsSpoofedTenant(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	var tenant string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tenant = r.Header.Get("X-Tenant-Id")
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+	fwd := New(time.Second)
+	fwd.Client = srv.Client()
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	c.Request.Header.Set("X-Tenant-Id", "99")
+	c.Set(gwctx.RequestIDKey, "req-2")
+	c.Set(gwctx.PublicModelKey, "m")
+	c.Set(gwctx.RawBodyKey, []byte(`{"model":"m","messages":[]}`))
+	res := fwd.exchange(c, snapshot.RouteTarget{ChannelID: 3, BaseURL: srv.URL + "/v1"}, "hop-key", time.Second, true, false, forwardOpts{}, 1)
+	if tenant != "" || res.status != http.StatusServiceUnavailable {
+		t.Fatalf("tenant %q status %d", tenant, res.status)
+	}
+}
+
 func TestCaptureKeepsStreamTail(t *testing.T) {
 	buf := &limitedBuffer{limit: 128}
 	head := bytes.Repeat([]byte("x"), 400)

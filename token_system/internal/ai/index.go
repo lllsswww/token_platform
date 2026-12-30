@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"sort"
 	"strings"
 
 	"token_system/internal/store"
@@ -73,6 +74,9 @@ func (s *Service) indexOne(ctx context.Context, kb store.KnowledgeBase, doc stor
 
 func (s *Service) searchTenant(ctx context.Context, tenantID int64, query string, kbID int64) ([]Hit, error) {
 	_ = ctx
+	if tenantID <= 0 {
+		return nil, fmt.Errorf("tenant is required")
+	}
 	kbs, err := s.Store.ListKnowledgeBases(tenantID)
 	if err != nil {
 		return nil, err
@@ -83,10 +87,7 @@ func (s *Service) searchTenant(ctx context.Context, tenantID int64, query string
 	}
 	var all []Hit
 	for _, kb := range kbs {
-		if kbID > 0 && kb.ID != kbID {
-			continue
-		}
-		if kb.IndexStatus != store.IndexReady {
+		if !kbSearchable(kb, kbID) {
 			continue
 		}
 		hits, err := s.Vectors.Search(kb.CollectionRef, vecs[0], 4)
@@ -95,8 +96,16 @@ func (s *Service) searchTenant(ctx context.Context, tenantID int64, query string
 		}
 		all = append(all, hits...)
 	}
+	sort.SliceStable(all, func(i, j int) bool { return all[i].Score > all[j].Score })
 	if len(all) > 6 {
 		all = all[:6]
 	}
 	return all, nil
+}
+
+func kbSearchable(kb store.KnowledgeBase, kbID int64) bool {
+	if kbID > 0 && kb.ID != kbID {
+		return false
+	}
+	return kb.Status == store.KBActive && kb.IndexStatus == store.IndexReady
 }

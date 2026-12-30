@@ -77,7 +77,7 @@
 
     <div class="account-grid">
       <article v-if="!loading && items.length === 0" class="account-card">
-        <p class="muted">还没有知识库。先建一个，再上传 .txt / .md。</p>
+        <p class="muted">还没有知识库。先建一个，再上传 .txt / .md / .csv / .json / .log。</p>
       </article>
       <article v-for="item in items" :key="item.id" class="account-card kb-card" :class="{ selected: selected === item.id }" @click="open(item.id)">
         <div class="order-card-head">
@@ -106,7 +106,7 @@
         </label>
       </Can>
     </div>
-    <p class="muted tiny">只接受文本。PDF / Word 请先另存为 Markdown。下载走 15 分钟签名 URL，不会把二进制写进数据库。</p>
+    <p class="muted tiny">只接受 UTF-8 文本（.txt、.md、.csv、.json、.log）。PDF / Word 请先另存为 Markdown。下载走 15 分钟签名 URL，不会把二进制写进数据库。</p>
     <p class="muted tiny" v-if="detail.knowledge_base.system_prompt" style="margin-top:6px;">
       提示词：{{ detail.knowledge_base.system_prompt }}
       <template v-if="detail.knowledge_base.prompt_version_id"> · 发布版本 #{{ detail.knowledge_base.prompt_version_id }}</template>
@@ -138,7 +138,7 @@
             <td class="num mono">{{ prettySize(doc.byte_size) }}</td>
             <td v-if="canWrite">
               <button class="btn link" type="button" @click="download(doc)">下载</button>
-              <button v-if="doc.index_status !== 'ready'" class="btn link" type="button" @click="reindex(doc)">重试索引</button>
+              <button class="btn link" type="button" @click="reindex(doc)">重新索引</button>
               <button class="btn link danger-text" type="button" @click="removeDoc(doc)">删除</button>
             </td>
           </tr>

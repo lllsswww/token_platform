@@ -85,6 +85,10 @@ func (a *HTTPAPI) chat(w http.ResponseWriter, r *http.Request) {
 	studioID := strings.TrimSpace(r.Header.Get("X-Studio-Conversation-Id"))
 	ctx := r.Context()
 	chatModel := strings.TrimSpace(req.GenerationModel)
+	if tenantID <= 0 {
+		writeErr(w, http.StatusBadRequest, httperr.CodeInvalidRequest, "X-Tenant-Id is required", parentID)
+		return
+	}
 
 	if req.KnowledgeBaseID > 0 {
 		kb, err := a.Svc.Store.GetActiveKnowledgeBase(req.KnowledgeBaseID, tenantID)

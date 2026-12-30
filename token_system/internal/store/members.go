@@ -124,6 +124,10 @@ type KYCRecord struct {
 	RejectReason     string      `json:"reject_reason,omitempty"`
 	VerifiedAt       *time.Time  `json:"verified_at,omitempty"`
 	CreatedAt        time.Time   `json:"created_at"`
+	CreditCode       string      `json:"-"`
+	LegalIDHash      string      `json:"-"`
+	LegalIDMask      string      `json:"legal_id_mask,omitempty"`
+	FaceCertifyID    string      `json:"-"`
 	Payment          *KYCPayment `json:"payment,omitempty"`
 }
 
@@ -134,6 +138,7 @@ type KYCPayment struct {
 	AccountNo      string `json:"account_no"`
 	Status         string `json:"status"`
 	Attempts       int    `json:"attempts"`
+	Dispatched     bool   `json:"dispatched"`
 }
 
 func NormalizeDomain(raw string) (string, error) {
@@ -553,6 +558,15 @@ func (s *Store) LatestKYC(tenantID int64) (KYCRecord, error) {
 	return scanKYC(row)
 }
 
+// LatestKYCBySubject returns the newest personal or enterprise application.
+// The two subjects stay independent: a later enterprise filing must not hide an earlier personal result.
+func (s *Store) LatestKYCBySubject(tenantID int64, subject string) (KYCRecord, error) {
+	row := s.DB.QueryRow(`
+		SELECT `+kycColumns+`
+		FROM kyc_record WHERE tenant_id = ? AND subject = ? ORDER BY id DESC LIMIT 1`, tenantID, subject)
+	return scanKYC(row)
+}
+
 func (s *Store) SubmitKYC(tenantID, userID int64, idType, numberHash, mask, objectKey string) (KYCRecord, error) {
 	tx, err := s.DB.Begin()
 	if err != nil {
@@ -710,7 +724,8 @@ func scanDomain(sc interface{ Scan(dest ...any) error }) (EmailDomain, error) {
 const kycColumns = `id, tenant_id, user_id, IFNULL(subject, 'personal'), id_type, id_number_mask,
 	IFNULL(doc_object_key, ''), IFNULL(company_name, ''), IFNULL(legal_person, ''),
 	IFNULL(applicant_role, ''), IFNULL(license_object_key, ''), IFNULL(auth_object_key, ''),
-	IFNULL(verify_method, ''), status, IFNULL(reject_reason, ''), verified_at, created_at`
+	IFNULL(verify_method, ''), status, IFNULL(reject_reason, ''), verified_at, created_at,
+	IFNULL(credit_code, ''), IFNULL(legal_id_hash, ''), IFNULL(legal_id_mask, ''), IFNULL(face_certify_id, '')`
 
 func scanKYC(sc interface{ Scan(dest ...any) error }) (KYCRecord, error) {
 	var r KYCRecord
@@ -719,6 +734,7 @@ func scanKYC(sc interface{ Scan(dest ...any) error }) (KYCRecord, error) {
 		&r.ID, &r.TenantID, &r.UserID, &r.Subject, &r.IDType, &r.IDMask, &r.DocObjectKey,
 		&r.CompanyName, &r.LegalPerson, &r.ApplicantRole, &r.LicenseObjectKey, &r.AuthObjectKey,
 		&r.VerifyMethod, &r.Status, &r.RejectReason, &verified, &r.CreatedAt,
+		&r.CreditCode, &r.LegalIDHash, &r.LegalIDMask, &r.FaceCertifyID,
 	); err != nil {
 		return KYCRecord{}, err
 	}

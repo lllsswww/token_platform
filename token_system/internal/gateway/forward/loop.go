@@ -443,11 +443,7 @@ func (f *Forwarder) exchange(c *gin.Context, target snapshot.RouteTarget, cred s
 	}
 	upReq.Header.Set("X-Request-Id", rid)
 	upReq.Header.Set("X-Target-Channel", strconv.FormatInt(target.ChannelID, 10))
-	if target.Adapter == "litellm" {
-		upReq.Header.Del("X-Tenant-Id")
-	} else if tid := gwctx.TenantID(c); tid > 0 {
-		upReq.Header.Set("X-Tenant-Id", strconv.FormatInt(tid, 10))
-	}
+	setTenantHeader(upReq.Header, target.Adapter, gwctx.TenantID(c))
 	for k, v := range target.ExtraHeaders {
 		if k == "" {
 			continue

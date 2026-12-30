@@ -362,6 +362,12 @@ write_local_env() {
   # 注册协议勾选。版本号留空即关闭，注册与改动前相同；填了版本号，注册必须带同意标记。
   PORTAL_AGREEMENT_VERSION=$(pick PORTAL_AGREEMENT_VERSION "")
   PORTAL_AGREEMENT_URL=$(pick PORTAL_AGREEMENT_URL "")
+  # 法人人脸核验。三项都空则不接入，发起核验保持原来的人工审核。
+  ALIPAY_APP_ID=$(pick ALIPAY_APP_ID "")
+  ALIPAY_PRIVATE_KEY=$(pick ALIPAY_PRIVATE_KEY "")
+  ALIPAY_PUBLIC_KEY=$(pick ALIPAY_PUBLIC_KEY "")
+  ALIPAY_GATEWAY=$(pick ALIPAY_GATEWAY "")
+  ALIPAY_FACE_RETURN_URL=$(pick ALIPAY_FACE_RETURN_URL "")
   # 来源跟随本次对外地址。要固定成别的列表，写在 server.env，不要只改 local.env（下次部署会按地址重写）。
   if [[ -z "${CP_ALLOWED_ORIGINS:-}" ]]; then
     CP_ALLOWED_ORIGINS=$CONSOLE_ORIGIN
@@ -423,6 +429,15 @@ write_local_env() {
   fi
   if [[ -z "$PORTAL_AGREEMENT_VERSION" && -n "$PORTAL_AGREEMENT_URL" ]]; then
     echo "提示: 填了 PORTAL_AGREEMENT_URL 但没填 PORTAL_AGREEMENT_VERSION，协议勾选保持关闭。"
+  fi
+  if [[ -n "$ALIPAY_APP_ID" || -n "$ALIPAY_PRIVATE_KEY" || -n "$ALIPAY_PUBLIC_KEY" ]]; then
+    [[ -n "$ALIPAY_APP_ID" && -n "$ALIPAY_PRIVATE_KEY" && -n "$ALIPAY_PUBLIC_KEY" ]] || die "法人人脸核验需要同时填写 ALIPAY_APP_ID、ALIPAY_PRIVATE_KEY、ALIPAY_PUBLIC_KEY；都留空则不接入"
+  fi
+  if [[ -n "$ALIPAY_GATEWAY" && ! "$ALIPAY_GATEWAY" =~ ^https:// ]]; then
+    die "ALIPAY_GATEWAY 须以 https:// 开头，留空则使用支付宝正式网关"
+  fi
+  if [[ -n "$ALIPAY_FACE_RETURN_URL" && ! "$ALIPAY_FACE_RETURN_URL" =~ ^https?:// ]]; then
+    die "ALIPAY_FACE_RETURN_URL 须以 http:// 或 https:// 开头"
   fi
   if [[ -n "$FAILOVER_TOTAL_BUDGET" && ! "$FAILOVER_TOTAL_BUDGET" =~ ^(([0-9]+(\.[0-9]+)?)(ns|us|µs|μs|ms|s|m|h))+$ ]]; then
     die "FAILOVER_TOTAL_BUDGET 无法解析，请使用 Go 时长，例如 30s；留空则等于单次上游超时"
@@ -535,6 +550,13 @@ CHANNEL_KEY_ROTATION=${CHANNEL_KEY_ROTATION}
 # 注册协议勾选。版本号留空则关闭，注册请求不需要同意标记。
 PORTAL_AGREEMENT_VERSION=${PORTAL_AGREEMENT_VERSION}
 PORTAL_AGREEMENT_URL=${PORTAL_AGREEMENT_URL}
+# 法人支付宝人脸核验。三项都空则不接入，发起核验仍只进入人工审核。
+# 私钥和支付宝公钥写成一行，换行用 \n。
+ALIPAY_APP_ID=${ALIPAY_APP_ID}
+ALIPAY_PRIVATE_KEY=${ALIPAY_PRIVATE_KEY}
+ALIPAY_PUBLIC_KEY=${ALIPAY_PUBLIC_KEY}
+ALIPAY_GATEWAY=${ALIPAY_GATEWAY}
+ALIPAY_FACE_RETURN_URL=${ALIPAY_FACE_RETURN_URL}
 EOF
   echo "已写入 $LOCAL_ENV"
 }
@@ -776,6 +798,7 @@ EOF
     location ~ ^/api/v1/provisioning/[^/]+/(retry|force-release)/?$ { return 404; }
     location ~ ^/api/v1/resources/[^/]+/force-release/?$ { return 404; }
     location ~ ^/api/v1/kyc/[^/]+/review/?$ { return 404; }
+    location ~ ^/api/v1/kyc/[^/]+/payment/dispatch/?$ { return 404; }
 
     # 2) 明确拒绝：控制台页面与接口、内部、集群、指标。
     location ~ ^/(login|channels|routes|routing|tenants|users|idps|roles|capabilities|rate-limits|validate|safety|counters|metering|pipeline|holds|prices|recon-tickets|compute|resource-overview|kyc-review|health|traces|alerts|audit|tools|token-blacklist|internal|agent|metrics|readyz)(/|$) { return 404; }

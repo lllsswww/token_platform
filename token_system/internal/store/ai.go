@@ -179,7 +179,7 @@ func (s *Store) GetActiveKnowledgeBase(id, tenantID int64) (KnowledgeBase, error
 	if kb.Status != KBActive {
 		return KnowledgeBase{}, sql.ErrNoRows
 	}
-	if tenantID > 0 && kb.TenantID != tenantID {
+	if tenantID <= 0 || kb.TenantID != tenantID {
 		return KnowledgeBase{}, sql.ErrNoRows
 	}
 	return kb, nil
@@ -304,8 +304,19 @@ func (s *Store) CreateKBDocument(d KBDocument) (int64, error) {
 func (s *Store) UpdateKBDocumentIndex(id int64, status string, chunks int, errMsg string) error {
 	_, err := s.DB.Exec(`
 		UPDATE kb_document SET index_status = ?, chunk_count = ?, error_message = ? WHERE id = ?`,
-		status, chunks, nullIfEmpty(errMsg), id)
+		status, chunks, nullIfEmpty(clipRunes(errMsg, 500)), id)
 	return err
+}
+
+func clipRunes(s string, n int) string {
+	if n <= 0 {
+		return ""
+	}
+	rs := []rune(s)
+	if len(rs) <= n {
+		return s
+	}
+	return string(rs[:n])
 }
 
 func (s *Store) DeleteKBDocument(id int64) (KBDocument, error) {

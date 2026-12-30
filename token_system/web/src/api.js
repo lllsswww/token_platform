@@ -243,7 +243,9 @@ export const api = {
   submitKYC: (body) => request('/api/v1/kyc', { method: 'POST', body: JSON.stringify(body) }),
   reviewKYC: (id, body) => request(`/api/v1/kyc/${id}/review`, { method: 'POST', body: JSON.stringify(body) }),
   confirmKYCPayment: (id, amount) => request(`/api/v1/kyc/${id}/payment`, { method: 'POST', body: JSON.stringify({ amount }) }),
-  startFaceKYC: (id) => request(`/api/v1/kyc/${id}/face/start`, { method: 'POST', body: '{}' }),
+  dispatchKYCPayment: (id) => request(`/api/v1/kyc/${id}/payment/dispatch`, { method: 'POST', body: '{}' }),
+  startFaceKYC: (id, body) => request(`/api/v1/kyc/${id}/face/start`, { method: 'POST', body: JSON.stringify(body || {}) }),
+  queryFaceKYC: (id) => request(`/api/v1/kyc/${id}/face/query`, { method: 'POST', body: '{}' }),
   uploadKYCDocument: async (file, kind) => {
     const body = new FormData()
     body.append('file', file)

@@ -417,16 +417,20 @@ func (s *Server) verifyEmailDomain(c *gin.Context) {
 }
 
 type kycBody struct {
-	Subject       string `json:"subject"`
-	IDType        string `json:"id_type"`
-	IDNumber      string `json:"id_number"`
-	CompanyName   string `json:"company_name"`
-	CreditCode    string `json:"credit_code"`
-	LegalPerson   string `json:"legal_person"`
-	ApplicantRole string `json:"applicant_role"`
-	LicenseKey    string `json:"license_object_key"`
-	AuthKey       string `json:"auth_object_key"`
-	VerifyMethod  string `json:"verify_method"`
+	Subject         string `json:"subject"`
+	IDType          string `json:"id_type"`
+	IDNumber        string `json:"id_number"`
+	CompanyName     string `json:"company_name"`
+	CreditCode      string `json:"credit_code"`
+	LegalPerson     string `json:"legal_person"`
+	ApplicantRole   string `json:"applicant_role"`
+	LicenseKey      string `json:"license_object_key"`
+	AuthKey         string `json:"auth_object_key"`
+	VerifyMethod    string `json:"verify_method"`
+	BankAccountName string `json:"bank_account_name"`
+	BankName        string `json:"bank_name"`
+	BankAccountNo   string `json:"bank_account_no"`
+	LegalIDNumber   string `json:"legal_id_number"`
 }
 
 func (s *Server) getKYC(c *gin.Context) {
@@ -435,16 +439,12 @@ func (s *Server) getKYC(c *gin.Context) {
 		return
 	}
 	tenantID, _ := s.scopeTenantID(c)
-	rec, err := s.Store.LatestKYC(tenantID)
+	view, err := s.loadKYCPortal(tenantID)
 	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			c.JSON(http.StatusOK, gin.H{"status": "none"})
-			return
-		}
 		fail(c, http.StatusInternalServerError, err.Error())
 		return
 	}
-	c.JSON(http.StatusOK, s.withKYCPayment(rec))
+	c.JSON(http.StatusOK, view)
 }
 
 func (s *Server) submitKYC(c *gin.Context) {
@@ -493,6 +493,9 @@ func (s *Server) listKYCReviews(c *gin.Context) {
 	}
 	if items == nil {
 		items = []store.KYCRecord{}
+	}
+	for i := range items {
+		items[i] = s.withKYCPayment(items[i], true)
 	}
 	c.JSON(http.StatusOK, gin.H{"items": items})
 }

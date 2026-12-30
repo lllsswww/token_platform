@@ -31,6 +31,7 @@
           <router-link v-for="item in g.items" :key="item.path" :to="item.path">
             {{ item.portalName || item.name }}
             <span v-if="item.path === '/inbox' && unread > 0" class="nav-count">{{ unreadLabel }}</span>
+            <span v-if="item.path === '/kyc' && kycPersonalPending" class="nav-dot" data-kyc-dot aria-label="个人实名未完成"></span>
           </router-link>
         </div>
       </nav>
@@ -197,6 +198,25 @@ const ambientEl = ref(null)
 const menuOpen = ref(false)
 const unread = ref(0)
 const unreadLabel = computed(() => (unread.value > 99 ? '99+' : String(unread.value)))
+const kycPersonalPending = ref(false)
+
+async function refreshKycDot() {
+  const kyc = await api.getKYC()
+  if (!portal.value || !hasCap('kyc.write')) return
+  kycPersonalPending.value = (kyc?.personal_status || 'none') !== 'verified'
+}
+
+const kycPoll = usePolling(refreshKycDot, { interval: 60000, immediate: true, autoStart: false })
+
+function startKycDot() {
+  kycPoll.stop()
+  kycPoll.start()
+}
+
+function stopKycDot() {
+  kycPoll.stop()
+  kycPersonalPending.value = false
+}
 
 function onUnreadEvent(ev) {
   const n = Number(ev.detail)
@@ -322,6 +342,22 @@ watch(
 watch(portal, () => {
   startUnread()
 })
+
+watch(
+  () => portal.value && hasCap('kyc.write'),
+  (on) => {
+    if (on) startKycDot()
+    else stopKycDot()
+  },
+  { immediate: true },
+)
+
+watch(
+  () => route.path,
+  () => {
+    if (portal.value && hasCap('kyc.write')) kycPoll.trigger()
+  },
+)
 
 // Idle timeout (VITE_IDLE_TIMEOUT_MIN, off by default): only while someone is
 // signed in and looking at an app page.

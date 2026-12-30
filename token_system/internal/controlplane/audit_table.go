@@ -85,8 +85,10 @@ POST /knowledge-bases/:id/prompt-versions prompt.publish knowledge_base
 POST /knowledge-bases/:id/prompt-versions/:version_id/production prompt.rollback knowledge_base
 POST /knowledge-bases/:id/documents kb.document.upload knowledge_base
 POST /kyc kyc.submit kyc
+POST /kyc/:id/face/query kyc.face.query kyc
 POST /kyc/:id/face/start kyc.face.start kyc
 POST /kyc/:id/payment kyc.payment.confirm kyc
+POST /kyc/:id/payment/dispatch kyc.payment.dispatch kyc
 POST /kyc/:id/review kyc.review kyc
 POST /kyc/documents kyc.document.upload kyc
 POST /me/enterprise-email member.email.bind user

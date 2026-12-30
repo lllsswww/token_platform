@@ -108,6 +108,11 @@ type Conf struct {
 	PublicAPI                  string
 	NotifyFeishuURL            string
 	FaceCallbackToken          string
+	AlipayAppID                string
+	AlipayPrivateKey           string
+	AlipayPublicKey            string
+	AlipayGateway              string
+	AlipayFaceReturnURL        string
 	KYCPayeeName               string
 	KYCPayeeBank               string
 	KYCPayeeAccount            string
@@ -258,6 +263,11 @@ func Load() Conf {
 		PublicAPI:                  env("CP_PUBLIC_API", ""),
 		NotifyFeishuURL:            env("NOTIFY_FEISHU_WEBHOOK", ""),
 		FaceCallbackToken:          env("FACE_CALLBACK_TOKEN", ""),
+		AlipayAppID:                env("ALIPAY_APP_ID", ""),
+		AlipayPrivateKey:           env("ALIPAY_PRIVATE_KEY", ""),
+		AlipayPublicKey:            env("ALIPAY_PUBLIC_KEY", ""),
+		AlipayGateway:              env("ALIPAY_GATEWAY", ""),
+		AlipayFaceReturnURL:        env("ALIPAY_FACE_RETURN_URL", ""),
 		KYCPayeeName:               env("KYC_PAYEE_NAME", ""),
 		KYCPayeeBank:               env("KYC_PAYEE_BANK", ""),
 		KYCPayeeAccount:            env("KYC_PAYEE_ACCOUNT", ""),

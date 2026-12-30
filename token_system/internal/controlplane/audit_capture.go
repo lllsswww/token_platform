@@ -59,7 +59,14 @@ func sensitiveAuditKey(key string) bool {
 			return true
 		}
 	}
-	return k == "token" || strings.HasSuffix(k, "_token") || k == "plain" || k == "plain_token"
+	if k == "token" || strings.HasSuffix(k, "_token") || k == "plain" || k == "plain_token" {
+		return true
+	}
+	switch k {
+	case "id_number", "legal_id_number", "credit_code", "bank_account_no":
+		return true
+	}
+	return false
 }
 
 func redactAuditValue(v any) any {

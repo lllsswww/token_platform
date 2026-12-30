@@ -33,6 +33,8 @@ var (
 	ErrInvoicePersonalDenied   = errors.New("personal tenant cannot request enterprise invoice")
 	ErrInvoiceKYCRequired      = errors.New("kyc required")
 	ErrInvoiceTaxRequired      = errors.New("invoice tax_no is required")
+	ErrInvoiceKind             = errors.New("invoice kind must be general or special")
+	ErrInvoiceSpecialProfile   = errors.New("special invoice requires address, phone, bank name and bank account")
 	ErrBillAlreadyInvoiced     = errors.New("bill already invoiced")
 	ErrInvoiceStatusInvalid    = errors.New("invoice status does not allow this operation")
 	ErrReconTicketNotMatched   = errors.New("recon ticket can only close when bill is matched")
@@ -68,6 +70,10 @@ func MapError(err error) (int, string, string) {
 		return http.StatusForbidden, "KYC_REQUIRED", err.Error()
 	case errors.Is(err, ErrInvoicePersonalDenied):
 		return http.StatusForbidden, "INVOICE_PERSONAL_DENIED", err.Error()
+	case errors.Is(err, ErrInvoiceKind):
+		return http.StatusBadRequest, "INVOICE_KIND", err.Error()
+	case errors.Is(err, ErrInvoiceSpecialProfile):
+		return http.StatusBadRequest, "INVOICE_SPECIAL_PROFILE", err.Error()
 	case errors.Is(err, ErrPeriodNotClosed):
 		return http.StatusConflict, "PERIOD_NOT_CLOSED", err.Error()
 	case errors.Is(err, ErrInvalidAmount), errors.Is(err, ErrTenantRequired), errors.Is(err, ErrInvalidPeriod), errors.Is(err, ErrBillNotBilled), errors.Is(err, ErrBillPaymentRequired), errors.Is(err, ErrAmountExceedsUnverified), errors.Is(err, ErrPaymentNotPaid), errors.Is(err, ErrAdjustmentExceedsBill), errors.Is(err, ErrInvoiceTaxRequired), errors.Is(err, ErrInvoiceStatusInvalid), errors.Is(err, ErrReconTicketNotMatched):

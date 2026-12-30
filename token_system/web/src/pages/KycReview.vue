@@ -10,7 +10,14 @@
           <td class="mono">#{{ row.tenant_id }}</td>
           <td>{{ row.subject === 'enterprise' ? '企业' : '个人' }}</td>
           <td>{{ row.company_name || row.id_type }}<div class="muted tiny mono">{{ row.id_number_mask }}</div></td>
-          <td>{{ methodText(row.verify_method) }}</td>
+          <td>
+            {{ methodText(row.verify_method) }}
+            <div v-if="row.payment" class="muted tiny">
+              {{ row.payment.account_name }} · {{ row.payment.bank }} · {{ row.payment.account_no }}
+              <div v-if="row.payment.expected_amount">打款金额 {{ row.payment.expected_amount }}</div>
+              <button v-if="canReview && row.payment.status === 'awaiting_dispatch'" class="btn link" type="button" @click="dispatchPay(row)">标记已打款</button>
+            </div>
+          </td>
           <td>{{ statusText(row.status) }}</td>
           <td>
             <button v-if="row.license_object_key" class="btn link" type="button" @click="openDoc(row.license_object_key)">执照</button>
@@ -71,6 +78,16 @@ async function openDoc(key) {
     }
     const blob = await res.blob()
     window.open(URL.createObjectURL(blob))
+  } catch (e) {
+    toast.error(e)
+  }
+}
+
+async function dispatchPay(row) {
+  try {
+    await api.dispatchKYCPayment(row.id)
+    toast.success('已标记打款，客户可以回填金额')
+    await load()
   } catch (e) {
     toast.error(e)
   }

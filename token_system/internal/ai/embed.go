@@ -16,6 +16,8 @@ type Embedder interface {
 }
 
 // HashEmbedder is a deterministic bag-of-words hasher. Swap for a real model later.
+// Han characters are unigrams and adjacent bigrams; Latin words stay whole.
+// Reindex Chinese documents after this tokenizer change. English tokens are unchanged.
 type HashEmbedder struct{}
 
 func (HashEmbedder) Dim() int { return EmbedDim }
@@ -61,7 +63,18 @@ func tokenize(s string) []string {
 		}
 		out = append(out, t)
 	}
+	var prevHan rune
 	for _, r := range s {
+		if unicode.Is(unicode.Han, r) {
+			flush()
+			out = append(out, string(r))
+			if prevHan != 0 {
+				out = append(out, string([]rune{prevHan, r}))
+			}
+			prevHan = r
+			continue
+		}
+		prevHan = 0
 		if unicode.IsLetter(r) || unicode.IsNumber(r) {
 			b.WriteRune(r)
 			continue

@@ -50,9 +50,9 @@ func (s *Service) AnswerRAG(ctx context.Context, parentID string, tenantID int64
 		return RAGResult{}, platformError{status: 503, code: httperr.CodeKnowledgeBaseUnavailable, msg: "retrieve failed"}
 	}
 	if len(hits) == 0 {
-		steps = append(steps, s.retrieveStep(parentID, tenantID, studioID, 1, retrieveStarted, "error", 0, nil))
+		steps = append(steps, s.retrieveStep(parentID, tenantID, studioID, 1, retrieveStarted, "ok", 0, nil))
 		flush()
-		return RAGResult{}, platformError{status: 503, code: httperr.CodeKnowledgeBaseUnavailable, msg: "no indexed chunks"}
+		return RAGResult{Content: noHitAnswer, Steps: 1}, nil
 	}
 	cites := make([]Citation, 0, len(hits))
 	var ctxb strings.Builder
@@ -96,9 +96,11 @@ func (s *Service) AnswerRAG(ctx context.Context, parentID string, tenantID int64
 		Content:   content,
 		Citations: cites,
 		Usage:     resp.Usage,
-		Steps:     1,
+		Steps:     2,
 	}, nil
 }
+
+const noHitAnswer = "知识库里没有和这个问题相关的内容。"
 
 func (s *Service) retrieveStep(parent string, tenantID int64, studio string, index int, started time.Time, status string, hits int, ids []string) observe.Step {
 	st := s.stepBase(parent, tenantID, studio, index, observe.StepRetrieve)
